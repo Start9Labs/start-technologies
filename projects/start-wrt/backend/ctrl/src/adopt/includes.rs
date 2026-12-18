@@ -33,9 +33,9 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "ruleset-pre/10-startwrt-lan-dhcp-guard.nft",
-        "blocks DHCP servers and IPv6 router advertisements from other devices on the LAN; a \
-         device can be allowed to advertise on its page. The guard also blocks ARP claims between \
-         bridge ports for addresses used by inbound VPN clients still on a profile's LAN subnet",
+        "blocks other devices on the LAN from acting as DHCP servers, sending IPv6 router \
+         advertisements, or making ARP claims for the addresses of inbound VPN clients still \
+         inside a profile's subnet; a device can be allowed to advertise on its page",
     ),
     (
         "chain-pre/output_wan/10-startwrt-mdns-wan-drop.nft",

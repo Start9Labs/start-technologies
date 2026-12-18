@@ -1346,7 +1346,7 @@ export class MockApiService extends ApiService {
         },
         {
           file: 'firewall',
-          what: 'blocks DHCP servers and IPv6 router advertisements from other devices on the LAN; a device can be allowed to advertise on its page',
+          what: "blocks other devices on the LAN from acting as DHCP servers, sending IPv6 router advertisements, or making ARP claims for the addresses of inbound VPN clients still inside a profile's subnet; a device can be allowed to advertise on its page",
         },
         { file: 'dhcp', what: 'router.lan resolves to the router' },
         {
