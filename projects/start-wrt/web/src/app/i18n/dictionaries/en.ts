@@ -629,7 +629,6 @@ export const ENGLISH: Record<string, number> = {
   'Path': 683,
   'Timeout (ms)': 684,
   'Drag to reorder': 685,
-  'Servers': 686,
   'Enable at least one server': 687,
   'Must start with /': 688,
   'Must be at least 100': 689,
@@ -643,4 +642,8 @@ export const ENGLISH: Record<string, number> = {
   'Choose relays': 697,
   'Enter a valid DNSCrypt stamp': 698,
   'Choose at least one relay': 699,
+  'DNSSEC': 700,
+  "Don't check": 701,
+  "Check, don't block": 702,
+  'Enforce': 703,
 }

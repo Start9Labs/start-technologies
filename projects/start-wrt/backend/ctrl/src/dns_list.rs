@@ -49,6 +49,22 @@ pub enum DnsRelayMode {
 }
 rpc_toolkit::reflect_ts!(DnsRelayMode);
 
+/// What a list's forwarder does with answers whose DNSSEC signatures fail.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, visit_rs::VisitVariants,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DnsDnssec {
+    /// Answers pass through unchecked.
+    #[default]
+    Off,
+    /// Failed answers still reach the client, without the AD bit.
+    Check,
+    /// Failed answers become SERVFAIL.
+    Enforce,
+}
+rpc_toolkit::reflect_ts!(DnsDnssec);
+
 /// One upstream server of a DNS list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, visit_rs::VisitFields)]
 #[serde(rename_all = "camelCase")]
@@ -100,6 +116,8 @@ impl DnsListServer {
 pub struct DnsList {
     pub enabled: bool,
     pub method: DnsMethod,
+    #[serde(default)]
+    pub dnssec: DnsDnssec,
     pub servers: Vec<DnsListServer>,
 }
 rpc_toolkit::reflect_ts!(DnsList);
@@ -119,6 +137,7 @@ pub fn plain_list(addresses: &[IpAddr]) -> DnsList {
     DnsList {
         enabled: !addresses.is_empty(),
         method: DnsMethod::default(),
+        dnssec: DnsDnssec::Off,
         servers: addresses
             .iter()
             .map(|&address| DnsListServer {
@@ -146,6 +165,7 @@ pub fn tunnel_default(ipv4: bool) -> DnsList {
     DnsList {
         enabled: true,
         method: DnsMethod::default(),
+        dnssec: DnsDnssec::Off,
         servers: vec![DnsListServer {
             transport: DnsTransport::Tls,
             address,
@@ -270,6 +290,7 @@ pub struct UciDnsList {
     #[uci(default)]
     pub enabled: bool,
     pub method: Option<String>,
+    pub dnssec: Option<String>,
 }
 
 #[derive(Debug, TypedSection, Default)]
@@ -309,6 +330,11 @@ pub fn read_list(cfgs: &Configs, name: &str) -> DnsList {
                 list.enabled = uci.enabled;
                 list.method = uci
                     .method
+                    .as_deref()
+                    .and_then(from_word)
+                    .unwrap_or_default();
+                list.dnssec = uci
+                    .dnssec
                     .as_deref()
                     .and_then(from_word)
                     .unwrap_or_default();
@@ -378,6 +404,7 @@ pub fn write_list(cfgs: &mut Configs, name: &str, list: &DnsList) -> Result<(), 
         &UciDnsList {
             enabled: list.enabled,
             method: Some(to_word(&list.method)),
+            dnssec: (list.dnssec != DnsDnssec::Off).then(|| to_word(&list.dnssec)),
         },
         Some(name),
     )?;
@@ -432,6 +459,7 @@ mod tests {
         let mut list = DnsList {
             enabled: true,
             method: DnsMethod::InOrder,
+            dnssec: DnsDnssec::Off,
             servers,
         };
         list.normalize();

@@ -50,11 +50,13 @@ import { provideTranslatedValidationErrors } from 'src/app/i18n/validation-error
 import {
   ApiService,
   DnscryptPreset,
+  DnsDnssec,
   DnsListServer,
   DnsRelayMode,
   DnsTransport,
 } from 'src/app/services/api/api.service'
 import {
+  DNS_DNSSEC_MODES,
   DNS_METHODS,
   DNS_RELAY_MODES,
   DNS_TRANSPORTS,
@@ -122,7 +124,7 @@ export class DnsPresets {
               />
             </fieldset>
             <fieldset>
-              <legend>{{ 'Servers' | i18n }}</legend>
+              <legend>{{ 'DNS servers' | i18n }}</legend>
               <div
                 formArrayName="servers"
                 cdkDropList
@@ -340,6 +342,17 @@ export class DnsPresets {
                 </tui-data-list>
               </button>
             </fieldset>
+            <fieldset>
+              <legend>{{ 'DNSSEC' | i18n }}</legend>
+              <tui-radio-list
+                size="s"
+                formControlName="dnssec"
+                [items]="dnssecModes"
+                [itemContent]="dnssecLabel"
+                [style.flex-direction]="'row'"
+                [style.flex-wrap]="'wrap'"
+              />
+            </fieldset>
           </div>
         }
       </tui-elastic-container>
@@ -504,6 +517,7 @@ export class DnsList<M extends string> {
 
   protected readonly modeKeys = computed(() => Object.keys(this.modes() ?? {}))
   protected readonly methods = Object.keys(DNS_METHODS)
+  protected readonly dnssecModes = Object.keys(DNS_DNSSEC_MODES) as DnsDnssec[]
   protected readonly providers = DNS_PROVIDERS
   protected readonly relayModes = Object.keys(DNS_RELAY_MODES) as DnsRelayMode[]
 
@@ -525,6 +539,10 @@ export class DnsList<M extends string> {
         $implicit as keyof typeof DNS_METHODS
       ],
     )
+
+  protected readonly dnssecLabel: TuiStringHandler<TuiContext<DnsDnssec>> = ({
+    $implicit,
+  }) => this.i18n.transform(DNS_DNSSEC_MODES[$implicit])
 
   protected readonly transportLabel = (t: DnsTransport) =>
     this.i18n.transform(DNS_TRANSPORTS[t])
