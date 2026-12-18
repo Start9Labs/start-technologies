@@ -323,17 +323,13 @@ the GitHub workflows. Gitea prefers `.gitea/workflows/` over `.github/workflows/
 and ignores `.forgejo/workflows/` by default; the other workflow directories can
 remain in the repo.
 
-On Gitea, `pr-retarget.yml` also rebuilds non-draft PRs after title/body edits.
-Gitea reports draft readiness as an ordinary edit without previous draft state.
-Retargets share the normal PR build's concurrency group; other edits use a separate
-group and leave an active normal build alone.
-
 Use the isolated `ubuntu-latest` runner environment described in the Forgejo
 section above. The embedded jobs read the registry variables and the `DEV_KEY`,
 S3 and `PACKAGES_TOKEN` secrets described above directly from the repository or
 its owner. Gitea enforces job `permissions:` within the repository/owner token
 policy; allow the requested repository write and pull-request access for release
-and sync jobs. PR builds receive no signing key. The automatic token handles
+and sync jobs. Neither `build.yml` nor `pr-retarget.yml` receives the signing
+key. The automatic token handles
 checkout, tag pushes, releases, and sync pull requests. Artifact upload/download,
 in-place release asset replacement, and `PACKAGES_TOKEN` uploads to the owner's
 generic package registry work as on Forgejo, as do private repositories'
