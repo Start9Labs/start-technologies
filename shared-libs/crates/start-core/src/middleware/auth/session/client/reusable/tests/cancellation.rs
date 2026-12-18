@@ -38,7 +38,7 @@ impl WebSocketUpgrader<CancelContext> for EncryptedUpgrader {
         &self,
         context: Arc<CancelContext>,
         _: http::request::Parts,
-        socket: axum::extract::ws::WebSocket,
+        socket: rpc_toolkit::BoxWebSocket,
         options: WebSocketOptions,
     ) -> BoxFuture<'static, Result<rpc_toolkit::UpgradedWebSocket<CancelContext>, axum::Error>>
     {
@@ -46,7 +46,7 @@ impl WebSocketUpgrader<CancelContext> for EncryptedUpgrader {
         let connections = self.connections.clone();
         async move {
             let (_, _, socket) = EncryptedSocket::accept(
-                Box::new(socket),
+                socket,
                 &signer.into(),
                 &["server.test".into()],
                 options.max_message_size,

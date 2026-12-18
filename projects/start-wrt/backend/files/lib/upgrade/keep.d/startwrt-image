@@ -1,0 +1,2 @@
+# The persistent system log (system.log_file) and its rotated half.
+/var/log/

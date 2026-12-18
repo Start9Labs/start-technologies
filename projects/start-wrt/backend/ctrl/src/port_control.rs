@@ -1940,9 +1940,9 @@ async fn reconcile_sni_rules_uci(
     }
 }
 
-/// "443" → (443, 443); "1000-1009" → (1000, 1009). None on garbage.
+/// Accepts both fw4 port range separators.
 pub(crate) fn parse_port_range(s: &str) -> Option<(u16, u16)> {
-    match s.split_once('-') {
+    match s.split_once(['-', ':']) {
         Some((a, b)) => {
             let a: u16 = a.trim().parse().ok()?;
             let b: u16 = b.trim().parse().ok()?;
@@ -3160,6 +3160,7 @@ config redirect 'pp_a'
     fn port_range_parsing() {
         assert_eq!(parse_port_range("443"), Some((443, 443)));
         assert_eq!(parse_port_range("1000-1009"), Some((1000, 1009)));
+        assert_eq!(parse_port_range("1000:1009"), Some((1000, 1009)));
         assert_eq!(parse_port_range("9-1"), None);
         assert_eq!(parse_port_range("nope"), None);
         assert!(ranges_overlap((100, 200), (200, 300)));

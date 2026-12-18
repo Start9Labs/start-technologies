@@ -252,7 +252,7 @@ pub fn registry_router(ctx: RegistryContext) -> Router {
     let server = registry_server(ctx.clone());
     let plaintext = get({
         let ctx = ctx.clone();
-        move |x::Path(path): x::Path<String>, ws: axum::extract::ws::WebSocketUpgrade| async move {
+        move |x::Path(path): x::Path<String>, ws: rpc_toolkit::RpcWebSocketUpgrade| async move {
             match Guid::from(&path) {
                 None => bad_request(),
                 Some(guid) => {
