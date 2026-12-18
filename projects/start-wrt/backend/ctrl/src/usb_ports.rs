@@ -118,22 +118,71 @@ impl Sys {
         }
         let root_hub: PathBuf = devices.join(parts[..=hub].iter().collect::<PathBuf>());
         let usb_device = root_hub.join(chain.iter().collect::<PathBuf>());
-        let mut port = port_node(&usb_device)?;
-        let mut side = "";
-        if read_trim(root_hub.join("speed")).and_then(|s| s.parse::<u32>().ok()) >= Some(5000) {
-            match std::fs::canonicalize(port.join("peer")) {
-                Ok(peer) => port = peer,
-                Err(_) => side = "ss:",
-            }
-        }
-        let chain = port_chain(port.file_name()?.to_str()?)?;
-        let controller: Vec<&str> = parts[..hub]
-            .iter()
-            .copied()
-            .filter(|p| !p.ends_with(".auto"))
-            .collect();
-        Some(format!("{}:{side}{chain}", controller.join("/")))
+        let port = port_node(&usb_device)?;
+        let chain = if is_superspeed(&root_hub) {
+            usb2_chain(&port)?
+        } else {
+            port_chain(port.file_name()?.to_str()?)?
+        };
+        Some(format!("{}:{}", controller_key(&parts[..hub]), chain))
     }
+
+    /// The key [`Self::physical_port`] gives a port that an earlier release keyed by
+    /// its SuperSpeed chain behind a hub, where the two differ. Takes the hub ports to
+    /// carry no location data.
+    fn usb2_key(&self, path: &str) -> Option<String> {
+        let (controller, chain) = path.split_once(":ss:")?;
+        let (root_port, hubs) = chain.split_once('.')?;
+        let devices = std::fs::canonicalize(self.root.join("devices")).ok()?;
+        let root_hub = std::fs::read_dir(self.root.join("bus/usb/devices"))
+            .ok()?
+            .flatten()
+            .filter(|e| e.file_name().to_str().is_some_and(is_root_hub))
+            .filter_map(|e| std::fs::canonicalize(e.path()).ok())
+            .find(|hub| {
+                is_superspeed(hub)
+                    && hub
+                        .parent()
+                        .and_then(|c| c.strip_prefix(&devices).ok())
+                        .and_then(|c| c.iter().map(|p| p.to_str()).collect::<Option<Vec<_>>>())
+                        .is_some_and(|parts| controller_key(&parts) == controller)
+            })?;
+        let bus = root_hub.file_name()?.to_str()?.strip_prefix("usb")?;
+        let port = port_node(&root_hub.join(format!("{bus}-{root_port}")))?;
+        let key = format!("{controller}:{}.{hubs}", usb2_chain(&port)?);
+        (key != path).then_some(key)
+    }
+}
+
+/// A USB controller's device path without kernel-numbered `.auto` instances.
+fn controller_key(parts: &[&str]) -> String {
+    parts
+        .iter()
+        .copied()
+        .filter(|p| !p.ends_with(".auto"))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn is_superspeed(root_hub: &Path) -> bool {
+    read_trim(root_hub.join("speed")).and_then(|s| s.parse::<u32>().ok()) >= Some(5000)
+}
+
+/// The port chain of a SuperSpeed port's USB 2 peer, including a peer the kernel
+/// has yet to link: the same-numbered port of the hub's USB 2 twin. `ss:` and the
+/// SuperSpeed chain where no peer can be derived.
+fn usb2_chain(port: &Path) -> Option<String> {
+    if let Ok(peer) = std::fs::canonicalize(port.join("peer")) {
+        return port_chain(peer.file_name()?.to_str()?);
+    }
+    let name = port.file_name()?.to_str()?;
+    let (hub, n) = name.rsplit_once("-port")?;
+    let located = read_trim(port.join("location")).is_some_and(|l| l != "0x00000000");
+    if is_root_hub(hub) || located {
+        return Some(format!("ss:{}", port_chain(name)?));
+    }
+    let hub_device = port.parent()?.parent()?;
+    Some(format!("{}.{n}", usb2_chain(&port_node(hub_device)?)?))
 }
 
 /// The hub port node a USB device sits in, present before the device's own `port` link.
@@ -299,6 +348,66 @@ fn netifd_names(cfgs: &Configs) -> Result<BTreeSet<String>, Error> {
     Ok(names)
 }
 
+/// Rekeys ports an earlier release keyed by their SuperSpeed chain behind a hub.
+/// Where the new key already has a record, one record stays: the later one if it
+/// has left [`FIRST_SEEN_VLAN`], else the earlier one.
+pub async fn rekey_superspeed_ports(sys: &Sys, uci_root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root, &arena, &["network", "startwrt"]).await?;
+    if rekey_superspeed_config(sys, &mut cfgs)? {
+        dump_all(uci_root, cfgs).await?;
+    }
+    Ok(())
+}
+
+fn rekey_superspeed_config(sys: &Sys, cfgs: &mut Configs) -> Result<bool, Error> {
+    let mut ordered = Vec::new();
+    cfgs["startwrt"].try_each(|name, port: UciUsbPort| {
+        if let Some(name) = name {
+            ordered.push((name.to_owned(), port.path));
+        }
+        Ok::<_, Error>(())
+    })?;
+    let vlans = crate::ethernet::port_vlans(cfgs)?;
+    let mut changed = false;
+    for (i, (name, path)) in ordered.iter().enumerate() {
+        let Some(key) = sys.usb2_key(path) else {
+            continue;
+        };
+        let keep = match ordered.iter().position(|(_, p)| *p == key) {
+            None => name,
+            Some(j) => {
+                let (earlier, later) = (i.min(j), i.max(j));
+                let moved = vlans
+                    .get(&ordered[later].0)
+                    .is_some_and(|vlan| *vlan != FIRST_SEEN_VLAN);
+                let (keep, drop) = if moved {
+                    (later, earlier)
+                } else {
+                    (earlier, later)
+                };
+                remove_config(cfgs, &ordered[drop].0)?;
+                &ordered[keep].0
+            }
+        };
+        if keep == name {
+            for section in &mut cfgs["startwrt"].sections {
+                if section.name().as_deref() == Some(name.as_str()) {
+                    if let Some(mut port) = section.get_typed::<UciUsbPort>()? {
+                        port.path = key.clone();
+                        section.set(&port)?;
+                    }
+                }
+            }
+        }
+        changed = true;
+    }
+    Ok(changed)
+}
+
+/// The VLAN a port joins when first seen.
+const FIRST_SEEN_VLAN: u16 = 1;
+
 #[derive(Debug, PartialEq, Eq)]
 struct Registered {
     name: String,
@@ -344,7 +453,7 @@ fn register_config(cfgs: &mut Configs, path: &str) -> Result<Registered, Error> 
             }
             if let Some(mut vlan) = section.get_typed::<NetworkBridgeVlan>()? {
                 if vlan.device == lan.name
-                    && vlan.vlan == 1
+                    && vlan.vlan == FIRST_SEEN_VLAN
                     && !vlan.ports.iter().any(|p| p.port == name)
                 {
                     vlan.ports.push(NetworkVlanPort {
@@ -712,10 +821,13 @@ mod tests {
                 dir: tempfile::tempdir().unwrap(),
             };
             let host = fx.path(&format!("{DWC3}/xhci-hcd.0.auto"));
+            let bus_devices = fx.path("bus/usb/devices");
+            std::fs::create_dir_all(&bus_devices).unwrap();
             for (bus, speed) in [("2", "480"), ("3", "5000")] {
                 let hub = host.join(format!("usb{bus}"));
                 std::fs::create_dir_all(hub.join(format!("{bus}-0:1.0/usb{bus}-port1"))).unwrap();
                 std::fs::write(hub.join("speed"), speed).unwrap();
+                symlink(&hub, bus_devices.join(format!("usb{bus}"))).unwrap();
             }
             fx.peer(
                 &host.join("usb2/2-0:1.0/usb2-port1"),
@@ -840,6 +952,48 @@ mod tests {
         fx.netdev("eth3", &fx.device("2", "1.3", 0), "");
         let sys = fx.sys();
         assert_eq!(sys.physical_port("eth2"), sys.physical_port("eth3"));
+    }
+
+    #[test]
+    fn usb3_side_enumerating_first_keeps_the_port() {
+        let fx = Fixture::new();
+        fx.device("3", "1", 4);
+        fx.netdev("eth2", &fx.device("3", "1.1", 0), "");
+        assert_eq!(
+            fx.sys().physical_port("eth2").as_deref(),
+            Some(format!("{KEY}:1.1").as_str())
+        );
+
+        let fx = Fixture::new();
+        fx.hub("1", 4);
+        fx.device("3", "1.2", 4);
+        fx.netdev("eth3", &fx.device("3", "1.2.3", 0), "");
+        assert_eq!(
+            fx.sys().physical_port("eth3").as_deref(),
+            Some(format!("{KEY}:1.2.3").as_str())
+        );
+    }
+
+    #[test]
+    fn unpaired_usb3_ports_are_their_own() {
+        let fx = Fixture::new();
+        for port in ["usb2/2-0:1.0/usb2-port1", "usb3/3-0:1.0/usb3-port1"] {
+            std::fs::remove_file(fx.host().join(port).join("peer")).unwrap();
+        }
+        fx.netdev("eth2", &fx.device("3", "1", 0), "");
+        assert_eq!(
+            fx.sys().physical_port("eth2").as_deref(),
+            Some(format!("{KEY}:ss:1").as_str())
+        );
+
+        let fx = Fixture::new();
+        let hub = fx.device("3", "1", 4);
+        std::fs::write(hub.join("3-1:1.0/3-1-port1/location"), "0x80000001\n").unwrap();
+        fx.netdev("eth2", &fx.device("3", "1.1", 0), "");
+        assert_eq!(
+            fx.sys().physical_port("eth2").as_deref(),
+            Some(format!("{KEY}:ss:1.1").as_str())
+        );
     }
 
     #[test]
@@ -977,6 +1131,161 @@ config bridge-vlan
 \toption device 'br-lan'
 \toption vlan '20'
 ";
+
+    /// A filtering LAN bridge with each port in its VLAN.
+    fn network(ports: &[(&str, u16)]) -> String {
+        let mut network =
+            "config device\n\toption name 'br-lan'\n\toption type 'bridge'\n".to_owned();
+        for (port, _) in ports {
+            network += &format!("\tlist ports '{port}'\n");
+        }
+        for vlan in [1, 20, 30] {
+            network += &format!(
+                "\nconfig bridge-vlan\n\toption device 'br-lan'\n\toption vlan '{vlan}'\n"
+            );
+            for (port, _) in ports.iter().filter(|(_, v)| *v == vlan) {
+                network += &format!("\tlist ports '{port}:u*'\n");
+            }
+        }
+        network
+    }
+
+    fn usb_ports(ports: &[(&str, &str)]) -> String {
+        ports
+            .iter()
+            .map(|(name, path)| format!("\nconfig usb_port '{name}'\n\toption path '{path}'\n"))
+            .collect()
+    }
+
+    async fn recorded_at(dir: &Path) -> BTreeMap<String, String> {
+        let arena = Arena::new();
+        let cfgs = parse_all(dir, &arena, &["startwrt"]).await.unwrap();
+        recorded(&cfgs).unwrap()
+    }
+
+    #[tokio::test]
+    async fn superspeed_keys_from_an_earlier_release_take_the_usb2_key() {
+        let fx = Fixture::new();
+        fx.device("3", "1", 4);
+        fx.netdev("eth2", &fx.device("3", "1.1", 0), "");
+        let key = fx.sys().physical_port("eth2").unwrap();
+        assert_eq!(key, format!("{KEY}:1.1"));
+        let dir = tempfile::tempdir().unwrap();
+        let network = network(&[("eth0", 1), ("usb_eth0", 20)]);
+        configs(
+            dir.path(),
+            &network,
+            &usb_ports(&[("usb_eth0", &format!("{KEY}:ss:1.1"))]),
+        );
+        rekey_superspeed_ports(&fx.sys(), dir.path()).await.unwrap();
+        assert_eq!(
+            register(dir.path(), &key).await.unwrap(),
+            Registered {
+                name: "usb_eth0".into(),
+                first_seen: false,
+                joined_bridge: false,
+            }
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("network")).unwrap(),
+            network
+        );
+
+        let startwrt = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
+        rekey_superspeed_ports(&fx.sys(), dir.path()).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("startwrt")).unwrap(),
+            startwrt
+        );
+    }
+
+    #[tokio::test]
+    async fn a_socket_recorded_twice_keeps_the_record_the_user_chose() {
+        let fx = Fixture::new();
+        let normal = format!("{KEY}:1.1");
+        let ss = format!("{KEY}:ss:1.1");
+        for (records, vlans, kept) in [
+            (
+                [("usb_eth0", &normal), ("usb_eth1", &ss)],
+                [("usb_eth0", 20), ("usb_eth1", 1)],
+                ("usb_eth0", 20),
+            ),
+            (
+                [("usb_eth0", &ss), ("usb_eth1", &normal)],
+                [("usb_eth0", 20), ("usb_eth1", 1)],
+                ("usb_eth0", 20),
+            ),
+            (
+                [("usb_eth0", &normal), ("usb_eth1", &ss)],
+                [("usb_eth0", 20), ("usb_eth1", 30)],
+                ("usb_eth1", 30),
+            ),
+            (
+                [("usb_eth0", &ss), ("usb_eth1", &normal)],
+                [("usb_eth0", 20), ("usb_eth1", 30)],
+                ("usb_eth1", 30),
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let records = records.map(|(name, path)| (name, path.as_str()));
+            configs(
+                dir.path(),
+                &network(&[[("eth0", 1)].as_slice(), vlans.as_slice()].concat()),
+                &usb_ports(&records),
+            );
+            rekey_superspeed_ports(&fx.sys(), dir.path()).await.unwrap();
+            assert_eq!(
+                recorded_at(dir.path()).await,
+                BTreeMap::from([(kept.0.to_owned(), normal.clone())]),
+                "{records:?} {vlans:?}"
+            );
+            let arena = Arena::new();
+            let cfgs = parse_all(dir.path(), &arena, &["network"]).await.unwrap();
+            let dropped = if kept.0 == "usb_eth0" {
+                "usb_eth1"
+            } else {
+                "usb_eth0"
+            };
+            let network = std::fs::read_to_string(dir.path().join("network")).unwrap();
+            assert!(!network.contains(dropped), "{network}");
+            assert_eq!(
+                crate::ethernet::port_vlans(&cfgs).unwrap().get(kept.0),
+                Some(&kept.1)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn superspeed_keys_without_a_derivable_peer_stay() {
+        let fx = Fixture::new();
+        for port in ["usb2/2-0:1.0/usb2-port1", "usb3/3-0:1.0/usb3-port1"] {
+            std::fs::remove_file(fx.host().join(port).join("peer")).unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let startwrt = usb_ports(&[
+            ("usb_eth0", &format!("{KEY}:ss:1.1")),
+            ("usb_eth1", "platform/other:ss:1.1"),
+        ]);
+        configs(
+            dir.path(),
+            &network(&[("usb_eth0", 20), ("usb_eth1", 20)]),
+            &startwrt,
+        );
+        rekey_superspeed_ports(&fx.sys(), dir.path()).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("startwrt")).unwrap(),
+            startwrt
+        );
+
+        let fx = Fixture::new();
+        let startwrt = usb_ports(&[("usb_eth0", &format!("{KEY}:ss:1"))]);
+        configs(dir.path(), &network(&[("usb_eth0", 20)]), &startwrt);
+        rekey_superspeed_ports(&fx.sys(), dir.path()).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("startwrt")).unwrap(),
+            startwrt
+        );
+    }
 
     #[tokio::test]
     async fn first_sight_records_the_port_in_admin() {
