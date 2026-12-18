@@ -1,5 +1,11 @@
 //! One-time upgrade migrations, run at boot before `network` starts.
 //!
+//! A package install runs on a live router those that declare
+//! `on_package_installs`, and marks the rest applied: in the daemon ahead of
+//! its reconcilers, since the package's scripts start it outside the boot
+//! order, and inside `adopt.apply` after the assertions, with a reload of
+//! network, firewall, dnsmasq and odhcpd when any applied.
+//!
 //! `/etc/startwrt/migrations` records how many entries of [`MIGRATIONS`] this
 //! router's configuration has been through. sysupgrade, the setup wizard's
 //! Update flash and config backups carry it with the rest of the configuration.
@@ -22,6 +28,7 @@ const RECORD: &str = "etc/startwrt/migrations";
 const DNS_LISTENER_INTERFACE: &str = "startwrt_dns";
 /// odhcpd's `hostsdir`, read by no dnsmasq instance.
 const ODHCPD_HOSTS_DIR: &str = "/tmp/odhcpd-hosts";
+const LOCK: &str = "var/lock/startwrt-migrate.lock";
 
 /// Ordered oldest first. Append only: a record counts entries of this list.
 ///
@@ -142,6 +149,36 @@ impl Migration {
         }
     }
 
+    /// A package install changes only the settings StartWRT owns there; it
+    /// marks a migration of any other setting applied without running it.
+    fn on_package_installs(self) -> bool {
+        match self {
+            Migration::RemoveEtcNftablesRules
+            | Migration::StripUnreferencedWanZoneVpns
+            | Migration::PppoeWanIpv6
+            | Migration::StoreLanAccessMode
+            | Migration::ExpandLogRetention
+            | Migration::StoreLogsUnderVar
+            | Migration::RemoveSessionsJson
+            | Migration::ForceDhcpPools
+            | Migration::RemoveServerCert
+            | Migration::EnableFlowOffloading
+            | Migration::ScopeReservedNames
+            | Migration::ReissueRootCa
+            | Migration::NameProfileFirewallSections
+            | Migration::BindLuciToLoopback
+            | Migration::DisableFlowOffloading
+            | Migration::TurnOffRemoteAccess
+            | Migration::SplitAutomaticForwardTransports
+            | Migration::RankWanBehindProfiles
+            | Migration::BindDevicePermissionsToProfiles
+            | Migration::ConfigureDnsListenerAddress
+            | Migration::StoreVpnClientMtus
+            | Migration::RouteVpnChainsByParent
+            | Migration::ScopeIpv6Names => false,
+        }
+    }
+
     /// Completes "Updated settings to …".
     fn purpose(self) -> &'static str {
         match self {
@@ -201,9 +238,19 @@ impl Migration {
 ///
 /// Without a record, a configuration that StartWRT has already run on starts
 /// from the first migration and a fresh one is recorded as current. A failed
-/// migration stops the run and stays pending for the next boot. A run that
+/// migration stops the run and stays pending for the next one. A run that
 /// applies or fails a migration records it in the activity log.
+/// Leaves a package install the user has not adopted untouched.
 pub async fn run(root: &Path) -> Result<(), Error> {
+    if crate::adopt::awaits_adoption(root).await? {
+        return Ok(());
+    }
+    run_pending(root).await.map(drop)
+}
+
+/// The migrations applied. Concurrent runners take turns.
+async fn run_pending(root: &Path) -> Result<usize, Error> {
+    let _lock = startos::util::FileLock::new(root.join(LOCK), true).await?;
     let mut progress = Progress::default();
     let result = apply_pending(root, &mut progress).await;
     if let Some(summary) = progress.summary(result.is_ok()) {
@@ -216,13 +263,15 @@ pub async fn run(root: &Path) -> Result<(), Error> {
             error.as_deref(),
         );
     }
-    result.map_err(|e| match progress.failed {
-        Some(migration) => Error::new(
-            eyre!("migration {migration:?} failed: {e}"),
-            ErrorKind::Filesystem,
-        ),
-        None => e,
-    })
+    result
+        .map(|()| progress.applied.len())
+        .map_err(|e| match progress.failed {
+            Some(migration) => Error::new(
+                eyre!("migration {migration:?} failed: {e}"),
+                ErrorKind::Filesystem,
+            ),
+            None => e,
+        })
 }
 
 #[derive(Default)]
@@ -274,16 +323,39 @@ async fn apply_pending(root: &Path, progress: &mut Progress) -> Result<(), Error
             return Ok(());
         }
     };
+    let package = crate::adopt::package_install_under(root);
     while let Some(&migration) = MIGRATIONS.get(done) {
-        if let Err(e) = migration.apply(root).await {
-            progress.failed = Some(migration);
-            return Err(e);
+        let runs = !package || migration.on_package_installs();
+        if runs {
+            if let Err(e) = migration.apply(root).await {
+                progress.failed = Some(migration);
+                return Err(e);
+            }
         }
         done += 1;
         write_record(&record, done).await?;
-        progress.applied.push(migration);
+        if runs {
+            progress.applied.push(migration);
+        }
     }
     Ok(())
+}
+
+/// Brings a configuration being adopted up to date, returning the migrations
+/// applied: those a kept record leaves pending. Without a record, every
+/// migration is marked applied.
+pub async fn on_adopt(root: &Path) -> Result<usize, Error> {
+    let record = root.join(RECORD);
+    if read_record(&record).await?.is_none() {
+        write_record(&record, MIGRATIONS.len()).await?;
+        return Ok(0);
+    }
+    // A migration's future holds parsed configuration, which is not `Send`.
+    let root = root.to_owned();
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || runtime.block_on(run_pending(&root)))
+        .await
+        .map_err(|e| Error::new(eyre!("migrations did not finish: {e}"), ErrorKind::Unknown))?
 }
 
 /// Drops the record when a restored backup did not include one, so the next
@@ -305,8 +377,9 @@ pub async fn forget_unless_restored(root: &Path, archive_listing: &str) -> Resul
 
 /// The root CA marks a configuration the daemon has started on.
 ///
-/// Holds while only the daemon creates the CA, after this runner at boot.
-/// A CA created earlier makes every fresh router replay every migration.
+/// Holds on an image, whose daemon creates the CA after this runner at boot;
+/// a CA created earlier makes every fresh image replay every migration. A
+/// package install's guest daemon creates it before adoption writes the record.
 async fn has_run_startwrt(root: &Path) -> bool {
     tokio::fs::try_exists(under(root, &crate::ssl::ca_cert_path()))
         .await
@@ -1108,6 +1181,67 @@ config forwarding
 
         migration.apply(dir.path()).await.unwrap();
         assert_eq!(read(&dir, "etc/config/network"), once);
+    }
+
+    #[tokio::test]
+    async fn an_unadopted_package_install_is_left_alone() {
+        for stamp in ["config install 'install'\n\toption mode 'apk'\n", ""] {
+            let dir = router(None, true);
+            crate::adopt::stage_package(dir.path());
+            write(&dir, "etc/config/network", PPPOE_WAN);
+            write(&dir, "etc/config/startwrt", stamp);
+            run(dir.path()).await.unwrap();
+            assert!(!dir.path().join(RECORD).exists(), "stamp {stamp:?}");
+            assert_eq!(wan_ipv6(&dir), None, "stamp {stamp:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_package_install_marks_image_migrations_applied_without_running_them() {
+        let dir = router(Some("0\n"), true);
+        crate::adopt::stage_package(dir.path());
+        write(&dir, "etc/config/network", PPPOE_WAN);
+        write(
+            &dir,
+            "etc/config/startwrt",
+            "config install 'install'\n\toption mode 'apk'\n\toption adopted '1'\n",
+        );
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), current());
+        assert_eq!(wan_ipv6(&dir), None);
+        assert!(MIGRATIONS.iter().all(|m| !m.on_package_installs()));
+    }
+
+    #[tokio::test]
+    async fn adoption_marks_every_migration_applied() {
+        let dir = router(None, true);
+        write(&dir, "etc/config/network", PPPOE_WAN);
+        assert_eq!(on_adopt(dir.path()).await.unwrap(), 0);
+        assert_eq!(record(&dir), current());
+        run(dir.path()).await.unwrap();
+        assert_eq!(wan_ipv6(&dir), None);
+    }
+
+    #[tokio::test]
+    async fn adopting_again_advances_the_kept_record() {
+        let dir = router(Some("2\n"), true);
+        crate::adopt::stage_package(dir.path());
+        write(&dir, "etc/config/network", PPPOE_WAN);
+        write(
+            &dir,
+            "etc/config/startwrt",
+            "config install 'install'\n\toption mode 'apk'\n",
+        );
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), "2\n", "guest mode");
+
+        let package_migrations = MIGRATIONS[2..]
+            .iter()
+            .filter(|m| m.on_package_installs())
+            .count();
+        assert_eq!(on_adopt(dir.path()).await.unwrap(), package_migrations);
+        assert_eq!(record(&dir), current());
+        assert_eq!(on_adopt(dir.path()).await.unwrap(), 0);
     }
 
     #[tokio::test]

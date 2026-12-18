@@ -259,18 +259,17 @@ async function main() {
   const previewPlan = preview ? preparePreviewInstall(lock) : undefined
   let scratch
   try {
-    const unpublished = pin && !isPublished(pin)
+    // An unhashed pin's lock entries can predate the build npm now serves.
+    if (pin) forgetSdk(lock.packages)
     let npm = ['npm']
-    if (unpublished) {
-      // Unpublished SDK dependencies can change at the same version.
-      forgetSdk(lock.packages)
+    if (pin && !isPublished(pin)) {
       if (sdkSource)
         scratch = mkdtempSync(join(tmpdir(), 'install-package-deps-'))
       npm = overlayNpm(await buildSdk(pin, { sdkSource, scratch }))
     }
     const runNpm = (...args) => run(npm[0], [...npm.slice(1), ...args])
     const install =
-      previewPlan || unpublished
+      previewPlan || pin
         ? withRestoredPackageFiles(async () => {
             if (previewPlan)
               await resolvePreviewLockfile(runNpm, lock, previewPlan)

@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.0.1]
+
+### Fixed
+
+- Fixed backups and restores of services using `withPgDump` or `withMysqlDump` hanging while the database starts. Rebuild packages with this SDK version to receive the fix.
+
+- Fixed `SubContainer.exec` hanging, or waiting out its timeout, when the command leaves a background process running. It drains queued output at command exit without waiting for background writers to close the streams. Multibyte characters in captured output are no longer corrupted.
+
 ## [5.0.0]
 
 ### Added
