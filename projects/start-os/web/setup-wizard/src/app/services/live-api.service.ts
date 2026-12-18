@@ -9,7 +9,6 @@ import {
   rpcRequestBody,
 } from '@start9labs/shared'
 import { createRpcClient, createRpcStreamClient } from '@start9labs/start-core'
-import { Observable } from 'rxjs'
 import { ApiClient, ApiService, Params } from './api.service'
 
 @Injectable({
@@ -44,10 +43,6 @@ export class LiveApiService extends ApiService {
       })
     },
   })
-
-  openWebsocket$<T>(guid: string): Observable<T> {
-    return this.sockets.open<T>(guid, { allowTemporaryIdentity: true })
-  }
 
   async echo(params: Params<'echo'>, url: string): Promise<string> {
     return this.rpcRequest<string>({ method: 'echo', params }, url)

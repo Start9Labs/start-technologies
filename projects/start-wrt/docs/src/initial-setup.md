@@ -15,7 +15,7 @@ After unboxing your Start9 router or completing a fresh install, follow these st
    - **Over Ethernet:** plug it into the switch.
 
 > [!NOTE]
-> Routers sold in the United States ship without Wi-Fi. Set up over Ethernet, and see [Installing the Wi-Fi Module](wifi-module.md) to add it.
+> If your router has no Wi-Fi module, set up over Ethernet, and see [Installing the Wi-Fi Module](wifi-module.md) to add one.
 
 ## Create Your Admin Password
 

@@ -25,7 +25,7 @@ loadTypeScript(
     export { rpcRequestBody, rpcWebSocketUrl } from '${new URL('services/rpc-request.ts', shared)}';
     export { rpcResponseResult, waitForPatchSequence } from '${new URL('services/rpc-response.ts', shared)}';
     export { authenticatedRpcTransport, localRpcRequest } from '${new URL('services/local-rpc.ts', shared)}';
-    export { databaseSubscription, legacyDatabaseSubscription, bufferDatabaseRevisions } from '${new URL('services/database-subscription.ts', shared)}';
+    export { databaseSubscription, bufferDatabaseRevisions } from '${new URL('services/database-subscription.ts', shared)}';
   `,
     ],
     [
@@ -95,11 +95,6 @@ function fixture(context) {
           return null
         })(),
       }
-    },
-    open: (guid, config) => {
-      const socket = new Subject()
-      calls.push({ transport: 'encrypted-guid', guid, config, socket })
-      return socket
     },
   }
   const keys = {
@@ -249,40 +244,6 @@ for (const method of ['init.subscribe', 'diagnostic.error', 'net.dns.status'])
     assert.deepEqual(f.observed, [])
   })
 
-test('startup GUIDs use shared encrypted admission and preserve callbacks and binary options', context => {
-  const f = fixture(context)
-  const config = {
-    binaryType: 'arraybuffer',
-    deserializer: event => event.data,
-    serializer: value => value,
-  }
-  const socket = f.startup.openWebsocket$('startup-guid', config)
-  const call = f.calls.at(-1)
-  assert.equal(call.transport, 'encrypted-guid')
-  assert.equal(call.guid, 'startup-guid')
-  assert.deepEqual(call.config, { ...config, allowTemporaryIdentity: true })
-  assert.equal(socket, call.socket)
-  assert.equal(call.config.openObserver, undefined)
-  assert.deepEqual(f.observed, [])
-})
-
-test('normal GUIDs always use fresh encrypted admission regardless of startup state', async context => {
-  const f = fixture(context)
-  await f.startup.rpc.state({})
-  const config = {
-    binaryType: 'arraybuffer',
-    deserializer: event => event.data,
-  }
-  const socket = f.api.openWebsocket$('secure-guid', config)
-  const call = f.calls.at(-1)
-  assert.equal(call.transport, 'encrypted-guid')
-  assert.equal(call.config.deserializer, config.deserializer)
-  assert.equal(call.config.binaryType, config.binaryType)
-  assert.equal(socket, call.socket)
-  call.config.openObserver.next({ peer: 'verified normal peer' })
-  assert.deepEqual(f.observed, ['verified normal peer'])
-})
-
 test('normal public calls without a device key retain anonymous HTTP', async context => {
   const f = fixture(context)
   f.keys.lease = async () => null
@@ -403,11 +364,14 @@ test('database streams emit their initiating dump without awaiting its cache fen
     new URL('services/rpc-stream.ts', shared)
   )
   f.sockets.stream = (body, identity, options) => {
-    assert.deepEqual(JSON.parse(body), { method: 'db.subscribe', params: {} })
+    assert.deepEqual(JSON.parse(body), {
+      method: 'db.subscribe',
+      params: { pointer: '/public/serverInfo' },
+    })
     assert.equal(identity, f.lease)
     return rpcResponseStream(messages, options)
   }
-  const subscription = f.api.watchDb$().subscribe({
+  const subscription = f.api.watchDb$(['serverInfo'], null).subscribe({
     next: value => received.push(value),
     error: error => {
       failure = error

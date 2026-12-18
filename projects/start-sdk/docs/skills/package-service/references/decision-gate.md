@@ -75,8 +75,8 @@ Ask what the research made live. Skip what it settled.
 
 - **Who creates the admin account** — the package via a critical task and a
   `setAdminPassword` action (`recipe-admin-credentials.md`), or the app's own setup
-  wizard with the package pointing at it. Driven by whether a credential can be applied
-  non-interactively; if it can, recommend the package doing it.
+  wizard with the package pointing at it when `recipe-admin-credentials.md` permits it.
+  If a credential can be applied non-interactively, recommend the package doing it.
 - **A password reset action**, when the app supports resetting from outside the UI.
 
 ### Interfaces

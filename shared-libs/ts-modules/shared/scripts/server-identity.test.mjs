@@ -149,7 +149,7 @@ test('provisional setup and recovery preserve the remembered account without a n
   f.injector.destroy()
 })
 
-test('concurrent RPC and continuation observations report one rotation', async () => {
+test('concurrent admission observations report one rotation', async () => {
   const db = database()
   const f = fixture(db)
   await f.service.observe(first)

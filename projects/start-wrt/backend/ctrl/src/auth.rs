@@ -352,7 +352,12 @@ fn signing_identities(
     crate::ssl::ROUTER_NAMES
         .into_iter()
         .map(InternedString::intern)
-        .chain(addresses.into_iter().map(url_host_str))
+        .chain(
+            addresses
+                .into_iter()
+                .filter(|ip| *ip != IpAddr::V4(crate::dns_inject::DNS_UPDATE_ADDR))
+                .map(url_host_str),
+        )
         .chain(ddns)
         .collect()
 }
@@ -682,7 +687,8 @@ pub async fn check_initialized_impl(_ctx: ServerContext) -> Result<CheckInitiali
 #[serde(rename_all = "camelCase")]
 pub struct SetInitialPasswordParams {
     pub password: PasswordType,
-    /// IANA timezone name, e.g. "America/New_York". An unknown name is skipped.
+    /// IANA timezone name, e.g. "America/New_York". An unknown name, or any name
+    /// on a router not yet adopted, is skipped.
     #[serde(default)]
     pub timezone: Option<String>,
 }
@@ -696,7 +702,7 @@ pub async fn set_initial_password_impl(
     let password = decrypt_password(&ctx, password)?;
     set_initial_password(&ctx, Path::new(SHADOW_PATH), &password).await?;
 
-    if let Some(timezone) = timezone {
+    if let Some(timezone) = timezone.filter(|_| !crate::adopt::is_guest()) {
         let params = crate::system::SetTimezoneParams { timezone };
         if let Err(e) = crate::system::set_timezone(ctx, DeserializeStdin(params)).await {
             tracing::warn!("failed to set the setup timezone: {e}");
@@ -717,6 +723,12 @@ async fn set_initial_password(
     shadow: &Path,
     password: &str,
 ) -> Result<(), Error> {
+    set_first_root_password(shadow, password).await?;
+    unenroll_all_except(ctx, None).await
+}
+
+/// Refuses to replace an existing password.
+async fn set_first_root_password(shadow: &Path, password: &str) -> Result<(), Error> {
     if get_root_hash(shadow).await?.is_some() {
         return Err(Error::new(
             eyre!("admin password is already set"),
@@ -732,8 +744,34 @@ async fn set_initial_password(
             ErrorKind::PasswordHashGeneration,
         )
     })?;
-    update_shadow_hash(shadow, "root", &new_hash).await?;
-    unenroll_all_except(ctx, None).await
+    update_shadow_hash(shadow, "root", &new_hash).await
+}
+
+/// Asks on the terminal for the root password a router without one needs.
+pub async fn prompt_first_root_password() -> Result<(), Error> {
+    println!(
+        "This router's root account has no password. StartWRT's login uses it, so set one \
+         now (at least {MIN_PASSWORD_LEN} characters)."
+    );
+    let password = rpassword::prompt_password("New root password: ").map_err(|e| {
+        Error::new(
+            eyre!("reading the password: {e}"),
+            ErrorKind::InvalidRequest,
+        )
+    })?;
+    let confirm = rpassword::prompt_password("Confirm root password: ").map_err(|e| {
+        Error::new(
+            eyre!("reading the password: {e}"),
+            ErrorKind::InvalidRequest,
+        )
+    })?;
+    if password != confirm {
+        return Err(Error::new(
+            eyre!("passwords do not match"),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    set_first_root_password(Path::new(SHADOW_PATH), &password).await
 }
 
 pub fn auth<C: CtrlContext>() -> ParentHandler<C> {
@@ -827,7 +865,12 @@ mod tests {
     #[test]
     fn signing_identities_cover_router_name_addresses_and_ddns() {
         let identities = signing_identities(
-            ["192.168.0.1".parse().unwrap(), "fd00::1".parse().unwrap()],
+            [
+                "192.168.0.1".parse().unwrap(),
+                "fd00::1".parse().unwrap(),
+                "169.254.1.1".parse().unwrap(),
+                crate::dns_inject::DNS_UPDATE_ADDR.into(),
+            ],
             Some("home.example.com".into()),
         );
         let expected: BTreeSet<InternedString> = [
@@ -835,6 +878,7 @@ mod tests {
             "router.local",
             "192.168.0.1",
             "[fd00::1]",
+            "169.254.1.1",
             "home.example.com",
         ]
         .into_iter()

@@ -158,7 +158,8 @@ fn block_frame(data: &Path, ino: u64, idx: u64) -> (std::path::PathBuf, crate::s
         .unwrap()
         .block_frame(ContentId(ino), idx);
     (
-        crate::seglog::segment_path(&data.join("segments"), loc.segment),
+        data.join("segments")
+            .join(crate::seglog::segment_path(loc.segment)),
         loc,
     )
 }
@@ -2504,7 +2505,7 @@ fn compaction_reclaims_dead_space() {
 }
 
 fn data_segment_inventory(data: &Path) -> Vec<(u64, u64)> {
-    crate::seglog::list_segments(&data.join("segments")).unwrap()
+    crate::seglog::list_segments(&confined_fs::Dir::open(data.join("segments")).unwrap()).unwrap()
 }
 
 /// Regression for the recompute_live bug: a fully-live set of packed files

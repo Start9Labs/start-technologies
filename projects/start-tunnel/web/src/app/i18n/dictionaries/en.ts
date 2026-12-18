@@ -147,6 +147,15 @@ export const ENGLISH: Record<string, number> = {
   'This browser is not enrolled yet': 133,
   'Cancel': 134,
   'Continue': 135,
+  "The server could not read this connection's handshake": 136,
+  "The server does not support this page's connection protocol; reload the page": 137,
+  "The server did not accept this connection's signature for its address": 138,
+  "This connection was signed for a different endpoint": 139,
+  "The server refused a reused connection handshake; try again": 140,
+  "This device's clock no longer matches the server's; try again": 141,
+  'Rotate keys': 142,
+  'Rotate keys?': 143,
+  'All peers briefly disconnect while StartTunnel applies the change. This device stays disconnected until you import its new config. Its published ports and pinholes are kept.': 144,
 }
 
 export default ENGLISH

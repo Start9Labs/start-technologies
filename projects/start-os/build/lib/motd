@@ -1,46 +1,26 @@
 #!/bin/sh
 
 parse_essential_db_info() {
-    # A fixed path in /tmp does not survive being run by more than one user:
-    # pam_motd runs this as root at login, so the file ends up root-owned and
-    # every later non-root run fails to write it — the banner then silently
-    # degrades to "Unknown" for exactly the fields this function fills. It is
-    # also a predictable path in a world-writable directory. Use a private
-    # temp file instead, and clean it up on every exit path.
-    DB_DUMP=$(mktemp "${TMPDIR:-/tmp}/startos_db.XXXXXXXX") || return 1
+    command -v start-cli >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 1
 
-    if command -v start-cli >/dev/null 2>&1; then
-        timeout 30 start-cli db dump > "$DB_DUMP" 2>/dev/null || {
-            rm -f "$DB_DUMP"
-            return 1
-        }
-    else
-        rm -f "$DB_DUMP"
-        return 1
-    fi
-
-    if command -v jq >/dev/null 2>&1 && [ -f "$DB_DUMP" ]; then
-        HOSTNAME=$(jq -r '.value.serverInfo.hostname // "unknown"' "$DB_DUMP" 2>/dev/null)
-        VERSION=$(jq -r '.value.serverInfo.version // "unknown"' "$DB_DUMP" 2>/dev/null)
-        RAM_BYTES=$(jq -r '.value.serverInfo.ram // 0' "$DB_DUMP" 2>/dev/null)
-        WAN_IP=$(jq -r '.value.serverInfo.network.gateways[].ipInfo.wanIp // "unknown"' "$DB_DUMP" 2>/dev/null | head -1)
-        NTP_SYNCED=$(jq -r '.value.serverInfo.ntpSynced // false' "$DB_DUMP" 2>/dev/null)
-
-        if [ "$RAM_BYTES" != "0" ] && [ "$RAM_BYTES" != "null" ]; then
-            RAM_GB=$(echo "scale=1; $RAM_BYTES / 1073741824" | bc 2>/dev/null || echo "unknown")
-        else
-            RAM_GB="unknown"
-        fi
-
-        RUNNING_SERVICES=$(jq -r '[.value.packageData[] | select(.statusInfo.started != null)] | length' "$DB_DUMP" 2>/dev/null)
-        TOTAL_SERVICES=$(jq -r '.value.packageData | length' "$DB_DUMP" 2>/dev/null)
-
-        rm -f "$DB_DUMP"
-        return 0
-    else
-        rm -f "$DB_DUMP" 2>/dev/null
-        return 1
-    fi
+    TAB=$(printf '\t')
+    IFS="$TAB" read -r HOSTNAME VERSION WAN_IP NTP_SYNCED RUNNING_SERVICES TOTAL_SERVICES <<EOF || return 1
+$(timeout 30 start-cli db dump \
+    --include '/serverInfo/hostname' \
+    --include '/serverInfo/version' \
+    --include '/serverInfo/ntpSynced' \
+    --include '/serverInfo/network/gateways/*/ipInfo/wanIp' \
+    --include '/packageData/*/statusInfo/started' \
+    2>/dev/null | jq -r '.value | [
+        .serverInfo.hostname // "unknown",
+        .serverInfo.version // "unknown",
+        ([.serverInfo.network.gateways[]?.ipInfo.wanIp // empty][0] // "unknown"),
+        .serverInfo.ntpSynced // false,
+        ([.packageData[] | select(.statusInfo.started != null)] | length),
+        (.packageData | length)
+    ] | @tsv' 2>/dev/null)
+EOF
+    [ -n "$TOTAL_SERVICES" ] || return 1
 }
 
 DB_INFO_AVAILABLE=0
@@ -65,12 +45,7 @@ printf "\033[1;37m     ▀▀▄▄▄▀▀                                    
 
 uptime_str=$(uptime | awk -F'up ' '{print $2}' | awk -F',' '{print $1}' | sed 's/^ *//')
 
-if [ "$DB_INFO_AVAILABLE" -eq 1 ] && [ "$RAM_GB" != "unknown" ]; then
-    memory_used=$(free -m | awk 'NR==2{printf "%.0fMB", $3}')
-    memory_display="$memory_used / ${RAM_GB}GB"
-else
-    memory_display=$(free -m | awk 'NR==2{printf "%.0fMB / %.0fMB", $3, $2}')
-fi
+memory_display=$(free -m | awk 'NR==2{printf "%.0fMB / %.0fMB", $3, $2}')
 
 root_usage=$(df -h / | awk 'NR==2{printf "%s (%s free)", $5, $4}')
 

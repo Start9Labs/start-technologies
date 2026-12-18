@@ -40,11 +40,12 @@
 //! `format_version` is additionally echoed inside the sealed body and
 //! cross-checked, turning envelope tampering into an authenticated mismatch.
 
-use std::fs::File;
-use std::path::{Path, PathBuf};
+use std::io;
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chacha20::Key;
+use confined_fs::Dir;
 use log::warn;
 use rand::rand_core::UnwrapErr;
 use rand::{rng, Rng};
@@ -303,81 +304,66 @@ fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
-/// The replica paths for a superblock at `primary`: `superblock`,
-/// `superblock.bak1`, …
-pub fn replica_paths(primary: &Path) -> Vec<PathBuf> {
-    let mut paths = vec![primary.to_owned()];
+/// The replica names in the store: `superblock`, `superblock.bak1`, …
+pub fn replica_paths() -> Vec<PathBuf> {
+    let mut paths = vec![PathBuf::from(PRIMARY)];
     for i in 1..SUPERBLOCK_REPLICAS {
-        paths.push(primary.with_extension(format!("bak{i}")));
+        paths.push(PathBuf::from(PRIMARY).with_extension(format!("bak{i}")));
     }
     paths
 }
 
-pub fn any_exists(primary: &Path) -> bool {
-    replica_paths(primary).iter().any(|p| p.exists())
+const PRIMARY: &str = "superblock";
+
+fn any_exists(data: &Dir) -> io::Result<bool> {
+    let mut first_error = None;
+    for path in replica_paths() {
+        match data.try_exists(path) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    first_error.map_or(Ok(false), Err)
 }
 
-/// Whether the data store siblings of the superblock (`segments`, `contents`,
-/// `dirents`) hold any data. Used to refuse creating a fresh superblock over a
-/// store whose superblock replicas were lost but whose data survived. A truly
-/// fresh store has none of these yet (they are created lazily after the
-/// superblock), so this never false-positives at first creation.
-fn data_store_nonempty(primary: &Path) -> bool {
-    let Some(dir) = primary.parent() else {
-        return false;
-    };
-    ["segments", "contents", "dirents"].iter().any(|sub| {
-        std::fs::read_dir(dir.join(sub))
-            .map(|mut entries| entries.next().is_some())
-            .unwrap_or(false)
-    })
+fn data_store_nonempty(data: &Dir) -> io::Result<bool> {
+    for sub in ["segments", "contents", "dirents"] {
+        let dir = match data.open_dir(sub) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            dir => dir?,
+        };
+        if !dir.read_dir("")?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl Superblock {
-    /// Open the existing superblock at `primary`, or create a fresh one if no
-    /// replica exists (unless `readonly`).
-    pub fn open_or_create(
-        primary: &Path,
-        password: &str,
-        readonly: bool,
-    ) -> BkfsResult<Superblock> {
-        if any_exists(primary) {
-            let sb = Self::load(primary, password, readonly)?;
+    /// Opens a replica or initializes a writable store confirmed to be empty.
+    pub fn open_or_create(data: &Dir, password: &str, readonly: bool) -> BkfsResult<Superblock> {
+        if any_exists(data)? {
+            let sb = Self::load(data, password, readonly)?;
             if sb.migration_pending {
                 return Err(BkfsError::unsupported(
                     "backup conversion was interrupted; resume conversion before mounting",
                 ));
             }
-            if sb.format_version == 1
-                && primary
-                    .parent()
-                    .unwrap()
-                    .join("segments/state")
-                    .try_exists()?
-            {
+            if sb.format_version == 1 && data.try_exists("segments/state")? {
                 return Err(BkfsError::unsupported(
                     "authenticated state exists with a legacy superblock",
                 ));
             }
             Ok(sb)
-        } else if primary.with_file_name("cryptinfo").exists() {
-            // A pre-versioning store (master key in `cryptinfo`, bincode-v1
-            // data). There is no migration path; refuse with a clear error
-            // rather than silently creating a fresh superblock over it (which
-            // would leave the old data unreadable and the store apparently
-            // empty).
+        } else if data.try_exists("cryptinfo")? {
             Err(BkfsError::unsupported(
                 "found a legacy unversioned `cryptinfo` store with no superblock; this build cannot \
                  read the pre-versioning on-disk format",
             ))
-        } else if data_store_nonempty(primary) {
-            // Both superblock replicas are gone but a populated data store
-            // remains (e.g. an unreliable backing store dropped the two small
-            // superblock files while segments/content survived). Minting a
-            // fresh superblock here would generate a NEW master key, present an
-            // empty filesystem, and orphan/overwrite the surviving data on the
-            // next backup pass. Refuse instead, so the operator can restore the
-            // superblock (or its `.bak1`) rather than silently lose data.
+        } else if data_store_nonempty(data)? {
             Err(BkfsError::unsupported(
                 "superblock replicas are missing but the data store is non-empty; refusing to \
                  create a fresh superblock over existing data — restore `superblock` or \
@@ -386,11 +372,11 @@ impl Superblock {
         } else if readonly {
             BkfsResult::errno_notrace(libc::EROFS)
         } else {
-            Self::create(primary, password)
+            Self::create(data, password)
         }
     }
 
-    fn create(primary: &Path, password: &str) -> BkfsResult<Superblock> {
+    fn create(data: &Dir, password: &str) -> BkfsResult<Superblock> {
         // Choose ECC once so the body's own seal and its recorded params agree.
         let ecc = EccParams::from_env_or_default();
         let constants = Constants::create(ecc);
@@ -406,15 +392,15 @@ impl Superblock {
             migration_pending: true,
         };
         let mut sb = sb;
-        sb.upgrade_with_progress(primary, password, &mut |_| Ok(()))?;
+        sb.upgrade_with_progress(data, password, &mut |_| Ok(()))?;
         Ok(sb)
     }
 
     /// Load, picking the replica with the highest generation as canonical and
     /// healing the rest toward it. Distinguishes a wrong password (every
     /// readable replica fails the integrity tag) from genuine loss.
-    pub(crate) fn load(primary: &Path, password: &str, readonly: bool) -> BkfsResult<Superblock> {
-        let paths = replica_paths(primary);
+    pub(crate) fn load(data: &Dir, password: &str, readonly: bool) -> BkfsResult<Superblock> {
+        let paths = replica_paths();
         let mut best: Option<Superblock> = None;
         let mut bad_checksum = 0usize;
         let mut generations = Vec::new();
@@ -422,7 +408,7 @@ impl Superblock {
 
         let mut candidates = Vec::new();
         for path in &paths {
-            let raw = match std::fs::read(path) {
+            let raw = match data.read(path) {
                 Ok(b) => b,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => {
@@ -470,7 +456,7 @@ impl Superblock {
                         .iter()
                         .any(|&pair| pair != (sb.format_version, sb.generation));
                 if needs_heal && !readonly && !sb.migration_pending {
-                    if let Err(e) = sb.persist(primary, password) {
+                    if let Err(e) = sb.persist(data, password) {
                         warn!("superblock self-heal failed (reduced redundancy): {e}");
                     }
                 }
@@ -489,12 +475,12 @@ impl Superblock {
     }
 
     #[cfg(test)]
-    pub(crate) fn convert(primary: &Path, password: &str) -> BkfsResult<Self> {
-        Self::convert_with_progress(primary, password, &mut |_| Ok(()))
+    pub(crate) fn convert(data: &Dir, password: &str) -> BkfsResult<Self> {
+        Self::convert_with_progress(data, password, &mut |_| Ok(()))
     }
 
     pub(crate) fn convert_with_progress(
-        primary: &Path,
+        data: &Dir,
         password: &str,
         report: &mut dyn FnMut(crate::ConversionProgress) -> BkfsResult<()>,
     ) -> BkfsResult<Self> {
@@ -506,17 +492,16 @@ impl Superblock {
             done: 0,
             total: None,
         })?;
-        let mut sb = Self::load(primary, password, false)?;
-        let data = primary.parent().unwrap();
-        let hint = data.join(crate::conversion::PENDING_HINT);
+        let mut sb = Self::load(data, password, false)?;
+        let hint = crate::conversion::PENDING_HINT;
         if sb.format_version < FORMAT_VERSION || sb.migration_pending {
-            let mut file = AtomicFile::create_buffered(hint.clone())?;
+            let mut file = AtomicFile::create_buffered(data, hint)?;
             file.write_all(b"conversion requested\n")?;
             file.save_durable()?;
-            sb.upgrade_with_progress(primary, password, report)?;
+            sb.upgrade_with_progress(data, password, report)?;
         }
-        match std::fs::remove_file(hint) {
-            Ok(()) => File::open(data)?.sync_all()?,
+        match data.remove_file(hint) {
+            Ok(()) => data.sync()?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
@@ -530,20 +515,14 @@ impl Superblock {
 
     fn upgrade_with_progress(
         &mut self,
-        primary: &Path,
+        data: &Dir,
         password: &str,
         report: &mut dyn FnMut(crate::ConversionProgress) -> BkfsResult<()>,
     ) -> BkfsResult<()> {
         if self.format_version >= FORMAT_VERSION && !self.migration_pending {
             return Ok(());
         }
-        if self.format_version < FORMAT_VERSION
-            && primary
-                .parent()
-                .unwrap()
-                .join("segments/state")
-                .try_exists()?
-        {
+        if self.format_version < FORMAT_VERSION && data.try_exists("segments/state")? {
             return Err(BkfsError::unsupported(
                 "authenticated current-version state exists with an older superblock",
             ));
@@ -558,24 +537,19 @@ impl Superblock {
                 .ok_or_else(|| BkfsError::unsupported("superblock generation exhausted"))?;
         }
         // All replicas must durably reject old binaries before any data changes.
-        self.persist(primary, password)?;
-        crate::migration::reseal_store(
-            primary.parent().unwrap(),
-            &self.key,
-            self.constants,
-            report,
-        )?;
+        self.persist(data, password)?;
+        crate::migration::reseal_store(data, &self.key, self.constants, report)?;
         self.migration_pending = false;
         self.generation = self
             .generation
             .checked_add(1)
             .ok_or_else(|| BkfsError::unsupported("superblock generation exhausted"))?;
-        self.persist(primary, password)
+        self.persist(data, password)
     }
 
     /// Re-seal and rewrite all replicas (used at creation, for self-heal, and
     /// for password change). Each write generates a fresh salt + nonce.
-    pub fn persist(&self, primary: &Path, password: &str) -> BkfsResult<()> {
+    pub fn persist(&self, data: &Dir, password: &str) -> BkfsResult<()> {
         use std::io::Write;
         let mut salt = [0u8; PBKDF2_SALT_LEN];
         UnwrapErr(rng()).fill_bytes(&mut salt);
@@ -622,8 +596,8 @@ impl Superblock {
         // leaves the primary as the only (torn) copy; combined with
         // highest-generation-wins on load, a half-applied rewrite converges to
         // the newest copy.
-        for path in replica_paths(primary).into_iter().rev() {
-            let mut f = AtomicFile::create_buffered(path)?;
+        for path in replica_paths().into_iter().rev() {
+            let mut f = AtomicFile::create_buffered(data, path)?;
             f.write_all(&file)?;
             f.save()?;
         }
@@ -633,9 +607,7 @@ impl Superblock {
         // `change-password`/`fsck` paths return without the unmount syncfs, so
         // without this a reported password rotation could be lost on a crash.
         // (Mirrors seglog's fsync_dir for segment renames.)
-        if let Some(dir) = primary.parent() {
-            File::open(dir)?.sync_all()?;
-        }
+        data.sync()?;
         Ok(())
     }
 }
@@ -722,6 +694,8 @@ fn parse_one(raw: &[u8], password: &str) -> BkfsResult<Superblock> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     fn default_constants() -> Constants {
@@ -804,7 +778,7 @@ mod tests {
     fn legacy_store() -> (tempfile::TempDir, Superblock) {
         let dir = tempfile::tempdir().unwrap();
         crate::legacy::fixture(dir.path());
-        let sb = Superblock::load(&dir.path().join("superblock"), "password", true).unwrap();
+        let sb = Superblock::load(&Dir::open(dir.path()).unwrap(), "password", true).unwrap();
         (dir, sb)
     }
 
@@ -820,7 +794,9 @@ mod tests {
     }
 
     fn legacy_block(data: &Path, key: &Key, index: u64) -> PathBuf {
-        crate::legacy::object_path(data, key, crate::seglog::RecordKey::Block(4, index)).unwrap()
+        data.join(
+            crate::legacy::object_path(key, crate::seglog::RecordKey::Block(4, index)).unwrap(),
+        )
     }
 
     fn read_range(data: &Path, inode: u64, offset: u64, len: usize) -> BkfsResult<Vec<u8>> {
@@ -845,12 +821,12 @@ mod tests {
     #[test]
     fn legacy_store_upgrades_and_remounts_without_fuse() {
         let (dir, legacy) = legacy_store();
-        let primary = dir.path().join("superblock");
+        let data = Dir::open(dir.path()).unwrap();
         let block = legacy_block(dir.path(), &legacy.key, 0);
         let old_blob = std::fs::read(&block).unwrap();
         crate::BackupFS::convert(options(dir.path(), false)).unwrap();
         let mounted = crate::BackupFS::new(options(dir.path(), false)).unwrap();
-        let sb = Superblock::load(&primary, "password", true).unwrap();
+        let sb = Superblock::load(&data, "password", true).unwrap();
         assert_eq!(sb.format_version, FORMAT_VERSION);
         assert!(!sb.migration_pending);
         assert_eq!(sb.generation, legacy.generation + 2);
@@ -863,14 +839,18 @@ mod tests {
         assert_fixture_data(dir.path());
         let remounted = crate::BackupFS::new(options(dir.path(), true)).unwrap();
         drop(remounted);
-        let log = crate::seglog::SegmentLog::open(dir.path().join("segments"), sb.key).unwrap();
+        let log = crate::seglog::SegmentLog::open(
+            &Dir::open(dir.path().join("segments")).unwrap(),
+            sb.key,
+        )
+        .unwrap();
         assert!(log.contains(crate::inode::Inode(crate::FUSE_ROOT_ID)));
         assert_eq!(log.load_content(42).unwrap().unwrap(), b"packed bytes");
         drop(log);
         // Completed stores must not reseal an injected legacy blob on reopen.
         std::fs::create_dir_all(block.parent().unwrap()).unwrap();
         std::fs::write(&block, &old_blob).unwrap();
-        let reopened = Superblock::open_or_create(&primary, "password", false).unwrap();
+        let reopened = Superblock::open_or_create(&data, "password", false).unwrap();
         assert!(!reopened.migration_pending);
         assert_eq!(std::fs::read(&block).unwrap(), old_blob);
         assert!(vault::open(&old_blob, &reopened.key).is_err());
@@ -880,16 +860,16 @@ mod tests {
     #[test]
     fn interrupted_mixed_upgrade_resumes_and_ignores_checkpoint() {
         let (dir, legacy) = legacy_store();
-        let primary = dir.path().join("superblock");
+        let data = Dir::open(dir.path()).unwrap();
         let blocker = dir.path().join("segments/state.tmp");
         std::fs::create_dir_all(&blocker).unwrap();
-        assert!(Superblock::convert(&primary, "password").is_err());
-        let pending = Superblock::load(&primary, "password", true).unwrap();
+        assert!(Superblock::convert(&data, "password").is_err());
+        let pending = Superblock::load(&data, "password", true).unwrap();
         assert!(pending.migration_pending);
         assert_eq!(pending.format_version, FORMAT_VERSION);
-        assert!(Superblock::open_or_create(&primary, "password", true).is_err());
+        assert!(Superblock::open_or_create(&data, "password", true).is_err());
         std::fs::remove_dir(blocker).unwrap();
-        let resumed = Superblock::convert(&primary, "password").unwrap();
+        let resumed = Superblock::convert(&data, "password").unwrap();
         assert!(!resumed.migration_pending);
         assert_eq!(resumed.generation, legacy.generation + 2);
         std::fs::write(
@@ -899,8 +879,11 @@ mod tests {
             b"replaced stale cache",
         )
         .unwrap();
-        let log =
-            crate::seglog::SegmentLog::open(dir.path().join("segments"), resumed.key).unwrap();
+        let log = crate::seglog::SegmentLog::open(
+            &Dir::open(dir.path().join("segments")).unwrap(),
+            resumed.key,
+        )
+        .unwrap();
         assert_eq!(log.load_content(42).unwrap().unwrap(), b"packed bytes");
         drop(log);
         assert_fixture_data(dir.path());
@@ -909,12 +892,12 @@ mod tests {
     #[test]
     fn resumed_object_moves_retire_committed_sources_without_rereading_them() {
         let (dir, legacy) = legacy_store();
-        let primary = dir.path().join("superblock");
-        let sb = Superblock::convert(&primary, "password").unwrap();
+        let data = Dir::open(dir.path()).unwrap();
+        let sb = Superblock::convert(&data, "password").unwrap();
         let block = legacy_block(dir.path(), &legacy.key, 2);
         std::fs::create_dir_all(block.parent().unwrap()).unwrap();
         std::fs::write(&block, b"not a blob").unwrap();
-        crate::migration::reseal_store(dir.path(), &sb.key, sb.constants, &mut |_| Ok(())).unwrap();
+        crate::migration::reseal_store(&data, &sb.key, sb.constants, &mut |_| Ok(())).unwrap();
         assert!(!dir.path().join("contents").exists());
         assert_fixture_data(dir.path());
     }
@@ -934,17 +917,29 @@ mod tests {
     }
 
     #[test]
+    fn failed_store_probe_does_not_publish_a_new_superblock() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("segments"), b"unexpected store entry").unwrap();
+        let data = Dir::open(dir.path()).unwrap();
+        assert!(Superblock::open_or_create(&data, "password", false).is_err());
+        for path in replica_paths() {
+            assert!(!data.try_exists(path).unwrap());
+        }
+    }
+
+    #[test]
     fn unsupported_format_numbers_leave_the_store_untouched() {
         for version in [0u32, 3, 4] {
             let (dir, _) = legacy_store();
-            let primary = dir.path().join("superblock");
-            for replica in replica_paths(&primary) {
+            let data = Dir::open(dir.path()).unwrap();
+            for replica in replica_paths() {
+                let replica = dir.path().join(replica);
                 let mut bytes = std::fs::read(&replica).unwrap();
                 bytes[OFF_FORMAT_VERSION..OFF_KDF_ALGO].copy_from_slice(&version.to_le_bytes());
                 std::fs::write(replica, bytes).unwrap();
             }
             let before = snapshot(dir.path());
-            assert!(Superblock::open_or_create(&primary, "password", false).is_err());
+            assert!(Superblock::open_or_create(&data, "password", false).is_err());
             assert_eq!(snapshot(dir.path()), before);
         }
     }
@@ -952,16 +947,16 @@ mod tests {
     #[test]
     fn readonly_legacy_and_wrong_password_leave_store_untouched() {
         let (dir, _) = legacy_store();
-        let primary = dir.path().join("superblock");
+        let data = Dir::open(dir.path()).unwrap();
         let before = snapshot(dir.path());
         assert_eq!(
-            Superblock::open_or_create(&primary, "password", true)
+            Superblock::open_or_create(&data, "password", true)
                 .unwrap()
                 .format_version,
             1
         );
         assert_eq!(snapshot(dir.path()), before);
-        assert!(Superblock::open_or_create(&primary, "wrong password", false).is_err());
+        assert!(Superblock::open_or_create(&data, "wrong password", false).is_err());
         assert_eq!(snapshot(dir.path()), before);
     }
 
@@ -969,6 +964,7 @@ mod tests {
     fn current_replica_blocks_legacy_fallback_even_with_higher_generation() {
         let (dir, mut sb) = legacy_store();
         let primary = dir.path().join("superblock");
+        let data = Dir::open(dir.path()).unwrap();
         sb.generation = 999;
         std::fs::write(&primary, legacy_bytes(&sb, "password")).unwrap();
         sb.generation = 8;
@@ -976,31 +972,32 @@ mod tests {
         sb.migration_pending = true;
         // A crash after only the backup replica is upgraded.
         let saved = std::fs::read(&primary).unwrap();
-        sb.persist(&primary, "password").unwrap();
+        sb.persist(&data, "password").unwrap();
         std::fs::write(&primary, saved).unwrap();
-        let chosen = Superblock::load(&primary, "password", true).unwrap();
+        let chosen = Superblock::load(&data, "password", true).unwrap();
         assert_eq!(chosen.generation, 8);
         assert!(chosen.migration_pending);
         // A damaged authenticated replica must not revive its legacy sibling.
-        let backup = replica_paths(&primary).remove(1);
+        let backup = dir.path().join(replica_paths().remove(1));
         let mut raw = std::fs::read(&backup).unwrap();
         raw[ENVELOPE_LEN + 16] ^= 1;
         std::fs::write(backup, raw).unwrap();
-        assert!(Superblock::load(&primary, "password", true).is_err());
+        assert!(Superblock::load(&data, "password", true).is_err());
     }
 
     #[test]
     fn mislabeled_legacy_replica_does_not_hide_healthy_sibling() {
         let (dir, legacy) = legacy_store();
         let primary = dir.path().join("superblock");
+        let data = Dir::open(dir.path()).unwrap();
         let mut raw = std::fs::read(&primary).unwrap();
         raw[OFF_FORMAT_VERSION] ^= 2;
         std::fs::write(&primary, raw).unwrap();
-        let chosen = Superblock::load(&primary, "password", true).unwrap();
+        let chosen = Superblock::load(&data, "password", true).unwrap();
         assert_eq!(chosen.format_version, 1);
         assert_eq!(chosen.key, legacy.key);
         assert!(
-            !Superblock::open_or_create(&primary, "password", false)
+            !Superblock::open_or_create(&data, "password", false)
                 .unwrap()
                 .migration_pending
         );
@@ -1010,11 +1007,11 @@ mod tests {
     fn upgrade_adopts_the_current_segment_size() {
         let (dir, legacy) = legacy_store();
         assert!(legacy.constants.segment_size < DEFAULT_SEGMENT_SIZE);
-        let primary = dir.path().join("superblock");
-        let sb = Superblock::convert(&primary, "password").unwrap();
+        let data = Dir::open(dir.path()).unwrap();
+        let sb = Superblock::convert(&data, "password").unwrap();
         assert_eq!(sb.constants.segment_size, DEFAULT_SEGMENT_SIZE);
         assert_eq!(
-            Superblock::load(&primary, "password", true)
+            Superblock::load(&data, "password", true)
                 .unwrap()
                 .constants
                 .segment_size,
@@ -1025,15 +1022,19 @@ mod tests {
     #[test]
     fn an_unreadable_indexed_inode_does_not_block_healthy_data_conversion() {
         let (dir, legacy) = legacy_store();
-        let source = crate::legacy::Source::load(dir.path(), &legacy.key).unwrap();
+        let segments = Dir::open(dir.path().join("segments")).unwrap();
+        let source = crate::legacy::Source::load(&segments, &legacy.key).unwrap();
         let location = source.references[&crate::seglog::RecordKey::Inode(2)];
-        let path = crate::seglog::segment_path(&dir.path().join("segments"), location.segment);
+        let path = dir
+            .path()
+            .join("segments")
+            .join(crate::seglog::segment_path(location.segment));
         let mut bytes = std::fs::read(&path).unwrap();
         let start = location.offset as usize;
         bytes[start..start + location.len as usize].fill(0);
         std::fs::write(path, bytes).unwrap();
 
-        let sb = Superblock::convert(&dir.path().join("superblock"), "password").unwrap();
+        let sb = Superblock::convert(&Dir::open(dir.path()).unwrap(), "password").unwrap();
         assert!(!sb.migration_pending);
         assert!(read_range(dir.path(), 2, 0, 13).is_err());
         assert_eq!(
@@ -1049,9 +1050,9 @@ mod tests {
     #[test]
     fn full_backing_store_retries_object_moves_in_smaller_batches() {
         let (dir, _) = legacy_store();
-        let primary = dir.path().join("superblock");
+        let data = Dir::open(dir.path()).unwrap();
         crate::migration::FULL_COMMITS.with(|full| full.set(2));
-        let sb = Superblock::convert(&primary, "password").unwrap();
+        let sb = Superblock::convert(&data, "password").unwrap();
         assert_eq!(crate::migration::FULL_COMMITS.with(|full| full.get()), 0);
         assert!(!sb.migration_pending);
         assert!(!dir.path().join("contents").exists());
@@ -1059,20 +1060,45 @@ mod tests {
     }
 
     #[test]
-    fn failed_migration_read_retains_pending_flag_and_can_retry() {
+    fn a_directory_at_a_legacy_block_path_stays_unreadable_after_conversion() {
         let (dir, legacy) = legacy_store();
-        let primary = dir.path().join("superblock");
+        let data = Dir::open(dir.path()).unwrap();
         let block = legacy_block(dir.path(), &legacy.key, 0);
-        let original = std::fs::read(&block).unwrap();
         std::fs::remove_file(&block).unwrap();
         std::fs::create_dir(&block).unwrap();
-        assert!(Superblock::convert(&primary, "password").is_err());
-        let sb = Superblock::load(&primary, "password", true).unwrap();
-        assert!(sb.migration_pending);
-        assert!(Superblock::open_or_create(&primary, "password", true).is_err());
-        std::fs::remove_dir(&block).unwrap();
-        std::fs::write(&block, original).unwrap();
-        let sb = Superblock::convert(&primary, "password").unwrap();
+        std::fs::write(block.join("stray"), b"unexpected directory contents").unwrap();
+        let sb = Superblock::convert(&data, "password").unwrap();
+        assert!(!sb.migration_pending);
+        assert!(read_range(dir.path(), 4, 0, CHUNK).is_err());
+        assert_eq!(
+            read_range(dir.path(), 4, CHUNK as u64, CHUNK).unwrap(),
+            vec![0x31; CHUNK]
+        );
+        assert!(!block.exists());
+    }
+
+    #[test]
+    fn failed_migration_read_retains_pending_flag_and_can_retry() {
+        let (dir, legacy) = legacy_store();
+        let data = Dir::open(dir.path()).unwrap();
+        let block = legacy_block(dir.path(), &legacy.key, 0);
+        let shard = block.parent().unwrap();
+        let saved = dir.path().join("saved-shard");
+        std::fs::rename(shard, &saved).unwrap();
+        for linked in [false, true] {
+            if linked {
+                std::os::unix::fs::symlink(&saved, shard).unwrap();
+            } else {
+                std::fs::write(shard, b"not a directory").unwrap();
+            }
+            assert!(Superblock::convert(&data, "password").is_err());
+            let sb = Superblock::load(&data, "password", true).unwrap();
+            assert!(sb.migration_pending);
+            assert!(Superblock::open_or_create(&data, "password", true).is_err());
+            std::fs::remove_file(shard).unwrap();
+        }
+        std::fs::rename(saved, shard).unwrap();
+        let sb = Superblock::convert(&data, "password").unwrap();
         assert!(!sb.migration_pending);
         assert_fixture_data(dir.path());
     }

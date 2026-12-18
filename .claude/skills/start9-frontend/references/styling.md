@@ -32,8 +32,8 @@ ladder from SKILL.md doctrine #3, expanded:
    (`box-shadow: var(--tui-shadow-small)`, never `0 1rem 2.5rem rgb(0 0 0 / 14%)`); define new knobs as CSS
    custom properties bound from the template (`[style.--gap.rem]`).
 5. **`g-*` global utilities** (shared stylesheet only — never re-declared per app/component):
-   layout (`g-page`, `g-form`, `g-table`, `g-aside`, `g-buttons`, store's `g-band`/`g-wrap`
-   marketing system) and text colors (`g-positive/negative/warning/info/primary/secondary/tertiary`)
+   layout (`g-page`, `g-form`, `g-table`, `g-aside`, `g-buttons`, a marketing site's
+   `g-band`/`g-wrap` system) and text colors (`g-positive/negative/warning/info/primary/secondary/tertiary`)
    for things with no appearance input — `<tui-icon class="g-positive">`, never a
    `tui-icon { color: … }` rule in the component — and the selected state, `g-active`
    (`routerLinkActive="g-active"`, `[class.g-active]`): a selected button keeps its appearance
@@ -58,7 +58,16 @@ card's closing row is a `<footer>` that takes both, never a `margin: 0 !importan
 (`appearance="floating"`, `--tui-shadow-medium`) blur into a grey wash between them. Where cards
 sit on `--tui-background-base-alt`, drop the shadow on cards,
 `[tuiCardLarge] { --tui-shadow-medium: none }`, and let a darker light `base-alt` carry the
-contrast (start-equity).
+contrast.
+
+**Cards stacked on a page take their gap from one global rule.** `tuiCardLarge` has no outer
+margin and expects its parent to space it, so a page's cards one after another touch and their
+shadows overlap. Each page adding its own `[tuiCardLarge] + [tuiCardLarge]` margin is the
+copy-per-page bug. Space a routed page's cards once, in the global stylesheet:
+`router-outlet + * > [tuiCardLarge] + [tuiCardLarge] { margin-block-start: 1rem }`. Leave
+stacked cards as direct children of the block-flow page host. Put side-by-side cards in a
+separate grid container with its own `gap`; the selector matches adjacent cards by DOM position,
+not by layout.
 
 **Space with margins, not a flex column.** A page is block flow. The element that needs room
 takes a margin (`header { margin-block-end: 1.25rem }`, `form { margin-block-start: 2rem }`).
@@ -73,6 +82,22 @@ sets all of them once.
 `[tuiCell]`. The row's hover background bleeds into the gutter while its text stays aligned with
 the header above. A `margin-inline: -0.5rem` on the list paired with padding on every row is
 the same thing done by hand.
+
+**iOS zooms the page into a focused field whose text is under 16px**, and Taiga's `m` and `s`
+textfields are 14px. Load this rule once per app, whatever field size it uses. Share the rule
+across apps in the same workspace without pulling in their themes:
+
+```scss
+@supports (-webkit-touch-callout: none) {
+  :root body :is(input, textarea):not(:where([type='checkbox'], [type='file'], [type='radio'], [type='range'])) {
+    font-size: max(16px, 1em);
+  }
+}
+```
+
+`:root body` outranks Taiga's `font: inherit` on its inputs, which loads later. Never stop the zoom
+with `maximum-scale` or `user-scalable=no` in the viewport tag: an app installed to the Home Screen
+honours them for pinch-zoom too, and Android Chrome does everywhere.
 
 Responsive: **no `@media` for the app-standard mobile swap.** CSS: `tui-root._mobile &` /
 `:host-context(tui-root._mobile)`. TS/template: `inject(TUI_BREAKPOINT)` / `WA_IS_MOBILE` +

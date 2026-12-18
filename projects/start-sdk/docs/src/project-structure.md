@@ -12,8 +12,8 @@ my-service-startos/
 │   └── workflows/          # Forgejo variants of the five workflows below
 ├── .github/
 │   └── workflows/
-│       ├── build.yml          # CI build on PR
-│       ├── pr-retarget.yml    # CI rebuild when a PR's base changes
+│       ├── build.yml          # PR checks; .s9pk build on dispatch
+│       ├── pr-retarget.yml    # Recheck when a PR's base changes
 │       ├── tagAndRelease.yml  # Version check, tag, and release on merge
 │       ├── release.yml        # Release on manual tag push
 │       └── syncNext.yml       # Carry the base branch onto `next` on merge
@@ -52,6 +52,7 @@ my-service-startos/
 ├── package-lock.json
 ├── .prettierrc             # One line pointing at the SDK's Prettier config
 ├── README.md               # Service documentation (see Writing READMEs)
+├── SECURITY.md             # How to report a vulnerability in this package
 ├── tsconfig.json
 ├── UPDATING.md             # Per-package upstream-version tracking
 └── upstream-project/       # Git submodule (optional)
@@ -87,7 +88,7 @@ implementation.
 These files typically require minimal modification:
 
 - `.gitignore`
-- `.dockerignore` - Docker does not read `.gitignore`, so a package that builds from source needs this to keep `node_modules`, `.git`, and built `.s9pk`s out of the build context that `s9pk pack` uploads on every arch
+- `.dockerignore` - Docker does not read `.gitignore`, so a package that builds from source needs this to keep `node_modules`, `.git`, built `.s9pk`s, and `.startos` (where CI stages the signing key) out of the build context that `s9pk pack` uploads on every arch
 - `Makefile` - Includes the SDK's `s9pk.mk` from `node_modules` (see [Makefile](./makefile.md))
 - `package.json` / `package-lock.json` - the SDK is the only dependency; it supplies TypeScript, Prettier, ESLint and ncc
 - `.prettierrc` - one line naming the SDK's shared Prettier config, so editors format the way the build does
@@ -95,11 +96,12 @@ These files typically require minimal modification:
 
 ### .github/workflows/
 
-Every package should include five GitHub Actions workflows that delegate to the reusable CI workflows in this monorepo (`.github/workflows/`). The CI pipeline has two automatic stages, plus an optional manual path, a retarget build, and a branch-hygiene job:
+Every package should include five GitHub Actions workflows that delegate to the reusable CI workflows in this monorepo (`.github/workflows/`):
 
 ```
-PR opened/updated/marked ready ──> Build
-PR base changed ──> Retarget Build
+PR opened/updated/reopened ──> Source checks
+PR base changed ──> Source checks against the new base
+Manual build dispatch ──> Build ──> Downloadable .s9pk artifacts
 PR merged to master ──> Version check ──> Tag ──> Build ──> Release ──> Publish
                     └─> Sync next
 Manual tag push ──> Build ──> Release ──> Publish (bypasses version check)
@@ -107,7 +109,17 @@ Manual tag push ──> Build ──> Release ──> Publish (bypasses version 
 
 Tags created by GitHub Actions (via `GITHUB_TOKEN`) do not trigger other workflows. The tag pushed by **tagAndRelease** will _not_ trigger the standalone **release.yml** — instead, tagAndRelease calls release directly as a reusable workflow. The standalone **release.yml** only runs when a tag is pushed manually.
 
-**build.yml** -- builds the `.s9pk` on PR to verify it compiles:
+**To trigger a release by hand** when a push to the release branch never started tagAndRelease, use the package version at the intended commit. First [confirm that the reference registry does not already serve that version](./versions.md#a-version-is-released-once-the-reference-registry-serves-it). A manual release can replace existing release assets without that check.
+
+[Name the tag for that version](./versions.md#git-tag-conventions) and check that the tagged commit's `release.yml` accepts it under `on.push.tags`. The template's `v*.*` filter requires a dot, so a tag such as `v9982_0` needs a matching filter on the release branch before tagging. For version `26.0.0:0`, set `RELEASE_COMMIT` to the intended commit's SHA and push only that tag:
+
+```bash
+git tag v26.0.0_0 "$RELEASE_COMMIT" && git push origin refs/tags/v26.0.0_0
+```
+
+Pushing an unchanged tag starts no run. If a Release run for that tag and commit failed, rerun it instead.
+
+**build.yml** -- on a PR, typechecks, lints, runs tests configured in the package's Makefile, checks formatting and bundles `startos/`. Dispatched by hand, it builds the `.s9pk`s with the package's normal Makefile targets:
 
 ```yaml
 name: Build
@@ -115,7 +127,7 @@ name: Build
 on:
   workflow_dispatch:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened]
     branches: ['master']
     paths-ignore: ['*.md']
 
@@ -127,18 +139,19 @@ concurrency:
 
 jobs:
   build:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     permissions:
       contents: read
     uses: Start9Labs/start-technologies/.github/workflows/build.yml@master
     # No DEV_KEY — a PR build doesn't publish, so it doesn't need the signing key.
 ```
 
-GitHub's default `pull_request` activities cover opened, updated, and reopened PRs.
-`ready_for_review` is listed explicitly so a draft's first ready state runs the build.
-The job gate keeps subsequent draft updates out of the build matrix.
+For a testable `.s9pk` before merging, dispatch **build.yml** on the PR's branch
+(`gh workflow run build.yml --ref <branch>`, or **Run workflow** on the Actions tab)
+and download the run's artifacts. For a fork PR, check out its head and
+[build the package locally](./makefile.md). After merge, **tagAndRelease.yml**
+builds the package when it releases a version.
 
-**pr-retarget.yml** -- rebuilds the `.s9pk` against a PR's new base:
+**pr-retarget.yml** -- re-runs the checks against a PR's new base:
 
 ```yaml
 name: Retarget Build
@@ -155,7 +168,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.event.changes.base && github.event.pull_request.draft == false
+    if: github.event.changes.base
     permissions:
       contents: read
     uses: Start9Labs/start-technologies/.github/workflows/build.yml@master
@@ -163,11 +176,11 @@ jobs:
 
 A base change is an `edited` event. The unfiltered listener receives it even when the new
 base or changed paths fall outside `build.yml`'s trigger filters. Base changes share the
-ordinary build's `package-build-<PR>` concurrency group, so the newest run replaces work
+ordinary run's `package-build-<PR>` concurrency group, so the newest run replaces work
 against an obsolete base. Title and body edits use a separate metadata group and leave an
-active build alone.
+active run alone.
 
-A PR build only compiles and packs; it never publishes. The reusable workflow falls back to
+**build.yml** never publishes. The reusable workflow falls back to
 `start-cli init-key` when no signing key is present, so passing `DEV_KEY` here would put the
 real key on a runner executing branch-authored code for no benefit. **release.yml** and
 **tagAndRelease.yml** do publish, and still need it.
@@ -362,6 +375,16 @@ Claude Code auto-loads `CLAUDE.md` when it opens the repo, and the `@AGENTS.md` 
 
 It is recommended to pull an existing Docker image as shown in the [Quick Start](./quick-start.md). If necessary, you can define a custom image using a Dockerfile in the project root.
 
+**Pin everything the `Dockerfile` fetches to its content, not its name.** A tag, a branch or a release URL builds whatever the server returns that day. Check a download against a pinned hash (`ARG APP_SHA256` and `sha256sum -c`), and check a clone out at a pinned full commit, failing unless the tag resolves to it — verifying the tag's signature too where upstream signs:
+
+```dockerfile
+RUN git clone --depth 1 --branch "${APP_TAG}" https://github.com/org/app /src \
+ && git -C /src checkout -q "${APP_COMMIT}" \
+ && test "$(git -C /src rev-parse HEAD)" = "${APP_COMMIT}"
+```
+
+The hash or commit moves with the version in the same bump; say so in `UPDATING.md`.
+
 ### icon.svg
 
 The service's visual identifier. Maximum size is 40 KiB. Accepts `.svg`, `.png`, `.jpg`, and `.webp` formats.
@@ -402,6 +425,14 @@ Packages with multiple upstream sources (e.g. a service plus its database sideca
 **Every package has one.** When the upstream is frozen, or the package builds only its own code, it says so and still covers every image it pins.
 
 **It holds the recipe and nothing else.** A fact the bump depends on stays: a carried patch that must keep applying, a cadence rule that decides whether to bump at all, a constraint between two pins. Everything else goes: this guide's rules, which it never restates; how to test a bump, which belongs to the reviewer and to the PR that needed it; how the package works, which is `README.md`; why it was built that way, which is the commit history; and repo mechanics a bump doesn't touch, which are `AGENTS.md`.
+
+### SECURITY.md
+
+How to report a vulnerability in this package privately, through at least one clear, reliable channel you read: an email address (with an OpenPGP key if you have one), GitHub's private vulnerability reporting form (`https://github.com/<owner>/<repo>/security/advisories/new`) on a repository where you have enabled it, or another private channel. Without one, a researcher who finds a flaw in your package has no channel but a public issue.
+
+GitHub shows a private report only to that repository's admins and security managers, so link a form whose reports reach you: for a community package, your own repository, not Start9's fork of it.
+
+It covers the package: the code in the repository, any patches it carries, and how it configures and runs the service. A flaw in the service itself goes to upstream's own policy, which the file points to.
 
 ## assets/
 

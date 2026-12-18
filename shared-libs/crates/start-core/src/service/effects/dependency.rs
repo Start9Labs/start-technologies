@@ -15,9 +15,8 @@ use crate::db::model::package::{
 use crate::dependencies::DepInfo;
 use crate::disk::mount::filesystem::bind::{Bind, FileType};
 use crate::disk::mount::filesystem::idmapped::IdMap;
-use crate::disk::mount::filesystem::{FileSystem, MountType};
-use crate::disk::mount::util::{is_mountpoint, unmount};
-use crate::lxc::service_filesystem;
+use crate::disk::mount::filesystem::syscall::userns_fd_from_idmap;
+use crate::lxc::service_idmap;
 use crate::s9pk::S9pk;
 use crate::s9pk::manifest::Manifest;
 use crate::service::effects::callbacks::CallbackHandler;
@@ -66,16 +65,118 @@ fn relative_components(path: &Path) -> PathBuf {
     out
 }
 
-async fn confined_join(base: &Path, rel: &Path) -> Result<PathBuf, Error> {
-    let base = crate::util::io::canonicalize(base, false).await?;
-    let joined = crate::util::io::canonicalize(base.join(relative_components(rel)), false).await?;
-    if !joined.starts_with(&base) {
-        return Err(Error::new(
-            eyre!("mount paths must stay within their base directory"),
-            ErrorKind::InvalidRequest,
-        ));
+#[cfg(target_os = "linux")]
+fn missing(error: &Error) -> bool {
+    error
+        .source
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.raw_os_error() == Some(libc::ENOENT))
+}
+
+#[cfg(target_os = "linux")]
+fn is_directory(fd: &std::os::fd::OwnedFd) -> Result<bool, Error> {
+    let stat = nix::sys::stat::fstat(fd).with_kind(ErrorKind::Filesystem)?;
+    Ok(stat.st_mode & libc::S_IFMT == libc::S_IFDIR)
+}
+
+#[cfg(target_os = "linux")]
+fn invalid_mount_location() -> Error {
+    Error::new(
+        eyre!(
+            "{}",
+            t!("service.effects.dependency.invalid-mount-location")
+        ),
+        ErrorKind::InvalidRequest,
+    )
+}
+
+/// A mount target must resolve strictly below the container root.
+#[cfg(target_os = "linux")]
+fn require_descendant(
+    root: std::os::fd::BorrowedFd,
+    target: std::os::fd::BorrowedFd,
+) -> Result<(), Error> {
+    use crate::disk::mount::filesystem::syscall::same_mount;
+
+    let root_stat = nix::sys::stat::fstat(root).with_kind(ErrorKind::Filesystem)?;
+    let target_stat = nix::sys::stat::fstat(target).with_kind(ErrorKind::Filesystem)?;
+    if (root_stat.st_dev, root_stat.st_ino) == (target_stat.st_dev, target_stat.st_ino)
+        && same_mount(root, target)?
+    {
+        return Err(invalid_mount_location());
     }
-    Ok(joined)
+    Ok(())
+}
+
+/// Binds a pinned volume entry onto a pinned location below the container root.
+#[cfg(target_os = "linux")]
+fn bind_beneath(
+    volume: &Path,
+    subpath: &Path,
+    rootfs: &Path,
+    location: &Path,
+    filetype: FileType,
+    readonly: bool,
+    userns: std::os::fd::BorrowedFd,
+) -> Result<(), Error> {
+    use std::os::fd::AsFd;
+
+    use nix::unistd::{UnlinkatFlags, unlinkat};
+
+    use crate::disk::mount::filesystem::syscall::{
+        DetachedMount, create_beneath, open_beneath, open_beneath_dir, open_beneath_entry,
+        open_tree_attr_idmap_fd, unmount_fd,
+    };
+
+    let subpath = relative_components(subpath);
+    let location = relative_components(location);
+    let name = location.file_name().ok_or_else(invalid_mount_location)?;
+    let volume = open_beneath(volume, Path::new(""))?;
+    let rootfs = open_beneath(rootfs, Path::new(""))?;
+    let source = match open_beneath_entry(volume.as_fd(), &subpath) {
+        Err(e) if missing(&e) && !readonly => create_beneath(
+            volume.as_fd(),
+            &subpath,
+            !matches!(filetype, FileType::File),
+        )?,
+        source => source?,
+    };
+    let directory = match filetype {
+        FileType::File => false,
+        FileType::Directory => true,
+        FileType::Infer => is_directory(&source)?,
+    };
+    let target = match open_beneath_entry(rootfs.as_fd(), &location) {
+        Ok(existing) => {
+            require_descendant(rootfs.as_fd(), existing.as_fd())?;
+            unmount_fd(existing.as_fd())?;
+            let uncovered = open_beneath_entry(rootfs.as_fd(), &location)?;
+            if is_directory(&uncovered)? == directory {
+                uncovered
+            } else {
+                let parent =
+                    open_beneath_dir(rootfs.as_fd(), location.parent().unwrap_or(Path::new("")))?;
+                unlinkat(
+                    &parent,
+                    name,
+                    if directory {
+                        UnlinkatFlags::NoRemoveDir
+                    } else {
+                        UnlinkatFlags::RemoveDir
+                    },
+                )
+                .with_kind(ErrorKind::Filesystem)?;
+                create_beneath(rootfs.as_fd(), &location, directory)?
+            }
+        }
+        Err(e) if missing(&e) => create_beneath(rootfs.as_fd(), &location, directory)?,
+        Err(e) => return Err(e),
+    };
+    require_descendant(rootfs.as_fd(), target.as_fd())?;
+    let detached = DetachedMount::from_fd(open_tree_attr_idmap_fd(source.as_fd(), userns, true)?);
+    detached.configure_bind(readonly)?;
+    detached.attach_to_fd(target.as_fd())?;
+    Ok(())
 }
 
 pub async fn mount(
@@ -108,7 +209,6 @@ pub async fn mount(
             ErrorKind::NotFound,
         ));
     }
-    let source = confined_join(&volume, subpath.as_deref().unwrap_or(Path::new(""))).await?;
     let rootfs = context
         .seed
         .persistent_container
@@ -117,27 +217,27 @@ pub async fn mount(
         .or_not_found("lxc container")?
         .rootfs_dir()
         .to_owned();
-    let mountpoint = confined_join(&rootfs, &location).await?;
-
-    if is_mountpoint(&mountpoint).await? {
-        unmount(&mountpoint, true).await?;
-    }
-
-    service_filesystem(
-        Bind::new(source).with_type(filetype).recursive(true),
-        &idmap,
-    )
-    .mount(
-        mountpoint,
-        if readonly {
-            MountType::ReadOnly
-        } else {
-            MountType::ReadWrite
-        },
-    )
-    .await?;
-
-    Ok(())
+    let userns = userns_fd_from_idmap(&service_idmap(&idmap)).await?;
+    let subpath = subpath.unwrap_or_default();
+    tokio::task::spawn_blocking(move || {
+        #[cfg(target_os = "linux")]
+        return bind_beneath(
+            &volume,
+            &subpath,
+            &rootfs,
+            &location,
+            filetype,
+            readonly,
+            std::os::fd::AsFd::as_fd(&userns),
+        );
+        #[cfg(not(target_os = "linux"))]
+        return Err::<(), _>(Error::new(
+            eyre!("mounts require Linux"),
+            ErrorKind::Filesystem,
+        ));
+    })
+    .await
+    .with_kind(ErrorKind::Unknown)?
 }
 
 pub async fn get_installed_packages(context: EffectContext) -> Result<BTreeSet<PackageId>, Error> {
@@ -673,55 +773,67 @@ mod test {
         );
     }
 
-    #[tokio::test]
-    async fn confined_join_keeps_paths_under_the_base() {
-        let tmp = PathBuf::from(format!("/tmp/confined-join-test-{}", std::process::id()));
-        let base = tmp.join("base");
-        tokio::fs::create_dir_all(base.join("inner")).await.unwrap();
-        tokio::fs::create_dir_all(tmp.join("outside"))
-            .await
-            .unwrap();
-        #[cfg(unix)]
-        tokio::fs::symlink(tmp.join("outside"), base.join("link"))
-            .await
-            .unwrap();
-        let canonical_base = tokio::fs::canonicalize(&base).await.unwrap();
-
-        assert_eq!(
-            confined_join(&base, Path::new("inner")).await.unwrap(),
-            canonical_base.join("inner")
-        );
-        // a tail that does not exist yet is fine, as long as it is plain names
-        assert_eq!(
-            confined_join(&base, Path::new("inner/new/dir"))
-                .await
-                .unwrap(),
-            canonical_base.join("inner/new/dir")
-        );
-        assert_eq!(
-            confined_join(&base, Path::new("")).await.unwrap(),
-            canonical_base
-        );
-        // a `..` that resolves back inside is fine
-        assert_eq!(
-            confined_join(&base, Path::new("inner/../inner"))
-                .await
-                .unwrap(),
-            canonical_base.join("inner")
-        );
-        assert!(confined_join(&base, Path::new("../outside")).await.is_err());
-        assert!(
-            confined_join(&base, Path::new("missing/../../outside"))
-                .await
-                .is_err()
-        );
-        #[cfg(unix)]
-        {
-            assert!(confined_join(&base, Path::new("link")).await.is_err());
-            assert!(confined_join(&base, Path::new("link/sub")).await.is_err());
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn bind_beneath_refuses_paths_that_leave_their_base() {
+        use std::os::fd::AsFd;
+        let tmp = tempfile::tempdir().unwrap();
+        let volume = tmp.path().join("volume");
+        let rootfs = tmp.path().join("rootfs");
+        let outside = tmp.path().join("outside");
+        for dir in [&volume, &rootfs, &outside] {
+            std::fs::create_dir(dir).unwrap();
         }
+        std::fs::write(volume.join("data"), b"data").unwrap();
+        std::os::unix::fs::symlink(&outside, rootfs.join("link")).unwrap();
+        std::os::unix::fs::symlink(&outside, volume.join("link")).unwrap();
+        let userns = std::fs::File::open("/dev/null").unwrap();
+        for (subpath, location) in [
+            ("data", "link/mnt"),
+            ("link", "mnt"),
+            ("../outside", "mnt"),
+            ("data", "../outside/mnt"),
+            ("data", ""),
+        ] {
+            assert!(
+                bind_beneath(
+                    &volume,
+                    Path::new(subpath),
+                    &rootfs,
+                    Path::new(location),
+                    FileType::Infer,
+                    false,
+                    userns.as_fd(),
+                )
+                .is_err(),
+                "{subpath} -> {location}"
+            );
+        }
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        assert!(!rootfs.join("mnt").exists());
+    }
 
-        tokio::fs::remove_dir_all(&tmp).await.ok();
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mount_locations_must_resolve_strictly_below_the_root() {
+        use std::os::fd::AsFd;
+
+        use crate::disk::mount::filesystem::syscall::{open_beneath, open_beneath_entry};
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("child")).unwrap();
+        std::os::unix::fs::symlink("child", tmp.path().join("child-name")).unwrap();
+        std::os::unix::fs::symlink(".", tmp.path().join("root-name")).unwrap();
+        let root = open_beneath(tmp.path(), Path::new("")).unwrap();
+        let child = open_beneath_entry(root.as_fd(), Path::new("child-name")).unwrap();
+        require_descendant(root.as_fd(), child.as_fd()).unwrap();
+        let same = open_beneath_entry(root.as_fd(), Path::new("root-name")).unwrap();
+        assert_eq!(
+            require_descendant(root.as_fd(), same.as_fd())
+                .unwrap_err()
+                .kind,
+            ErrorKind::InvalidRequest
+        );
     }
 
     fn idmap(from_id: u32, to_id: u32, range: u32) -> IdMap {
@@ -736,6 +848,10 @@ mod test {
     #[ignore = "requires root + mount privileges"]
     async fn idmap_host_side_remaps_uids() {
         use std::os::unix::fs::MetadataExt;
+
+        use crate::disk::mount::filesystem::{FileSystem, MountType};
+        use crate::disk::mount::util::unmount;
+        use crate::lxc::service_filesystem;
 
         tokio::fs::create_dir_all(crate::disk::mount::guard::TMP_MOUNTPOINT)
             .await

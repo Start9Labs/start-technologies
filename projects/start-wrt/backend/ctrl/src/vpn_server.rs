@@ -641,7 +641,7 @@ pub(crate) fn sync_peer_policy_routes(
     cfgs["network"].append(
         &NetworkRule6 {
             in_iface: Some(wg_interface_name.clone()),
-            lookup: 254, // main
+            lookup: Some(254), // main
             suppress_prefixlength: Some(0),
             priority: Some(crate::profiles::VPN_ROUTING_V6_LOCAL_PRIORITY),
             ..Default::default()
@@ -651,7 +651,7 @@ pub(crate) fn sync_peer_policy_routes(
     cfgs["network"].append(
         &NetworkRule6 {
             in_iface: Some(wg_interface_name.clone()),
-            lookup: vlan_tag as u32,
+            lookup: Some(vlan_tag as u32),
             priority: Some(crate::profiles::VPN_ROUTING_PRIORITY),
             ..Default::default()
         },
@@ -4186,7 +4186,7 @@ config zone
             .and_then(|s| s.get::<NetworkRule6>().ok())
             .expect("vsl6_guest rule should exist");
         assert_eq!(vsl6.in_iface.as_deref(), Some("wg_guest"));
-        assert_eq!(vsl6.lookup, 254, "local escape looks up main");
+        assert_eq!(vsl6.lookup, Some(254), "local escape looks up main");
         assert_eq!(vsl6.suppress_prefixlength, Some(0));
         assert_eq!(vsl6.priority, Some(150), "must match prl6_ priority");
 
@@ -4197,7 +4197,7 @@ config zone
             .and_then(|s| s.get::<NetworkRule6>().ok())
             .expect("vsr6_guest rule should exist");
         assert_eq!(vsr6.in_iface.as_deref(), Some("wg_guest"));
-        assert_eq!(vsr6.lookup, 101, "captures to the per-VLAN table");
+        assert_eq!(vsr6.lookup, Some(101), "captures to the per-VLAN table");
         assert_eq!(vsr6.priority, Some(200), "must match prr6_ priority");
     }
 

@@ -10,6 +10,16 @@ export type Guid = z.output<typeof schemas.Guid>
 export type GuidInput = z.input<typeof schemas.Guid>
 
 /**
+ * Why a server refused a client hello.
+ */
+export type Rejection = z.output<typeof schemas.Rejection>
+
+/**
+ * Why a server refused a client hello.
+ */
+export type RejectionInput = z.input<typeof schemas.Rejection>
+
+/**
  * Binary request proofs retain the generic commitment domain, not HTTP header framing.
  */
 export type BinaryRequestProof = z.output<typeof schemas.BinaryRequestProof>

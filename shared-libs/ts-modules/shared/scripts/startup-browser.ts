@@ -1,8 +1,6 @@
 import '@angular/compiler'
 import { DOCUMENT, Injector } from '@angular/core'
 import { WA_WINDOW } from '@ng-web-apis/common'
-import { firstValueFrom } from 'rxjs'
-import type { T } from '@start9labs/start-core'
 import { StartupLiveApiService } from '../../../../projects/start-os/web/ui/src/app/services/api/startup-api.service'
 import {
   AUTH_KEY_STORAGE_KEY,
@@ -44,11 +42,6 @@ Object.assign(window, {
       Array.from({ length: 4 }, () => api.rpc.state({})),
     )
     const subscription = await api.rpc.init.subscribe({})
-    if (subscription.guid === null)
-      throw Error('Ordinary init response omitted its GUID')
-    const progress = await firstValueFrom(
-      api.openWebsocket$<T.FullProgress>(subscription.guid),
-    )
     const enrolled = await keys.lease()
     await keys.clear()
     const after = await keys.admissionLease()
@@ -59,9 +52,7 @@ Object.assign(window, {
       randomUUID: typeof crypto.randomUUID,
       states,
       fresh,
-      progress: 'overall' in progress,
       initialBytes: subscription.progress.phases[0]?.name.length,
-      continuationBytes: progress.phases[0]?.name.length,
       enrolled,
       canceled: before.signal.aborted,
       freshIdentity: before.signer !== after.signer && !after.signal.aborted,

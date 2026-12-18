@@ -28,7 +28,7 @@ async fn progress_preserves_local_credential_precedence_session_reuse_and_termin
         let key = key.clone();
         let received = received.clone();
         async move { upgrade.on_upgrade(move |socket| async move {
-            let (_, _, mut socket) = EncryptedSocket::accept(Box::new(socket), &key.into(), &["127.0.0.1".into()], NonZeroUsize::new(1024 * 1024).unwrap(), &Target::Rpc, None, |_| async { Ok(()) }).await.unwrap();
+            let (_, _, mut socket) = EncryptedSocket::accept(Box::new(socket), &key.into(), &["127.0.0.1".into()], NonZeroUsize::new(1024 * 1024).unwrap(), &Target::Rpc, |_| async { Ok(()) }).await.unwrap();
             for success in [true, false] {
                 let text = socket.next().await.unwrap().unwrap().into_text().unwrap();
                 let request: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -69,7 +69,7 @@ async fn progress_preserves_local_credential_precedence_session_reuse_and_termin
     assert!(
         context
             .stream_rpc::<FullProgress, bool>(
-                context.rpc_url().unwrap(),
+                context.base_url.get().unwrap(),
                 HeaderMap::new(),
                 "progress",
                 json!({})
@@ -82,7 +82,7 @@ async fn progress_preserves_local_credential_precedence_session_reuse_and_termin
     headers.insert(AUTHORIZATION, "Bearer local-credential".parse().unwrap());
     let response = context
         .stream_rpc::<FullProgress, bool>(
-            context.rpc_url().unwrap(),
+            context.base_url.get().unwrap(),
             headers.clone(),
             "progress",
             json!({}),
@@ -92,7 +92,7 @@ async fn progress_preserves_local_credential_precedence_session_reuse_and_termin
     assert!(with_cli_progress(response.items, "Test").await.unwrap());
     let response = context
         .stream_rpc::<FullProgress, bool>(
-            context.rpc_url().unwrap(),
+            context.base_url.get().unwrap(),
             headers,
             "progress",
             json!({}),

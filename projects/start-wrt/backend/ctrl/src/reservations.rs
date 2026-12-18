@@ -21,6 +21,7 @@ use crate::Error;
 
 pub(crate) struct ProfileNetwork {
     pub(crate) vlan: u16,
+    pub(crate) interface: String,
     pub(crate) device: String,
     pub(crate) name: String,
     /// The router's address on the profile, with its prefix length.
@@ -49,6 +50,7 @@ pub(crate) fn profile_networks(cfgs: &Configs, lookup: &Lookup) -> Vec<ProfileNe
             };
             Some(ProfileNetwork {
                 vlan: p.vlan_tag,
+                interface: p.interface.clone(),
                 device: iface.device,
                 name: p.fullname.clone(),
                 address,
@@ -356,12 +358,14 @@ mod tests {
         vec![
             ProfileNetwork {
                 vlan: 1,
+                interface: "lan".into(),
                 device: "br-lan.1".into(),
                 name: "Admin".into(),
                 address: Some("192.168.1.1/24".parse().unwrap()),
             },
             ProfileNetwork {
                 vlan: 20,
+                interface: "guest".into(),
                 device: "br-lan.20".into(),
                 name: "Guest".into(),
                 address: Some("192.168.20.1/24".parse().unwrap()),

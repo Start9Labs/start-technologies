@@ -6,7 +6,6 @@ use futures_util::StreamExt;
 use imbl_value::InternedString;
 use rpc_toolkit::{Empty, HandlerArgs, RpcStream};
 use serde::{Deserialize, Serialize};
-use startos::middleware::auth::session::{SecureSession, SessionContext};
 use startos::registry::asset::RegistryAsset;
 use startos::rpc_continuations::RevocationSubscription;
 use startos::sign::commitment::blake3::Blake3Commitment;
@@ -99,6 +98,13 @@ pub async fn update_system(
             progress: None,
         })
     };
+    if !crate::adopt::is_image_install() {
+        return Err(Error::other(
+            "this router does not run a StartWRT firmware image — update the startwrt \
+             package with `apk add` instead",
+        ));
+    }
+
     let platform = DeviceInfo::load()?.os.platform;
     let registry = registry.unwrap_or_else(|| {
         crate::system::read_registry_url()
@@ -192,7 +198,7 @@ pub async fn update_system(
         ctx.continuations
             .add(
                 guid.clone(),
-                legacy_progress_continuation(subscription, ctx.secure_session().cloned(), tracker),
+                legacy_progress_continuation(subscription, tracker),
             )
             .await;
         Some(guid.to_string())
@@ -204,17 +210,52 @@ pub async fn update_system(
     })
 }
 
+/// Starts an update over the encrypted session and renders its progress stream.
+pub async fn cli_update_system(
+    HandlerArgs {
+        context,
+        parent_method,
+        method,
+        raw_params,
+        ..
+    }: HandlerArgs<crate::CliContext, UpdateSystemParams>,
+) -> Result<(), Error> {
+    let method = parent_method
+        .into_iter()
+        .chain(method)
+        .collect::<Vec<_>>()
+        .join(".");
+    let response = context
+        .stream::<startos::progress::FullProgress, ()>(&method, raw_params)
+        .await?;
+    let result: UpdateSystemRes = imbl_value::from_value(response.initial)
+        .map_err(|e| Error::new(e, crate::error::ErrorKind::Deserialization))?;
+    match result.target {
+        None => {
+            response.items.finish().await?;
+            println!("No updates available");
+        }
+        Some(version) => {
+            startos::progress::with_cli_progress(
+                response.items,
+                &format!("Updating to v{version}"),
+            )
+            .await?;
+            println!("Update complete; restart to apply it");
+        }
+    }
+    Ok(())
+}
+
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(300);
 
 fn legacy_progress_continuation(
     subscription: RevocationSubscription,
-    secure: Option<SecureSession>,
     tracker: FullProgressTracker,
 ) -> RpcContinuation {
     RpcContinuation::ws_authed(
         subscription,
         WebSocketPolicy::Authenticated,
-        secure,
         move |mut ws| async move {
             let stream = tracker.stream(Some(PROGRESS_INTERVAL));
             tokio::pin!(stream);
@@ -255,7 +296,7 @@ fn progress_until_done(
     )
 }
 
-// Must match `keep.d/startwrt` in `build/stage-files.sh`.
+// Must match `backend/files/lib/upgrade/keep.d/startwrt`.
 const PENDING_UPDATE_MARKER: &str = "/etc/startwrt/pending-update";
 
 fn write_pending_marker(target_ver: &str) {

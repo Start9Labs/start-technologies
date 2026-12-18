@@ -108,6 +108,8 @@ export type ActivityDeleteParamsInput = z.input<
 >
 export type ActivityEntry = z.output<typeof schemas.ActivityEntry>
 export type ActivityListParamsInput = z.input<typeof schemas.ActivityListParams>
+export type AdoptApplyReqInput = z.input<typeof schemas.AdoptApplyReq>
+export type AdoptChange = z.output<typeof schemas.AdoptChange>
 export type AnyVerifyingKeyInput = z.input<typeof schemas.AnyVerifyingKey>
 export type ApChannel = z.output<typeof schemas.ApChannel>
 
@@ -130,6 +132,11 @@ export type ConfigProblem = z.output<typeof schemas.ConfigProblem>
  * is never one.
  */
 export type ConfigView = z.output<typeof schemas.ConfigView>
+
+/**
+ * A requirement the router's configuration contradicts. Without a remedy it blocks adoption.
+ */
+export type Conflict = z.output<typeof schemas.Conflict>
 export type DataUsagePeriodInput = z.input<typeof schemas.DataUsagePeriod>
 export type DataUsagePoint = z.output<typeof schemas.DataUsagePoint>
 export type DdnsProvider = z.output<typeof schemas.DdnsProvider>
@@ -291,10 +298,13 @@ export type WanIpv4Mode = z.output<typeof schemas.WanIpv4Mode>
 export type WanIpv4ModeInput = z.input<typeof schemas.WanIpv4Mode>
 export type WanIpv6Mode = z.output<typeof schemas.WanIpv6Mode>
 export type WanIpv6ModeInput = z.input<typeof schemas.WanIpv6Mode>
+export type WanOverlap = z.output<typeof schemas.WanOverlap>
 export type WifiRadio = z.output<typeof schemas.WifiRadio>
 export type WifiRadioInput = z.input<typeof schemas.WifiRadio>
 export type ActivityListResponse = z.output<typeof schemas.ActivityListResponse>
 export type AddKeyParamsInput = z.input<typeof schemas.AddKeyParams>
+export type AdoptApplyRes = z.output<typeof schemas.AdoptApplyRes>
+export type AdoptStatusRes = z.output<typeof schemas.AdoptStatusRes>
 
 /**
  * Enrolled sign-ins indexed by canonical DER64 SPKI.

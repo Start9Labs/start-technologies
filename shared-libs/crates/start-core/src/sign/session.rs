@@ -10,11 +10,11 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
 use super::commitment::request::binary::BinaryRequestProof;
-use super::commitment::request::{RequestCommitment, RequestProof};
+use super::commitment::request::{RequestCommitment, RequestProof, unix_timestamp};
 use super::{AnyVerifyingKey, Signer};
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
-use crate::util::serde::binary::ByteString;
+use crate::util::serde::binary::{ByteString, Integer};
 
 mod cbor;
 
@@ -65,9 +65,93 @@ enum Hello {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         temporary: bool,
     },
+    /// Unsigned server answer to a refused client hello.
+    Reject { reason: Rejection },
 }
 
 rpc_toolkit::reflect_ts!(Hello);
+
+/// Why a server refused a client hello.
+// Serde ignores unknown fields on internally tagged unit variants.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, VisitVariants)]
+#[serde(tag = "code", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Rejection {
+    /// Framing, CBOR, field, role or key material the protocol does not accept.
+    Malformed {},
+    /// A protocol name or version this server does not speak.
+    UnsupportedProtocol {},
+    /// A proof that verifies the captured body under none of this server's names.
+    InvalidSignature {},
+    /// A hello for a different endpoint than the one it reached.
+    WrongTarget {},
+    /// A nonce this server has already accepted.
+    ReusedNonce {},
+    /// A timestamp outside the window of this server's synchronized clock.
+    /// The rejected nonce stays unrecorded.
+    ClockSkew {
+        /// The server's clock in Unix seconds.
+        timestamp: Integer<i64>,
+    },
+}
+
+rpc_toolkit::reflect_ts!(Rejection);
+rpc_toolkit::ts_export!(Rejection, namespaces = ["session"]);
+
+impl std::fmt::Display for Rejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&match self {
+            Self::Malformed {} => t!("sign.session.malformed"),
+            Self::UnsupportedProtocol {} => t!("sign.session.unsupported-protocol"),
+            Self::InvalidSignature {} => t!("middleware.auth.invalid-request-signature"),
+            Self::WrongTarget {} => t!("sign.session.wrong-target"),
+            Self::ReusedNonce {} => t!("middleware.auth.replay-attack-detected"),
+            Self::ClockSkew { .. } => t!("middleware.auth.timestamp-not-within-30s"),
+        })
+    }
+}
+
+impl std::error::Error for Rejection {}
+
+impl Rejection {
+    /// The rejection behind an error, distinct from transport or server failures.
+    pub fn of(error: &Error) -> Option<&Self> {
+        error.source.downcast_ref()
+    }
+
+    pub(crate) fn error(self, kind: ErrorKind) -> Error {
+        Error::new(self, kind)
+    }
+
+    /// The unsigned record answering a refused hello.
+    pub(crate) fn record(&self) -> Result<Vec<u8>, Error> {
+        encode_body(Hello::Reject {
+            reason: self.clone(),
+        })
+    }
+
+    /// The server's answer from an unsigned reject record, else `None`.
+    pub fn from_record(response: &[u8]) -> Option<Self> {
+        if response.len() > MAX_HANDSHAKE_BYTES {
+            return None;
+        }
+        let mut reader = std::io::Cursor::new(response);
+        let message: Message = cbor::read(&mut reader).ok()?;
+        match message {
+            Message {
+                protocol,
+                version: VERSION,
+                hello: Hello::Reject { reason },
+            } if protocol == PROTOCOL && reader.position() as usize == response.len() => {
+                Some(reason)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn malformed() -> Error {
+    Rejection::Malformed {}.error(ErrorKind::InvalidSignature)
+}
 
 fn invalid() -> Error {
     Error::new(
@@ -80,7 +164,7 @@ fn ephemeral() -> StaticSecret {
     StaticSecret::from(rand::random::<[u8; 32]>())
 }
 
-async fn encode(signer: &Signer, context: &str, hello: Hello) -> Result<Vec<u8>, Error> {
+fn encode_body(hello: Hello) -> Result<Vec<u8>, Error> {
     let mut wire = Vec::new();
     serde_cbor::ser::into_writer(
         &Message {
@@ -91,7 +175,17 @@ async fn encode(signer: &Signer, context: &str, hello: Hello) -> Result<Vec<u8>,
         &mut wire,
     )
     .with_kind(ErrorKind::Serialization)?;
-    let proof = RequestProof::sign_commitment(signer, &wire, context).await?;
+    Ok(wire)
+}
+
+async fn encode(
+    signer: &Signer,
+    context: &str,
+    hello: Hello,
+    timestamp: i64,
+) -> Result<Vec<u8>, Error> {
+    let mut wire = encode_body(hello)?;
+    let proof = RequestProof::sign_commitment_at(signer, &wire, context, timestamp).await?;
     serde_cbor::ser::into_writer(&BinaryRequestProof::from(&proof), &mut wire)
         .with_kind(ErrorKind::Serialization)?;
     if wire.len() > MAX_HANDSHAKE_BYTES {
@@ -105,20 +199,20 @@ async fn decode(
     contexts: &[InternedString],
 ) -> Result<(Hello, RequestProof, InternedString), Error> {
     if wire.len() > MAX_HANDSHAKE_BYTES {
-        return Err(invalid());
+        return Err(malformed());
     }
     let mut reader = std::io::Cursor::new(wire);
     let message: Message = cbor::read(&mut reader)?;
     let body_end = reader.position() as usize;
     let proof: BinaryRequestProof = cbor::read(&mut reader)?;
     if reader.position() as usize != wire.len() {
-        return Err(invalid());
+        return Err(malformed());
+    }
+    if message.protocol != PROTOCOL || message.version != VERSION {
+        return Err(Rejection::UnsupportedProtocol {}.error(ErrorKind::InvalidSignature));
     }
     let proof = RequestProof::from(proof);
     let context = proof.verify_commitment(&wire[..body_end], contexts).await?;
-    if message.protocol != PROTOCOL || message.version != VERSION {
-        return Err(invalid());
-    }
     Ok((message.hello, proof, context))
 }
 
@@ -173,6 +267,16 @@ pub struct PreparedClient {
 impl PreparedClient {
     /// Uses a fresh DH key and request commitment for every connection.
     pub async fn new(signer: &Signer, context: &str, target: Target) -> Result<Self, Error> {
+        Self::at(signer, context, target, unix_timestamp()).await
+    }
+
+    /// As [`Self::new`], stamped with the given Unix seconds.
+    pub async fn at(
+        signer: &Signer,
+        context: &str,
+        target: Target,
+        timestamp: i64,
+    ) -> Result<Self, Error> {
         let secret = ephemeral();
         let message = encode(
             signer,
@@ -181,6 +285,7 @@ impl PreparedClient {
                 ephemeral: ByteString(PublicKey::from(&secret).to_bytes()),
                 target,
             },
+            timestamp,
         )
         .await?;
         Ok(Self {
@@ -238,7 +343,6 @@ pub async fn accept<F, Fut>(
     contexts: &[InternedString],
     request: &[u8],
     expected_target: &Target,
-    expected_peer: Option<&AnyVerifyingKey>,
     accept_nonce: F,
 ) -> Result<(AnyVerifyingKey, InternedString, Vec<u8>, SessionCipher), Error>
 where
@@ -254,16 +358,15 @@ where
         context,
     ) = decode(request, contexts).await?
     else {
-        return Err(invalid());
+        return Err(malformed());
     };
-    if &target != expected_target || expected_peer.is_some_and(|expected| expected != &proof.signer)
-    {
-        return Err(invalid());
+    if &target != expected_target {
+        return Err(Rejection::WrongTarget {}.error(ErrorKind::InvalidSignature));
     }
     let secret = ephemeral();
     let shared = secret.diffie_hellman(&PublicKey::from(remote.0));
     if !shared.was_contributory() {
-        return Err(invalid());
+        return Err(malformed());
     }
     accept_nonce(proof.commitment).await?;
     let response = encode(
@@ -274,6 +377,7 @@ where
             client_hello: ByteString(Sha256::digest(request).into()),
             temporary: identity.temporary,
         },
+        unix_timestamp(),
     )
     .await?;
     let cipher = SessionCipher::derive(

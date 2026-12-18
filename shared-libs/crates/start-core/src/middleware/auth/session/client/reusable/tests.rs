@@ -35,7 +35,7 @@ async fn transport_loss_never_replays_a_sent_call_and_the_next_call_reconnects_w
         async move { upgrade.on_upgrade(move |socket| async move {
             let (_, _, mut socket) = EncryptedSocket::accept(
                 Box::new(socket), &key.into(), &["server.test".into()], NonZeroUsize::new(1024 * 1024).unwrap(),
-                &Target::Rpc, None, |_| async { Ok(()) },
+                &Target::Rpc, |_| async { Ok(()) },
             ).await.unwrap();
             let body = socket.next().await.unwrap().unwrap().into_text().unwrap();
             let request: serde_json::Value = serde_json::from_str(&body).unwrap();

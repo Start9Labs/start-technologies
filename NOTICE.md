@@ -14,17 +14,9 @@ license and is not redistributed in this repository.
 
 GPL-licensed, mostly GPL-2.0-only. Files added to, and patches against, the
 OpenWrt build tree — copyright SpaceMiT Ltd., OpenWrt.org, the Linux kernel
-contributors and the Debian ca-certificates contributors. Sixteen carry an explicit `SPDX-License-Identifier` header. Full
+contributors, the Debian ca-certificates contributors and the hostapd contributors. Sixteen carry an explicit `SPDX-License-Identifier` header. Full
 text: [`projects/start-wrt/openwrt-overlay/COPYING`](projects/start-wrt/openwrt-overlay/COPYING).
 Details: [`projects/start-wrt/openwrt-overlay/README.md`](projects/start-wrt/openwrt-overlay/README.md).
-
-### `projects/start-os/docs/src/assets/firmware/binaries/Intel_ATJSLCPX-AT0043.cap`
-
-Proprietary. Intel's final BIOS release for the NUC11ATKC4, redistributed so
-owners of the discontinued 2023 Server One can still flash it. Copyright (c)
-2000-2015 Intel Corporation, all rights reserved; governed by Intel's own
-firmware license, which permits neither decompilation nor sublicensing. Start9
-grants no rights to it.
 
 ### `projects/start-os/build/image-recipe/raspberrypi/squashfs/usr/bin/extract-ikconfig`
 

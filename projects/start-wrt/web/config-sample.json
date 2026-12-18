@@ -4,5 +4,8 @@
     "url": "rpc",
     "version": "v1"
   },
-  "gitHash": ""
+  "gitHash": "",
+  "mocks": {
+    "maskAsHttps": true
+  }
 }

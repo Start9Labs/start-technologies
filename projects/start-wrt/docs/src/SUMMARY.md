@@ -6,7 +6,7 @@
 
 - [Overview](overview.md)
 
-# US Customers
+# Wi-Fi Module
 
 - [Installing the Wi-Fi Module](wifi-module.md)
 
@@ -15,6 +15,7 @@
 # Getting Started
 
 - [Installing StartWRT](installing.md)
+- [Installing on Your Own OpenWrt Router](installing-openwrt.md)
 - [Initial Setup](initial-setup.md)
 - [Trusting Your Root CA](trust-ca.md)
 - [Updating](updating.md)
@@ -47,6 +48,7 @@
 # Points of Entry
 
 - [Ethernet](ethernet.md)
+- [Connecting a Managed Switch](managed-switch.md)
 - [Wi-Fi](wifi.md)
 - [Wi-Fi Blackout](wifi-schedules.md)
 - [Inbound VPNs](inbound-vpn.md)
@@ -67,4 +69,5 @@
 - [CGNAT](cgnat.md)
 - [Architecture](architecture.md)
 - [Hardware](hardware.md)
+- [Managed Switch Notes: TP-Link Easy Smart](managed-switch-tp-link.md)
 - [FAQ](faq.md)

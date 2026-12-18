@@ -68,7 +68,10 @@ export namespace Mock {
     description: 'Needed to run',
   }
 
-  export const RegistryPackages: GetPackagesRes = {
+  export const RegistryPackages: Record<
+    T.PackageId,
+    T.GetPackageResponse & GetPackagesRes[string]
+  > = {
     bitcoind: {
       best: {
         '27.0.0:1.0.0': {
@@ -144,7 +147,7 @@ For the full changelog, see https://github.com/bitcoin/bitcoin/blob/v27.0.0/doc/
           sdkVersion: '0.4.0-beta.49',
           gitHash: 'fakehash',
           icon: BTC_ICON,
-          sourceVersion: '>=26.0.0:0',
+          canMigrateFrom: '>=26.0.0:0',
           satisfies: [],
           dependencyMetadata: {},
           donationUrl: null,
@@ -182,7 +185,7 @@ For the full changelog, see https://github.com/bitcoin/bitcoin/blob/v27.0.0/doc/
           sdkVersion: '0.4.0-beta.49',
           gitHash: 'fakehash',
           icon: BTC_ICON,
-          sourceVersion: null,
+          canMigrateFrom: null,
           satisfies: [],
           dependencyMetadata: {},
           donationUrl: null,
@@ -230,7 +233,7 @@ For the full changelog, see https://github.com/bitcoin/bitcoin/blob/v27.0.0/doc/
           sdkVersion: '0.4.0-beta.49',
           gitHash: 'fakehash',
           icon: LND_ICON,
-          sourceVersion: null,
+          canMigrateFrom: null,
           satisfies: [],
           dependencyMetadata: {
             bitcoind: BitcoinDep,
@@ -281,7 +284,7 @@ For the full changelog, see https://github.com/bitcoin/bitcoin/blob/v27.0.0/doc/
           sdkVersion: '0.4.0-beta.49',
           gitHash: 'fakehash',
           icon: PROXY_ICON,
-          sourceVersion: null,
+          canMigrateFrom: null,
           satisfies: [],
           dependencyMetadata: {
             bitcoind: BitcoinDep,
@@ -318,7 +321,7 @@ For the full changelog, see https://github.com/bitcoin/bitcoin/blob/v27.0.0/doc/
           sdkVersion: '0.4.0-beta.49',
           gitHash: 'fakehash',
           icon: PROXY_ICON,
-          sourceVersion: null,
+          canMigrateFrom: null,
           satisfies: ['0.3.2.7:0'],
           dependencyMetadata: {
             bitcoind: BitcoinDep,

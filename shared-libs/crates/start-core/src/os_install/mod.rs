@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -10,6 +13,7 @@ use tokio::process::Command;
 use crate::Error;
 use crate::context::config::ServerConfig;
 use crate::context::{CliContext, SetupContext};
+use crate::disk::main::probe_setup_package_data_fs;
 use crate::disk::mount::filesystem::bind::Bind;
 use crate::disk::mount::filesystem::block_dev::BlockDev;
 use crate::disk::mount::filesystem::efivarfs::EfiVarFs;
@@ -177,6 +181,35 @@ pub async fn installable_disks(os: &OsPartitionInfo) -> Result<Vec<DiskInfo>, Er
     Ok(disks)
 }
 
+pub(crate) async fn setup_disk_inventory(ctx: &SetupContext) -> Result<Vec<DiskInfo>, Error> {
+    ctx.inspect_disks(async {
+        let os = OsPartitionInfo::from_fstab().await.unwrap_or_default();
+        let mut disks = installable_disks(&os).await?;
+        inspect_setup_pool_filesystems(&mut disks, probe_setup_package_data_fs).await;
+        Ok(disks)
+    })
+    .await
+}
+
+async fn inspect_setup_pool_filesystems<F>(
+    disks: &mut [DiskInfo],
+    mut probe: impl FnMut(InternedString) -> F,
+) where
+    F: Future<Output = Option<String>>,
+{
+    let mut probed = BTreeMap::new();
+    for (guid, filesystem) in disks.iter_mut().flat_map(DiskInfo::pool_filesystems_mut) {
+        if filesystem.is_some() || !is_startos_pool_guid(guid) {
+            continue;
+        }
+        let observed = match probed.entry(guid.clone()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(probe(guid.clone()).await),
+        };
+        filesystem.clone_from(observed);
+    }
+}
+
 fn unknown_disk(requested: &Path) -> Error {
     Error::new(
         eyre!(t!("os-install.unknown-disk", disk = requested.display())),
@@ -322,6 +355,65 @@ async fn previous_os_root(disk_path: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// The configured image's version, when it belongs to the preserved pool.
+async fn previous_os_version(root: PathBuf, guid: &str) -> Option<exver::Version> {
+    let guard = TmpMountGuard::mount(&BlockDev::new(root), MountType::ReadOnly)
+        .await
+        .log_err()?;
+    let config = guard.path().join("config");
+    let version = async {
+        let image = preserved_os_image(&config, guid).await?;
+        let version = Command::new("unsquashfs")
+            .arg("-cat")
+            .arg(image)
+            .arg("usr/lib/startos/VERSION.txt")
+            .invoke(ErrorKind::ParseSysInfo)
+            .await
+            .log_err()?;
+        String::from_utf8(version).ok()?.trim().parse().ok()
+    }
+    .await;
+    guard.unmount().await.log_err();
+    version
+}
+
+// The image's version applies to the pool recorded in `disk.guid`.
+async fn preserved_os_image(config: &Path, guid: &str) -> Option<PathBuf> {
+    let previous_guid = tokio::fs::read_to_string(config.join("disk.guid"))
+        .await
+        .ok()?;
+    if previous_guid.trim() != guid {
+        return None;
+    }
+    let image = tokio::fs::read_link(config.join("current.rootfs"))
+        .await
+        .ok()?;
+    Some(config.join(image))
+}
+
+/// Rejects an unmigratable version before installation writes the target.
+/// Missing image metadata allows preservation, keeping legacy directory-root installs eligible.
+async fn check_preserved_version(disk_path: &Path, guid: &str) -> Result<(), Error> {
+    let Some(root) = previous_os_root(disk_path).await else {
+        return Ok(());
+    };
+    match previous_os_version(root, guid).await {
+        Some(version) if !crate::version::can_migrate_from(version.clone()) => Err(Error::new(
+            eyre!(
+                "{}",
+                t!(
+                    "os-install.preserved-data-from-newer-version",
+                    disk = disk_path.display(),
+                    version = version,
+                    current = crate::bins::startos_version(),
+                )
+            ),
+            ErrorKind::InvalidRequest,
+        )),
+        _ => Ok(()),
+    }
 }
 
 const CONFIG_BAK: &str = "/tmp/config.bak";
@@ -700,6 +792,7 @@ async fn install_os_inner(
         data_drive,
     }: InstallOsParams,
 ) -> Result<SetupInfo, Error> {
+    let _access = ctx.disk_access.lock().await;
     let disks = installable_disks(&Default::default()).await?;
     let os_disk = os_drive
         .as_deref()
@@ -740,6 +833,10 @@ async fn install_os_inner(
             if let Err(e) = rootfs.unmount().await {
                 tracing::warn!("failed to unmount stale install rootfs: {e}");
             }
+        }
+
+        if let Some(DataDrivePlan::Attach(guid)) = &data_plan {
+            check_preserved_version(&disk.stable_path, guid).await?;
         }
 
         let protect: Option<PathBuf> = data_drive.as_ref().and_then(|dd| {
@@ -885,10 +982,39 @@ pub async fn cli_install_os(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::*;
     use crate::disk::util::PartitionInfo;
+
+    #[tokio::test]
+    async fn preserved_image_belongs_to_the_selected_pool() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config");
+        std::fs::create_dir(&config).unwrap();
+        std::fs::write(config.join("disk.guid"), "EMBASSY_AAAA\n").unwrap();
+        std::os::unix::fs::symlink("../images/previous.rootfs", config.join("current.rootfs"))
+            .unwrap();
+
+        assert_eq!(
+            preserved_os_image(&config, "EMBASSY_AAAA").await,
+            Some(config.join("../images/previous.rootfs"))
+        );
+        assert_eq!(preserved_os_image(&config, "EMBASSY_BBBB").await, None);
+
+        std::fs::remove_file(config.join("disk.guid")).unwrap();
+        assert_eq!(preserved_os_image(&config, "EMBASSY_AAAA").await, None);
+    }
+
+    #[tokio::test]
+    async fn legacy_directory_root_remains_eligible_for_preservation() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config");
+        std::fs::create_dir(&config).unwrap();
+        std::fs::create_dir(root.path().join("current")).unwrap();
+        std::fs::create_dir(root.path().join("next")).unwrap();
+        std::fs::write(config.join("disk.guid"), "EMBASSY_AAAA").unwrap();
+
+        assert_eq!(preserved_os_image(&config, "EMBASSY_AAAA").await, None);
+    }
 
     #[tokio::test]
     async fn containing_disk_resolves_partitions_to_their_disk() {
@@ -990,6 +1116,39 @@ mod tests {
             partition_for("/dev/disk/by-id/nvme-eui.0025385b21b0e6a1", 2),
             PathBuf::from("/dev/disk/by-id/nvme-eui.0025385b21b0e6a1-part2")
         );
+    }
+
+    #[tokio::test]
+    async fn setup_retries_closed_pools_on_the_next_listing() {
+        let mut disks = vec![
+            disk("/dev/sdb", Some("EMBASSY_AAAA"), vec![]),
+            single_drive_035(),
+            disk("/dev/sdc", Some("data"), vec![]),
+            disk("/dev/sdd", Some("STARTOS_BBBB"), vec![]),
+        ];
+        disks[3].filesystem = Some("btrfs".into());
+
+        let mut failed_probes = Vec::new();
+        inspect_setup_pool_filesystems(&mut disks, |guid| {
+            failed_probes.push(guid);
+            std::future::ready(None)
+        })
+        .await;
+        assert_eq!(failed_probes, vec![InternedString::intern("EMBASSY_AAAA")]);
+        assert_eq!(disks[0].filesystem, None);
+        assert_eq!(disks[1].partitions[3].filesystem, None);
+
+        let mut successful_probes = Vec::new();
+        inspect_setup_pool_filesystems(&mut disks, |guid| {
+            successful_probes.push(guid);
+            std::future::ready(Some("ext2".into()))
+        })
+        .await;
+        assert_eq!(successful_probes, failed_probes);
+        assert_eq!(disks[0].filesystem.as_deref(), Some("ext2"));
+        assert_eq!(disks[1].partitions[3].filesystem.as_deref(), Some("ext2"));
+        assert_eq!(disks[2].filesystem, None);
+        assert_eq!(disks[3].filesystem.as_deref(), Some("btrfs"));
     }
 
     #[test]

@@ -11,8 +11,8 @@ use openssl::x509::X509;
 use patch_db::PatchDb;
 use rpc_toolkit::Context;
 use serde::{Deserialize, Serialize};
-use tokio::sync::OnceCell;
 use tokio::sync::broadcast::Sender;
+use tokio::sync::{Mutex, OnceCell};
 use tracing::instrument;
 
 use crate::MAIN_DATA;
@@ -20,6 +20,7 @@ use crate::context::RpcContext;
 use crate::context::config::ServerConfig;
 use crate::context::startup::StartupRpc;
 use crate::disk::mount::guard::{MountGuard, TmpMountGuard};
+use crate::disk::util::DiskInfo;
 use crate::hostname::ServerHostname;
 use crate::middleware::auth::session::{SecureSession, SessionContext};
 use crate::middleware::auth::signature::{NonceCache, RequestReplayCheck, SignatureAuthContext};
@@ -63,6 +64,7 @@ pub struct SetupContextSeed {
     pub config: SyncMutex<ServerConfig>,
     pub disable_encryption: bool,
     pub progress: FullProgressTracker,
+    pub(crate) disk_access: Arc<Mutex<()>>,
     task: SyncMutex<Option<SetupTask>>,
     pub result: OnceCell<Result<(SetupResult, RpcContext), Error>>,
     pub disk_guid: OnceCell<InternedString>,
@@ -125,6 +127,7 @@ impl SetupContext {
                 disable_encryption: config.disable_encryption.unwrap_or(false),
                 config: SyncMutex::new(config),
                 progress,
+                disk_access: Arc::new(Mutex::new(())),
                 task: SyncMutex::new(None),
                 result: OnceCell::new(),
                 disk_guid: OnceCell::new(),
@@ -151,6 +154,20 @@ impl SetupContext {
         self.task.peek(Option::is_some)
     }
 
+    /// Dropping the request leaves disk access held through probe cleanup.
+    pub(crate) async fn inspect_disks(
+        &self,
+        inspect: impl Future<Output = Result<Vec<DiskInfo>, Error>> + Send + 'static,
+    ) -> Result<Vec<DiskInfo>, Error> {
+        let access = self.disk_access.clone().lock_owned().await;
+        tokio::spawn(async move {
+            let _access = access;
+            inspect.await
+        })
+        .await
+        .with_kind(ErrorKind::Unknown)?
+    }
+
     /// Reserves execution before starting work; observation never owns the task.
     pub fn run_setup<F, Fut>(&self, f: F) -> Result<(), Error>
     where
@@ -173,6 +190,7 @@ impl SetupContext {
             }
             let local_ctx = self.clone();
             let task: NonDetachingJoinHandle<()> = tokio::spawn(async move {
+                let _access = local_ctx.disk_access.lock().await;
                 let result = local_ctx
                     .result
                     .get_or_init(|| async {
@@ -237,31 +255,23 @@ impl SetupContext {
                 guid: None,
             };
         }
+        let continuation = RpcContinuation::ws(
+            WebSocketPolicy::Public,
+            |ws| async move {
+                if let Err(e) = crate::progress::forward_progress(ws, source).await {
+                    if !crate::util::net::is_ws_reset_without_close(&e) {
+                        tracing::error!(
+                            "{}",
+                            t!("context.setup.error-in-setup-progress-websocket", error = e)
+                        );
+                        tracing::debug!("{e:?}");
+                    }
+                }
+            },
+            Duration::from_secs(30),
+        );
         let guid = Guid::new();
-        self.rpc_continuations
-            .add(
-                guid.clone(),
-                RpcContinuation::ws(
-                    WebSocketPolicy::Public,
-                    self.secure_session().cloned(),
-                    |ws| async move {
-                        if let Err(e) = crate::progress::forward_progress(ws, source).await {
-                            if !crate::util::net::is_ws_reset_without_close(&e) {
-                                tracing::error!(
-                                    "{}",
-                                    t!(
-                                        "context.setup.error-in-setup-progress-websocket",
-                                        error = e
-                                    )
-                                );
-                                tracing::debug!("{e:?}");
-                            }
-                        }
-                    },
-                    Duration::from_secs(30),
-                ),
-            )
-            .await;
+        self.rpc_continuations.add(guid.clone(), continuation).await;
 
         SetupProgress {
             progress,

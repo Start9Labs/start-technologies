@@ -19,6 +19,7 @@ export abstract class ApiService {
   abstract setUci(params: SetUciReq): Promise<SetUciRes>
   abstract systemInfo(timeout?: number): Promise<SystemInfoRes>
   abstract configCheck(): Promise<ConfigCheck>
+  abstract profilesWanOverlaps(): Promise<WanOverlap[]>
   abstract systemNewerVersions(): Promise<VersionInfo[]>
   /** Cancels observation, never an accepted update. A successful terminal precedes the reboot. */
   abstract systemUpdate(
@@ -69,12 +70,17 @@ export abstract class ApiService {
   abstract setInitialPassword(
     params: SetInitialPasswordReq,
   ): Promise<RpcReturnType<Api, 'auth.set-initial-password'>>
-  abstract setupStatus(): Promise<SetupStatusRes>
+  abstract setupStatus(timeout?: number): Promise<SetupStatusRes>
   /** Cancels observation, never accepted flashing. Successful termination confirms provisioning. */
   abstract setupFlash(
     params: SetupFlashReq,
     options?: RpcStreamOptions,
   ): Promise<SetupFlashStream>
+  abstract adoptStatus(): Promise<AdoptStatusRes>
+  abstract adoptApply(
+    params: AdoptApplyReq,
+    timeout?: number,
+  ): Promise<AdoptApplyRes>
   abstract systemFactoryReset(): Promise<null>
   abstract systemLogs(): Promise<LogsResponse>
   abstract followLogs(options?: RpcStreamOptions): Promise<LogsFollowStream>
@@ -208,6 +214,7 @@ export type SetUciReq = RpcParamType<Api, 'uci.set'>
 export type SetUciRes = RpcReturnType<Api, 'uci.set'>
 
 export type SystemInfoRes = RpcReturnType<Api, 'system.info'>
+export type WanOverlap = Bindings.WanOverlap
 
 export type ConfigCheck = RpcReturnType<Api, 'config.check'>
 
@@ -305,6 +312,12 @@ export type ProfileDeleteResult = RpcReturnType<Api, 'profiles.delete'>
 export type SecurityProfile = RpcReturnType<Api, 'profiles.get'>
 
 export type LanAccess = RpcParamType<Api, 'profiles.create'>['lan_access']
+
+export type AdoptStatusRes = RpcReturnType<Api, 'adopt.status'>
+
+export type AdoptApplyReq = RpcParamType<Api, 'adopt.apply'>
+
+export type AdoptApplyRes = RpcReturnType<Api, 'adopt.apply'>
 
 export type WanAccess = Bindings.WanAccess
 

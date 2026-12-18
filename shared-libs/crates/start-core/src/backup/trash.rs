@@ -2,12 +2,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use confined_fs::Dir;
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared};
 
 use crate::disk::mount::guard::GenericMountGuard;
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
+use crate::util::io::blocking_fs;
 use crate::util::sync::SyncMutex;
 
 /// Deleting a backup is an unlink per encrypted file — hours on a large backup,
@@ -26,19 +28,24 @@ pub fn trash_dir(backup_root: impl AsRef<Path>) -> PathBuf {
 }
 
 pub async fn has_trash(backup_root: impl AsRef<Path>) -> bool {
-    tokio::fs::metadata(trash_dir(backup_root)).await.is_ok()
+    let root = backup_root.as_ref().to_owned();
+    blocking_fs(move || Dir::open(root)?.try_exists(TRASH_DIR_NAME))
+        .await
+        .unwrap_or(false)
 }
 
-/// Atomically move `path` (which must be on the filesystem mounted at
-/// `backup_root`) into the target's trash for background deletion.
-pub async fn move_to_trash(
-    backup_root: impl AsRef<Path>,
-    path: impl AsRef<Path>,
-) -> Result<(), Error> {
-    crate::util::io::rename(
-        path.as_ref(),
-        trash_dir(backup_root).join(Guid::new().as_ref()),
-    )
+/// Atomically moves an entry beneath the target root into its trash for
+/// background deletion.
+pub async fn move_to_trash(root: &Dir, rel: impl AsRef<Path>) -> Result<(), Error> {
+    let root = root.try_clone()?;
+    let rel = rel.as_ref().to_owned();
+    blocking_fs(move || {
+        match root.create_dir(TRASH_DIR_NAME) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            result => result?,
+        }
+        root.rename(&rel, Path::new(TRASH_DIR_NAME).join(Guid::new().as_ref()))
+    })
     .await
 }
 
@@ -85,17 +92,23 @@ async fn ensure_sweep<G: GenericMountGuard>(guard: G) -> Result<SweepFuture, Err
 }
 
 async fn sweep<G: GenericMountGuard>(guard: G) -> Result<(), Error> {
-    let trash = trash_dir(guard.path());
-    match tokio::fs::remove_dir_all(&trash).await {
-        Err(e)
-            if e.kind() == std::io::ErrorKind::NotFound
-                || e.raw_os_error() == Some(libc::ENOTEMPTY) =>
-        {
-            Ok(())
+    let root = guard.path().to_owned();
+    blocking_fs(move || {
+        let root = Dir::open(root)?;
+        match root.remove_dir_all(TRASH_DIR_NAME) {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    || e.raw_os_error() == Some(libc::ENOTEMPTY) => {}
+            result => result?,
         }
-        res => res,
-    }
-    .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("rm -rf {trash:?}")))?;
-    let _ = tokio::fs::remove_dir(guard.path().join(crate::disk::LEGACY_BACKUP_DIR_NAME)).await;
-    Ok(())
+        let _ = root.remove_dir(crate::disk::LEGACY_BACKUP_DIR_NAME);
+        Ok(())
+    })
+    .await
+    .with_ctx(|_| {
+        (
+            ErrorKind::Filesystem,
+            lazy_format!("rm -rf {:?}", trash_dir(guard.path())),
+        )
+    })
 }

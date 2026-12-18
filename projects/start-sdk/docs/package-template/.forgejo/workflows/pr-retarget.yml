@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
-    if: github.event.changes.base && github.event.pull_request.draft == false
+    if: github.event.changes.base
     permissions:
       contents: read
     uses: https://github.com/Start9Labs/start-technologies/.forgejo/workflows/build.yml@master

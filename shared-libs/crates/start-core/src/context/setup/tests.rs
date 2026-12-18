@@ -171,6 +171,33 @@ async fn observer_drop_and_unopened_guid_do_not_abort_work_or_retain_its_context
 }
 
 #[tokio::test]
+async fn disk_inspection_holds_exclusive_access_after_request_cancellation() {
+    let (context, _server) = context();
+    let (started, inspecting) = oneshot::channel();
+    let (finish, cleanup) = oneshot::channel();
+    let request = {
+        let context = context.clone();
+        tokio::spawn(async move {
+            context
+                .inspect_disks(async move {
+                    started.send(()).unwrap();
+                    cleanup.await.unwrap();
+                    Ok(Vec::new())
+                })
+                .await
+        })
+    };
+    inspecting.await.unwrap();
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    assert!(context.disk_access.try_lock().is_err());
+    finish.send(()).unwrap();
+    let _access = tokio::time::timeout(Duration::from_secs(2), context.disk_access.lock())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn worker_failure_is_an_error_not_completion_or_an_indefinite_progress_stream() {
     let (context, _server) = context();
     context
@@ -289,7 +316,7 @@ async fn idle_setup_status_has_a_successful_empty_typed_observation() {
 }
 
 #[tokio::test]
-async fn encrypted_legacy_setup_guid_reports_the_actual_late_failure() {
+async fn session_issued_setup_guid_reports_the_actual_late_failure() {
     use crate::context::CliContext;
     use crate::context::config::ClientConfig;
     use crate::net::web_server::{Acceptor, WebServer};
@@ -322,7 +349,7 @@ async fn encrypted_legacy_setup_guid_reports_the_actual_late_failure() {
         .unwrap();
     assert_eq!(response["status"].as_str(), Some("running"));
     let guid: Guid = from_value(response["guid"].clone()).unwrap();
-    let mut socket = cli.ws_continuation::<SetupContext>(guid).await.unwrap();
+    let mut socket = crate::rpc_continuations::websocket_tests::legacy_redeem(&host, &guid).await;
     let _: crate::progress::FullProgress = crate::util::net::tungstenite::next_json(&mut socket)
         .await
         .unwrap();

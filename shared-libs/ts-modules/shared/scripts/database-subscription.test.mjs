@@ -4,11 +4,8 @@ import '@angular/compiler'
 import { Subject } from 'rxjs'
 import { TestScheduler } from 'rxjs/testing'
 import './typescript-loader.mjs'
-const {
-  databaseSubscription,
-  legacyDatabaseSubscription,
-  bufferDatabaseRevisions,
-} = await import('../src/services/database-subscription.ts')
+const { databaseSubscription, bufferDatabaseRevisions } =
+  await import('../src/services/database-subscription.ts')
 const flush = () => new Promise(setImmediate)
 
 test('disposing while a key lease is pending never starts a database stream', async () => {
@@ -28,48 +25,6 @@ test('disposing while a key lease is pending never starts a database stream', as
   lease.resolve({ key: {}, signal: new AbortController().signal })
   await flush()
   assert.equal(streams, 0)
-})
-
-test('legacy database ownership starts with its dump and disposes its revision subscription', async () => {
-  const revisions = new Subject()
-  const initial = { id: 4, value: { name: 'cached' } }
-  const changes = []
-  let requests = 0
-  const updates = legacyDatabaseSubscription(
-    async () => {
-      requests++
-      return { dump: initial, guid: 'legacy' }
-    },
-    guid => {
-      assert.equal(guid, 'legacy')
-      return revisions
-    },
-  )
-  assert.equal(requests, 0)
-  const subscription = updates.subscribe(value => changes.push(value))
-  await flush()
-  assert.deepEqual(changes, [initial])
-  const revision = { id: 5, patch: [] }
-  revisions.next(revision)
-  assert.deepEqual(changes, [initial, revision])
-  subscription.unsubscribe()
-  assert.equal(revisions.observers.length, 0)
-})
-
-test('disposing a pending legacy initialization never opens its GUID socket', async () => {
-  const pending = Promise.withResolvers()
-  let opened = 0
-  const subscription = legacyDatabaseSubscription(
-    () => pending.promise,
-    () => {
-      opened++
-      return new Subject()
-    },
-  ).subscribe()
-  subscription.unsubscribe()
-  pending.resolve({ dump: { id: 0, value: {} }, guid: 'unused' })
-  await flush()
-  assert.equal(opened, 0)
 })
 
 test('database dumps are immediate, revisions batch at 250ms, and disposal discards later work', () => {

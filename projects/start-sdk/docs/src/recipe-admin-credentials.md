@@ -6,6 +6,22 @@ Most services need admin credentials before the user can sign in. The standard p
 
 In `setupOnInit`, read the file model where the admin password lives. When it is unset, call `sdk.action.createOwnTask()` with severity `'critical'` pointing to the `setAdminPassword` action. The action is `sdk.Action.withoutInput`, `visibility: 'enabled'` so users can reach it for rotation, and its handler generates the password, writes it to the store, and returns it as a group result (username unmasked + copyable, password masked + copyable).
 
+## Decide whether the first login must be closed
+
+The task tells the user to set a password; it doesn't stop anyone signing in before they do. Find out what upstream does with no credential configured, then judge it by two questions: what does whoever gets there first win, and does the real user find out?
+
+**Always close** a default account (`admin`/`admin`, or any credential published in upstream's docs or the package's code) and auth that is off until configured. Neither blocks the user, so someone else's access goes unnoticed and lasts.
+
+**A first-run page where the first visitor becomes admin** is a race between the install and the user's first visit. The user's server and the services on it can reach the page before the user does. **Leave it open**, and point the user at it in `instructions.md`, when all three hold:
+
+- **Winning gets an empty instance.** No credentials, connections or other services' data are wired in before setup: not a Lightning node or wallet, not another package's volume or files mounted from first start, not the system SMTP credentials.
+- **Losing is evident and blocking.** Once the first account exists, upstream closes the page, so the user cannot finish setup. They see that something is wrong, and reinstalling removes the intruder.
+- **It happens only at install.** No action or migration reopens the page on an established install, for example by wiping the database.
+
+When any of the three fails, close the page. If upstream requires interactive setup, provide a protected setup path that admits the user, such as an upstream setup secret delivered through a StartOS action. An empty `proxy.auth` list admits nobody, including the user; [proxy authentication](interfaces.md#authenticating-at-the-proxy) protects published addresses, not direct container access from other services. Flag the service as blocked if no protected setup path is available.
+
+**To close it, do it in init, before the interface is exported:** write a locked hash or run upstream's own setup code, set the app's auth mode explicitly, or gate the binding with an empty [`proxy.auth`](interfaces.md#authenticating-at-the-proxy) list. Decide whether a password is set from the file the app actually reads, never from a flag of your own in `store.json`, so a config that loses its password locks the UI rather than opening it, and `merge` — never `write` — an upstream config that holds its auth settings, since a key the write drops can read as "no auth".
+
 ## Confirm before rotating
 
 The UI runs a no-input action the moment it is clicked unless its metadata carries a `warning`; with one, it shows the text and asks for confirmation first. Once a password exists, running this action replaces it, so the metadata reads the store and sets a `warning` whenever a password is stored, and leaves it `null` on the first run:

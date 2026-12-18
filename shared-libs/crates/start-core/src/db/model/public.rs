@@ -44,6 +44,10 @@ pub struct Public {
     pub package_data: AllPackageData,
     #[serde(default)]
     pub ssh_pubkeys: SshKeys,
+    /// Each saved registry's last synchronized index, in the server's language.
+    /// Includes authorized private-asset keystreams from the server identity's registry view.
+    #[serde(default)]
+    pub registry_indexes: BTreeMap<Url, crate::registry::FullIndex>,
     #[serde(default)]
     pub registry_cache: BTreeMap<Url, crate::registry::sync::RegistryCache>,
     #[serde(default)]
@@ -155,12 +159,14 @@ impl Public {
                 echoip_urls: default_echoip_urls(),
                 ram: 0,
                 devices: Vec::new(),
+                smbios: Default::default(),
                 kiosk: Some(kiosk).filter(|_| &*PLATFORM != "raspberrypi"),
                 language,
                 keyboard,
             },
             package_data: AllPackageData::default(),
             ssh_pubkeys: SshKeys::new(),
+            registry_indexes: BTreeMap::new(),
             registry_cache: BTreeMap::new(),
             os_update_cache: None,
             disks: Vec::new(),
@@ -226,6 +232,9 @@ pub struct ServerInfo {
     pub echoip_urls: Vec<Url>,
     pub ram: u64,
     pub devices: Vec<LshwDevice>,
+    /// Rewritten on every boot.
+    #[serde(default)]
+    pub smbios: crate::firmware::SmbiosInfo,
     pub kiosk: Option<bool>,
     pub language: Option<InternedString>,
     pub keyboard: Option<KeyboardOptions>,

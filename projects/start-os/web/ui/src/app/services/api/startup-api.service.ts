@@ -8,17 +8,11 @@ import {
   RpcSocketService,
   rpcRequestBody,
 } from '@start9labs/shared'
-import type { Observable } from 'rxjs'
-import type { WebsocketConfig } from './api.types'
 
 /** Initialization and diagnostic admission does not imply enrolled authorization. */
 export abstract class StartupApiService {
   abstract readonly rpc: RpcClient<RPC.Init & RPC.Diagnostic>
   abstract readonly streams: RpcStreamClient<RPC.Init & RPC.Diagnostic>
-  abstract openWebsocket$<T>(
-    guid: string,
-    config?: WebsocketConfig<T>,
-  ): Observable<T>
 }
 
 @Service()
@@ -61,14 +55,4 @@ export class StartupLiveApiService extends StartupApiService {
       })
     },
   })
-
-  openWebsocket$<T>(
-    guid: string,
-    config: WebsocketConfig<T> = {},
-  ): Observable<T> {
-    return this.sockets.open<T>(guid, {
-      ...config,
-      allowTemporaryIdentity: true,
-    })
-  }
 }

@@ -74,7 +74,6 @@ async fn states() -> (SessionCipher, SessionCipher) {
         &[CONTEXT.into()],
         prepared.message(),
         &Target::Rpc,
-        None,
         |_| async { Ok(()) },
     )
     .await
@@ -404,24 +403,89 @@ impl Sink<Message> for StalledSocket {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn existing_send_deadline_covers_stalled_encrypted_transport() {
-    let (state, _) = states().await;
-    let encrypted = EncryptedSocket {
-        inner: Box::new(StalledSocket),
+/// Accepts one wire message per interval.
+struct PacedSocket {
+    interval: Duration,
+    next: Pin<Box<tokio::time::Sleep>>,
+    accepted: Arc<AtomicUsize>,
+}
+impl Stream for PacedSocket {
+    type Item = Result<Message, axum::Error>;
+    fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Poll::Pending
+    }
+}
+impl Sink<Message> for PacedSocket {
+    type Error = axum::Error;
+    fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        ready!(self.get_mut().next.as_mut().poll(cx));
+        Poll::Ready(Ok(()))
+    }
+    fn start_send(self: Pin<&mut Self>, _: Message) -> Result<(), Self::Error> {
+        let this = self.get_mut();
+        this.accepted.fetch_add(1, Ordering::SeqCst);
+        let next = tokio::time::Instant::now() + this.interval;
+        this.next.as_mut().reset(next);
+        Ok(())
+    }
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.poll_ready(cx)
+    }
+    fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.poll_ready(cx)
+    }
+}
+
+fn encrypted_over(
+    state: SessionCipher,
+    inner: impl rpc_toolkit::WebSocketTransport + 'static,
+) -> EncryptedSocket {
+    EncryptedSocket {
+        inner: Box::new(rpc_toolkit::WriteStallTimeout::new(
+            inner,
+            Duration::from_secs(15),
+        )),
         codec: SessionCodec::new(state, NonZeroUsize::new(1024).unwrap(), BytesMut::new()),
         pending: VecDeque::new(),
         closing: None,
         fused: false,
-    };
-    let mut socket = crate::util::net::WebSocket::new(encrypted);
-    socket.set_send_timeout(Duration::from_secs(15));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_written_record_by_record_outlasts_the_stall_timeout() {
+    let (state, _) = states().await;
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let interval = Duration::from_secs(10);
+    let mut socket = encrypted_over(
+        state,
+        PacedSocket {
+            interval,
+            next: Box::pin(tokio::time::sleep(Duration::ZERO)),
+            accepted: accepted.clone(),
+        },
+    );
+    let started = tokio::time::Instant::now();
+    socket
+        .send(Message::Text("x".repeat(4 * MAX_PLAINTEXT).into()))
+        .await
+        .unwrap();
+    assert_eq!(accepted.load(Ordering::SeqCst), 5);
+    assert!(started.elapsed() >= interval * 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_wire_write_fails_and_ends_the_encrypted_stream() {
+    let (state, _) = states().await;
+    let mut socket = crate::util::net::WebSocket::new(encrypted_over(state, StalledSocket));
+    let started = tokio::time::Instant::now();
     assert!(socket.send(Message::Text("hello".into())).await.is_err());
+    assert_eq!(started.elapsed(), Duration::from_secs(15));
     assert!(socket.recv().await.is_none());
 }
 
 #[tokio::test(start_paused = true)]
-async fn close_result_reuses_the_existing_send_deadline() {
+async fn close_result_is_bounded_by_the_close_timeout() {
     let (state, _) = states().await;
     let encrypted = EncryptedSocket {
         inner: Box::new(StalledSocket),
@@ -431,7 +495,7 @@ async fn close_result_reuses_the_existing_send_deadline() {
         fused: false,
     };
     let mut socket = crate::util::net::WebSocket::new(encrypted);
-    socket.set_send_timeout(Duration::from_secs(15));
+    socket.set_close_timeout(Duration::from_secs(15));
     let started = tokio::time::Instant::now();
     assert!(
         socket
@@ -450,7 +514,6 @@ async fn silent_handshake_is_bounded() {
         &[CONTEXT.into()],
         NonZeroUsize::new(1024).unwrap(),
         &Target::Rpc,
-        None,
         |_| async { Ok(()) },
     )
     .await;
@@ -482,21 +545,16 @@ impl WebSocketUpgrader<PeerContext> for SecureUpgrade {
         &self,
         context: Arc<PeerContext>,
         _request: axum::http::request::Parts,
-        socket: axum::extract::ws::WebSocket,
+        socket: rpc_toolkit::BoxWebSocket,
         options: WebSocketOptions,
     ) -> BoxFuture<'static, Result<UpgradedWebSocket<PeerContext>, axum::Error>> {
         async move {
-            let expected = signer(41)
-                .verifying_key()
-                .await
-                .map_err(|error| axum::Error::new(error.source))?;
             let (peer, _, socket) = EncryptedSocket::accept(
-                Box::new(socket),
+                socket,
                 &signer(42).into(),
                 &[CONTEXT.into()],
                 options.max_message_size,
                 &Target::Rpc,
-                Some(&expected),
                 |_| async { Ok(()) },
             )
             .await
@@ -586,7 +644,6 @@ async fn closing_server(
                     &[CONTEXT.into()],
                     NonZeroUsize::new(1024).unwrap(),
                     &Target::Rpc,
-                    None,
                     |_| async { Ok(()) },
                 )
                 .await
@@ -753,7 +810,6 @@ async fn receive<S: rpc_toolkit::WebSocketTransport>(socket: &mut S) -> Value {
 async fn real_socket_encryption_admits_context_and_preserves_large_rpc_streams() {
     let (url, context, _server) = server().await;
     let mut socket = crate::util::net::WebSocket::new(connect(&url, 41).await);
-    socket.set_send_timeout(Duration::from_secs(15));
     socket
         .send(Message::Text(
             json!({"jsonrpc":"2.0","id":1,"method":"peer"})
@@ -799,24 +855,293 @@ async fn completed_channel_rejects_plaintext_before_rpc_dispatch() {
     assert_eq!(context.calls.load(Ordering::SeqCst), 0);
 }
 
+type NonceCheck = Arc<dyn Fn(&RequestCommitment) -> Result<(), Error> + Send + Sync>;
+
+struct AdmissionServer {
+    url: String,
+    results: tokio::sync::mpsc::UnboundedReceiver<Result<(), Error>>,
+    _guard: ServerGuard,
+}
+
+impl AdmissionServer {
+    async fn result(&mut self) -> Result<(), Error> {
+        tokio::time::timeout(Duration::from_secs(3), self.results.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+}
+
+async fn admission_server(
+    check: NonceCheck,
+    context: &'static str,
+    target: Target,
+) -> AdmissionServer {
+    let (done, results) = tokio::sync::mpsc::unbounded_channel();
+    let route = get(move |upgrade: axum::extract::ws::WebSocketUpgrade| {
+        let done = done.clone();
+        let check = check.clone();
+        let target = target.clone();
+        async move {
+            upgrade.on_upgrade(move |socket| async move {
+                let result = EncryptedSocket::accept(
+                    Box::new(socket),
+                    &signer(42).into(),
+                    &[context.into()],
+                    NonZeroUsize::new(1024).unwrap(),
+                    &target,
+                    |commitment| futures::future::ready(check(&commitment)),
+                )
+                .await
+                .map(|_| ());
+                let _ = done.send(result);
+            })
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/admit", listener.local_addr().unwrap());
+    let guard = ServerGuard(tokio::spawn(async move {
+        axum::serve(listener, Router::new().route("/admit", route))
+            .await
+            .unwrap();
+    }));
+    AdmissionServer {
+        url,
+        results,
+        _guard: guard,
+    }
+}
+
+type Seen = Arc<std::sync::Mutex<Vec<i64>>>;
+
+fn server_clock(skew: i64, seen: Seen) -> NonceCheck {
+    Arc::new(move |commitment| {
+        seen.lock().unwrap().push(commitment.timestamp);
+        let now = crate::sign::commitment::request::unix_timestamp() + skew;
+        if now.abs_diff(commitment.timestamp) > 30 {
+            return Err(Rejection::ClockSkew {
+                timestamp: crate::util::serde::binary::Integer(now),
+            }
+            .error(ErrorKind::InvalidSignature));
+        }
+        Ok(())
+    })
+}
+
+fn rejecting(rejection: Rejection, seen: Seen) -> NonceCheck {
+    Arc::new(move |commitment| {
+        seen.lock().unwrap().push(commitment.timestamp);
+        Err(rejection.clone().error(ErrorKind::InvalidSignature))
+    })
+}
+
+async fn initiate(url: &str) -> Result<(PeerIdentity, EncryptedSocket), Error> {
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        EncryptedSocket::initiate(
+            raw_socket(url).await,
+            PreparedClient::new(&signer(41), CONTEXT, Target::Rpc)
+                .await
+                .unwrap(),
+            NonZeroUsize::new(1024).unwrap(),
+        ),
+    )
+    .await
+    .unwrap()
+}
+
+async fn admit(
+    server: &AdmissionServer,
+    context: &str,
+    target: Target,
+) -> Result<(PeerIdentity, EncryptedSocket), Error> {
+    let url = server.url.clone();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        crate::middleware::auth::session::client::admit(&signer(41), context, target, || {
+            let url = url.clone();
+            async move { Ok(raw_socket(&url).await) }
+        }),
+    )
+    .await
+    .unwrap()
+}
+
+fn near(timestamp: i64, skew: i64) -> bool {
+    timestamp.abs_diff(crate::sign::commitment::request::unix_timestamp() + skew) <= 2
+}
+
 #[tokio::test]
-async fn expected_peer_restriction_rejects_different_authenticated_identity() {
-    let (url, context, _server) = server().await;
-    let prepared = PreparedClient::new(&signer(43), CONTEXT, Target::Rpc)
+async fn a_skewed_hello_is_rejected_with_the_server_clock_then_closed() {
+    let seen = Seen::default();
+    let mut server = admission_server(server_clock(120, seen.clone()), CONTEXT, Target::Rpc).await;
+    let error = initiate(&server.url).await.err().unwrap();
+    let Some(Rejection::ClockSkew { timestamp }) = Rejection::of(&error) else {
+        panic!("expected clock skew, got {error}")
+    };
+    assert!(near(timestamp.0, 120));
+    assert!(matches!(
+        Rejection::of(&server.result().await.err().unwrap()),
+        Some(Rejection::ClockSkew { .. })
+    ));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn another_rejection_reaches_the_client_with_its_reason() {
+    let seen = Seen::default();
+    let mut server = admission_server(
+        rejecting(Rejection::ReusedNonce {}, seen.clone()),
+        CONTEXT,
+        Target::Rpc,
+    )
+    .await;
+    let error = initiate(&server.url).await.err().unwrap();
+    assert_eq!(Rejection::of(&error), Some(&Rejection::ReusedNonce {}));
+    assert_eq!(
+        Rejection::of(&server.result().await.err().unwrap()),
+        Some(&Rejection::ReusedNonce {})
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn unclassified_failures_and_dropped_connections_get_no_reject() {
+    let mut server = admission_server(
+        Arc::new(|_: &RequestCommitment| {
+            Err(Error::new(
+                eyre!("server shutting down"),
+                ErrorKind::InvalidSignature,
+            ))
+        }),
+        CONTEXT,
+        Target::Rpc,
+    )
+    .await;
+    let error = initiate(&server.url).await.err().unwrap();
+    assert!(Rejection::of(&error).is_none());
+    assert_eq!(error.kind, ErrorKind::Network);
+    assert!(Rejection::of(&server.result().await.err().unwrap()).is_none());
+}
+
+#[tokio::test]
+async fn a_malformed_record_is_rejected_as_malformed() {
+    let mut server = admission_server(
+        Arc::new(|_: &RequestCommitment| Ok(())),
+        CONTEXT,
+        Target::Rpc,
+    )
+    .await;
+    let mut socket = raw_socket(&server.url).await;
+    socket
+        .send(Message::Binary(Bytes::from_static(&[0, 1, 0xff])))
         .await
         .unwrap();
-    assert!(
-        tokio::time::timeout(
-            Duration::from_secs(3),
-            EncryptedSocket::initiate(
-                raw_socket(&url).await,
-                prepared,
-                NonZeroUsize::new(1024).unwrap(),
-            )
-        )
+    let mut records = HandshakeRecords::new();
+    let response = tokio::time::timeout(Duration::from_secs(3), records.receive(&mut socket))
         .await
         .unwrap()
-        .is_err()
+        .unwrap();
+    assert_eq!(
+        Rejection::from_record(&response),
+        Some(Rejection::Malformed {})
     );
-    assert_eq!(context.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        Rejection::of(&server.result().await.err().unwrap()),
+        Some(&Rejection::Malformed {})
+    );
+}
+
+#[tokio::test]
+async fn rpc_reconnects_once_at_the_server_clock_and_later_connections_sign_at_the_local_clock() {
+    let context = "skewed-rpc.test";
+    let seen = Seen::default();
+    let mut server = admission_server(server_clock(120, seen.clone()), context, Target::Rpc).await;
+    for _ in 0..2 {
+        admit(&server, context, Target::Rpc).await.unwrap();
+        assert!(server.result().await.is_err());
+        server.result().await.unwrap();
+    }
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 4);
+    assert!(near(seen[0], 0));
+    assert!(near(seen[1], 120));
+    assert!(near(seen[2], 0));
+    assert!(near(seen[3], 120));
+}
+
+#[tokio::test]
+async fn a_second_clock_rejection_fails_without_a_third_connection() {
+    let context = "moving-clock.test";
+    let seen = Seen::default();
+    let mut server = admission_server(
+        Arc::new({
+            let seen = seen.clone();
+            move |commitment: &RequestCommitment| {
+                seen.lock().unwrap().push(commitment.timestamp);
+                Err(Rejection::ClockSkew {
+                    timestamp: crate::util::serde::binary::Integer(commitment.timestamp + 120),
+                }
+                .error(ErrorKind::InvalidSignature))
+            }
+        }),
+        context,
+        Target::Rpc,
+    )
+    .await;
+    let error = admit(&server, context, Target::Rpc).await.err().unwrap();
+    assert_eq!(
+        error.source.to_string(),
+        t!("middleware.auth.session.client.clock-mismatch")
+    );
+    for _ in 0..2 {
+        assert!(server.result().await.is_err());
+    }
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_non_clock_rejection_never_reconnects() {
+    let context = "replayed.test";
+    let seen = Seen::default();
+    let mut server = admission_server(
+        rejecting(Rejection::ReusedNonce {}, seen.clone()),
+        context,
+        Target::Rpc,
+    )
+    .await;
+    let error = admit(&server, context, Target::Rpc).await.err().unwrap();
+    assert_eq!(Rejection::of(&error), Some(&Rejection::ReusedNonce {}));
+    assert!(server.result().await.is_err());
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_continuation_never_reconnects_and_admits_regardless_of_skew() {
+    let context = "continuation.test";
+    let guid = Target::Continuation(crate::rpc_continuations::Guid::new());
+    let seen = Seen::default();
+    let mut clocked =
+        admission_server(server_clock(120, seen.clone()), context, guid.clone()).await;
+    let error = admit(&clocked, context, guid.clone()).await.err().unwrap();
+    assert!(matches!(
+        Rejection::of(&error),
+        Some(Rejection::ClockSkew { .. })
+    ));
+    assert!(clocked.result().await.is_err());
+    assert_eq!(seen.lock().unwrap().len(), 1);
+
+    let unclocked = {
+        let seen = seen.clone();
+        Arc::new(move |commitment: &RequestCommitment| {
+            seen.lock().unwrap().push(commitment.timestamp);
+            Ok(())
+        })
+    };
+    let mut continuation = admission_server(unclocked, context, guid.clone()).await;
+    admit(&continuation, context, guid).await.unwrap();
+    continuation.result().await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(near(seen[1], 0));
 }

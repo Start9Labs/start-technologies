@@ -32,7 +32,7 @@ One SSID, multiple passwords. One router, multiple isolated networks. The profil
 1. Enter a **Name** at the top of the dialog (e.g. "Admin", "Guest", "Children", "Smart Devices"). The Name field sits above three tabs — **LAN**, **WAN / Internet**, and **DNS**.
 
 1. On the **LAN** tab, configure local-network settings:
-   - **Subnet** — Set the third octet of the profile's `/24` subnet. The first two octets are shown but locked; for example, a value of `2` creates the subnet `192.168.2.0/24`. They are locked because every profile must stay within the primary [LAN network block](lan.md)'s `/16` for cross-subnet routing to work — changing the LAN network block moves all profiles with it. Each profile must have a unique subnet. The gateway address is always `.1` within the subnet (e.g. `192.168.2.1`). Don't choose a subnet that overlaps your ISP router's LAN subnet or another upstream network. An overlap can interrupt Internet access. See the [FAQ](faq.md#why-does-the-internet-stop-every-few-minutes-while-wi-fi-stays-connected).
+   - **Subnet** — Set the third octet of the profile's `/24` subnet. The first two octets are shown but locked; for example, a value of `2` creates the subnet `192.168.2.0/24`. They are locked because every profile must stay within the primary [LAN network block](lan.md)'s `/16` for cross-subnet routing to work — changing the LAN network block moves all profiles with it. Each profile must have a unique subnet. The gateway address is always `.1` within the subnet (e.g. `192.168.2.1`). Don't choose a subnet that overlaps your ISP router's LAN subnet or another upstream network. An overlap can make upstream addresses or the dashboard unreachable; a more-specific WAN network can take traffic meant for devices in the profile. `Security Profiles` flags an overlap with the network the WAN is on. See the [FAQ](faq.md#why-does-the-internet-stop-every-few-minutes-while-wi-fi-stays-connected).
 
    - **Access** — Controls which other profiles this profile can communicate with on the local network:
      - **All** — Full access to devices on all profiles.
@@ -79,7 +79,7 @@ One SSID, multiple passwords. One router, multiple isolated networks. The profil
 
 ## WAN Blackout
 
-Each profile can optionally restrict Internet access during specific time periods. WAN Blackout defines **block windows** — periods when WAN access is removed for devices on the profile. Wi-Fi connectivity and LAN access are unaffected. Outside of these windows, the profile's normal WAN access rules apply.
+Each profile can optionally restrict Internet access during specific time periods. WAN Blackout defines **block windows** — periods when devices on the profile cannot open new Internet connections. Connections already open when a window starts, such as a stream or a call, continue until they close. Outside of these windows, the profile's normal WAN access rules apply.
 
 WAN Blackout is edited in its own dialog, opened with the **Blackout Schedule** button on the **WAN / Internet** tab of the profile create/edit dialog (see [Creating a Profile](#creating-a-profile)). The dialog has its own Cancel and Save buttons — save it to keep your windows, then save the profile to apply them.
 
@@ -92,13 +92,13 @@ WAN Blackout is edited in its own dialog, opened with the **Blackout Schedule** 
 
 1. Multiple block windows per day are supported.
 
-Overlapping windows are rejected when you save. A schedule that covers the entire week with no gap is also rejected — the system needs at least one boundary to toggle WAN access on and off.
+Overlapping windows are rejected when you save. A schedule that covers the entire week with no gap is also rejected — the system needs at least one boundary to apply and lift the block.
 
 > [!TIP]
 > Click a window once to edit it. Removing a window does not ask for confirmation.
 
 > [!NOTE]
-> WAN Blackout blocks Internet access, not LAN access. Devices can still reach LAN resources during blocked periods according to the profile's LAN access setting. For disabling the Wi-Fi radio itself on a schedule (affecting all Wi-Fi devices), use [Wi-Fi Blackout](wifi-schedules.md).
+> During a block window, devices stay connected to Wi-Fi and can still reach local resources directly, as the profile's LAN access setting allows. Reaching a published port at its public address follows the [published port rules](published-ports.md#reaching-a-published-port-from-your-own-network). To turn off the Wi-Fi radio itself on a schedule, use [Wi-Fi Blackout](wifi-schedules.md).
 
 ## Example Profiles
 

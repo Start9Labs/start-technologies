@@ -8,6 +8,8 @@ use sha2::Sha256;
 use super::FileSystem;
 use crate::prelude::*;
 
+const BY_UUID: &str = "/dev/disk/by-uuid";
+
 #[derive(Debug, Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct BlockDev<LogicalName: AsRef<Path>> {
@@ -20,6 +22,12 @@ rpc_toolkit::ts_export!(
     name = "BlockDev",
     namespaces = [""]
 );
+impl BlockDev<PathBuf> {
+    pub(crate) fn by_uuid(uuid: uuid::Uuid) -> Self {
+        Self::new(Path::new(BY_UUID).join(uuid.to_string()))
+    }
+}
+
 impl<LogicalName: AsRef<Path>> BlockDev<LogicalName> {
     pub fn new(logicalname: LogicalName) -> Self {
         BlockDev { logicalname }
@@ -27,7 +35,7 @@ impl<LogicalName: AsRef<Path>> BlockDev<LogicalName> {
 
     /// Returns the filesystem UUID link, failing when none exists.
     pub async fn persistent_path(&self) -> Result<PathBuf, Error> {
-        uuid_path(self.logicalname.as_ref(), Path::new("/dev/disk/by-uuid")).await
+        uuid_path(self.logicalname.as_ref(), Path::new(BY_UUID)).await
     }
 }
 async fn uuid_path(device: &Path, directory: &Path) -> Result<PathBuf, Error> {

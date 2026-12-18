@@ -121,8 +121,8 @@ three files usually settle this section on their own.
 
 - What the user meets on first load: a setup wizard, a login with default credentials, an
   open instance awaiting registration, nothing at all.
-- Can an admin be created before first load? If not, the package's job is to _point_ the
-  user at the flow, not to fake it.
+- Can an admin be created before first load? If not, assess the first-run flow against
+  `recipe-admin-credentials.md` before deciding whether it may be exposed.
 - **Registration gating** — can public signup be disabled, and how
   (`recipe-registration-gating.md`).
 - OIDC / LDAP / SSO support, and whether any of it is needed for a good default.

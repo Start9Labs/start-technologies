@@ -11,6 +11,8 @@ on:
       - 'projects/start-wrt/web/**'
       - 'shared-libs/ts-modules/shared/**'
       - 'shared-libs/ts-modules/start-core/**'
+      - 'shared-libs/ts-modules/scripts/**'
+      - 'shared-libs/crates/patch-db/client/**'
       - 'angular.json'
       - 'package.json'
       - 'package-lock.json'

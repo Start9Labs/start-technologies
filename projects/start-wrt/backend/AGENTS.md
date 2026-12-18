@@ -9,8 +9,8 @@ crates are members of the **root** Cargo workspace (build with `cargo build -p s
 ## Tests
 
 - Run from the repo root, **always `-p`-scoped**:
-  `cargo test -p startwrt-core -p uciedit -p uciedit_macros` (or `make start-wrt-test` to run the
-  same set inside the shared GHCR builder selected by `build/rust-builder/image.sh`, mirroring `start-core-test`).
+  `cargo test -p startwrt-core -p uciedit -p uciedit_macros` (or `make start-wrt-test`, which also
+  checks the deploy recipe and runs the Rust suite in the builder selected by `build/rust-builder/image.sh`).
 - **Footgun:** a bare `cargo test` from `backend/` selects the root workspace
   rather than only StartWRT. Scope with `-p` to avoid unrelated product builds and
   their prerequisites.
@@ -23,7 +23,8 @@ crates are members of the **root** Cargo workspace (build with `cargo build -p s
 - After UCI writes, call `/etc/init.d/<service> reload` — but only when `ctx.effectful()` is true. Reloading unconditionally breaks `--configs-only` CLI mode.
 - `uciedit`'s `write_all`/`dump_all` fail with `uciedit::Error::Conflict` when a config changed after it was read. Re-read, re-apply, and re-write in a bounded loop on `Conflict` (profile creation retries 4 times).
 - The generic `uci.get` / `uci.set` / `uci.edit` / `file.*` / `exec` endpoints are vestigial — every feature has a purpose-built smart endpoint and no frontend code calls the generics. Don't reach for them when adding new functionality; add a typed handler instead. See `../API_CONTRACT.md` for the full contract.
-- A one-time fix to saved configuration from an earlier release is a migration: append it to `MIGRATIONS` in `ctrl/src/migrate.rs`, which runs it once at boot before `network`. Don't use a `uci-defaults` script, which reruns after every sysupgrade, or a daemon startup reconciler, which reruns every boot. Never reorder or remove entries, because the record on each router counts them. Each migration must leave correct a configuration it already migrated, or one from any earlier release: the runner replays migrations after power loss, after restoring a backup without a record, and on a pre-runner install. Check state before acting rather than appending or renaming unconditionally.
+- A one-time fix to saved configuration from an earlier release is a migration: append it to `MIGRATIONS` in `ctrl/src/migrate.rs`, which runs it once at boot before `network`. Each migration declares in `Migration::on_package_installs` whether it runs on a package install: only one that changes state StartWRT owns there does, and the runner marks the others applied without running them. A package install runs pending migrations on a live router — from the postinst's `startwrt-cli migrate`, from `startwrt-migrate start` in OpenWrt's `default_postinst`, in the daemon before its reconcilers, and inside `adopt.apply`, which then reloads network, firewall, dnsmasq and odhcpd — so a migration it runs that changes anything else has to say how it takes effect there. Don't use a `uci-defaults` script, which reruns after every sysupgrade, or a daemon startup reconciler, which reruns every boot. Never reorder or remove entries, because the record on each router counts them. Each migration must leave correct a configuration it already migrated, or one from any earlier release: the runner replays migrations after power loss, after restoring a backup without a record, and on a pre-runner install. Check state before acting rather than appending or renaming unconditionally.
+- A write that adds or moves a profile or LAN gateway takes `subnets::Subnets::of(&cfgs)` right after parsing and calls `subnets::check` on the final configs before dumping. Don't add subnet validation anywhere else; extend `subnets::validate`.
 - For dev authentication, set `STARTWRT_DEV_PASSWORD` to bypass `/etc/shadow`. Don't try to populate `/etc/shadow` on a dev machine.
 
 ## Adding a New RPC Endpoint
@@ -124,7 +125,7 @@ Macro attributes:
 - `#[uci(default)]` — use `Default::default()` if option missing
 - `#[uci(default_value = expr)]` — custom default value
 - `#[uci(inpt)]` — use `inpt` parser instead of `FromStr`
-- `#[uci(accept_list)]` — a single-valued field also reads `list` lines of that name, as libuci does: its value is the last `option`, else the first item. A write replaces that value, keeps the items after it, and drops the lines it overrides
+- `#[uci(accept_list)]` — a single-valued field takes the last nonempty `option`, else the first `list` item. A write replaces that value and keeps later items
 - A `Vec` field also reads an `option` line of that name as its whitespace-separated words, the way OpenWrt's own scripts do
 
 2. **Use it** in handler code:

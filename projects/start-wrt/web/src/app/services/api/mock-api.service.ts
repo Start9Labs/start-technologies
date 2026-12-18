@@ -44,6 +44,9 @@ import {
   ProfileUpdateInput,
   CheckInitializedRes,
   SetInitialPasswordReq,
+  AdoptApplyReq,
+  AdoptApplyRes,
+  AdoptStatusRes,
   SetupStatusRes,
   SetupFlashReq,
   SetupFlashStream,
@@ -92,13 +95,11 @@ import {
   BackupCreateRes,
   BackupRestoreRes,
   DiagnosticsCreateRes,
+  WanOverlap,
 } from './api.service'
 import { DhcpHostSection, UciFile, UciSection } from './types'
 import { dhcpLanSlaacDhcpv6 } from 'src/app/routes/lan/routes/ipv6/uci/mocks'
-import {
-  configDnsServers,
-  hasHostnameEndpoint,
-} from 'src/app/routes/outbound/utils'
+import { configDnsServers } from 'src/app/routes/outbound/utils'
 import { windowsCover } from 'src/app/utils/schedule'
 import { VPN_PEERS_WOULD_BREAK_CODE } from 'src/app/services/vpn-peers'
 import {
@@ -285,6 +286,9 @@ export class MockApiService extends ApiService {
     )
   }
 
+  /** `mock:adopt` in localStorage: `guest`, or `readdress` for a LAN that adopting moves. */
+  private readonly adoptScenario = localStorage.getItem('mock:adopt')
+
   private mockSystemInfo: SystemInfoRes = {
     version: '1.4.0',
     // Echo the bundle's own stamp so mock mode never trips stale-UI detection.
@@ -294,11 +298,17 @@ export class MockApiService extends ApiService {
     theme: 'system',
     remoteAccess: 'never',
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    imageInstall: !this.adoptScenario,
   }
 
   async systemInfo(_timeout?: number): Promise<SystemInfoRes> {
     await pauseFor(250)
     return { ...this.mockSystemInfo, date: new Date().toISOString() }
+  }
+
+  async profilesWanOverlaps(): Promise<WanOverlap[]> {
+    await pauseFor(100)
+    return []
   }
 
   async configCheck(): Promise<ConfigCheck> {
@@ -687,16 +697,21 @@ export class MockApiService extends ApiService {
 
   async wifiRegulatory(): Promise<WifiRegulatory> {
     await pauseFor(100)
-    const world = this.mockWifi.country === null
-    const channels24 = world
-      ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-      : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
-    const channels5 = world
-      ? [36, 40, 44, 48]
-      : [
-          36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124,
-          128, 132, 136, 140, 144, 149, 153, 157, 161, 165,
-        ]
+    const { country } = this.mockWifi
+    const channels24 =
+      country === null || country === 'US'
+        ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+    // The AW7916-NPD's FCC grant leaves out 52-144.
+    const channels5 =
+      country === null
+        ? [36, 40, 44, 48]
+        : country === 'US'
+          ? [36, 40, 44, 48, 149, 153, 157, 161, 165]
+          : [
+              36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124,
+              128, 132, 136, 140, 144, 149, 153, 157, 161, 165,
+            ]
     return {
       countries: ['CA', 'CR', 'DE', 'FR', 'GB', 'MX', 'US'],
       bands: {
@@ -932,7 +947,7 @@ export class MockApiService extends ApiService {
     if (outbound === 'wan') return 'system'
     return this.mockVpnClients.find(c => c.id === outbound)?.dns.length
       ? 'vpn'
-      : 'system-outside-vpn'
+      : 'fallback'
   }
 
   private guardVpnPeers(
@@ -1019,6 +1034,7 @@ export class MockApiService extends ApiService {
           Object.entries(this.mockEthernet.ports).map(([name, port]) => [
             name,
             {
+              ...port,
               profile:
                 port.profile?.interface === params.interface
                   ? { ...port.profile, fullname: newFullname }
@@ -1090,6 +1106,7 @@ export class MockApiService extends ApiService {
           Object.entries(this.mockEthernet.ports).map(([name, port]) => [
             name,
             {
+              ...port,
               profile:
                 port.profile?.interface === deleted.interface
                   ? null
@@ -1191,9 +1208,145 @@ export class MockApiService extends ApiService {
     return null
   }
 
-  async setupStatus(): Promise<SetupStatusRes> {
+  async setupStatus(_timeout?: number): Promise<SetupStatusRes> {
     await pauseFor(250)
-    return { setupMode: false, disk: { emmcFound: true, hasFirmware: true } }
+    return {
+      setupMode: false,
+      disk: { emmcFound: true, hasFirmware: true },
+      guest: this.guest,
+    }
+  }
+
+  private guest = !!this.adoptScenario
+
+  async adoptStatus(): Promise<AdoptStatusRes> {
+    await pauseFor(400)
+    if (!this.adoptScenario) {
+      throw new RpcError({
+        code: 38,
+        message: 'Invalid Request',
+        data: {
+          details:
+            "this router runs the StartWRT firmware image, which is already StartWRT's",
+        },
+      } as RPCErrorDetails)
+    }
+    const lan =
+      this.adoptScenario === 'readdress' ? '192.168.0.1' : '192.168.1.1'
+    const readdress = this.guest && this.adoptScenario === 'readdress'
+    const status = {
+      mode: 'apk',
+      adopted: !this.guest,
+      guest: this.guest,
+      currentLan: readdress ? '100.64.0.1' : lan,
+      lan,
+      warnings: [
+        "no 'wan6' interface — the WAN page will have nothing to show",
+      ],
+      blocked: false,
+      plan: this.guest ? 'mock-guest-plan' : 'mock-adopted-plan',
+    }
+    if (!this.guest) return { ...status, changes: [], conflicts: [] }
+    return {
+      ...status,
+      changes: [
+        ...(readdress
+          ? [{ file: 'network', what: 'lan: static 192.168.0.1/24' }]
+          : []),
+        { file: 'dhcp', what: 'lan: DHCP pool enabled' },
+        {
+          file: 'dhcp',
+          what: 'lan: the router serves IPv6 announcements and DHCPv6 (ra_management 1)',
+        },
+        { file: 'nlbwmon', what: 'daily archives in a persistent directory' },
+        { file: 'upnpd', what: 'miniupnpd disabled' },
+        {
+          file: 'wireless',
+          what: "radio0: stays off, with the off switch moved from 'default_radio0' to the radio",
+        },
+        {
+          file: 'firewall',
+          what: 'blocks DHCP servers and IPv6 router advertisements from other devices on the LAN; a device can be allowed to advertise on its page',
+        },
+        { file: 'dhcp', what: 'router.lan resolves to the router' },
+        {
+          file: 'firewall',
+          what: "Remote Access starts at Never, which closes SSH sessions to the router's WAN address",
+        },
+        {
+          file: 'luci',
+          what: 'LuCI is served over HTTPS only; http:// addresses redirect to https://',
+        },
+      ],
+      conflicts: [
+        ...(readdress
+          ? [
+              {
+                file: 'network',
+                found: 'LAN address 100.64.0.1 is outside the private ranges',
+                requirement:
+                  'a LAN address inside 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16',
+                remedy:
+                  "set the LAN to a static 192.168.0.1/24 (StartWRT's default) — devices will have to reconnect, and the router moves to http://192.168.0.1/",
+              },
+            ]
+          : []),
+        {
+          file: 'dhcp',
+          found: 'the LAN DHCP pool is disabled (ignore 1)',
+          requirement:
+            'dnsmasq serving DHCP on the LAN — device discovery, reservations and profiles all depend on it',
+          remedy: 'enable the LAN pool (remove `ignore 1`)',
+        },
+        {
+          file: 'upnpd',
+          found: 'miniupnpd is enabled',
+          requirement:
+            "StartWRT's own UPnP and PCP service, which uses the same ports",
+          remedy:
+            'disable miniupnpd — devices that open their own port forwards then need Allow automatic port forwarding turned on in StartWRT',
+        },
+      ],
+    }
+  }
+
+  async adoptApply(
+    params: AdoptApplyReq,
+    _timeout?: number,
+  ): Promise<AdoptApplyRes> {
+    const { currentLan, lan, changes, warnings, conflicts, plan } =
+      await this.adoptStatus()
+    if (params.plan !== plan) {
+      throw new RpcError({
+        code: 38,
+        message: 'Invalid Request',
+        data: {
+          details:
+            "the router's configuration changed since the changes were reviewed; review them again, then confirm",
+        },
+      } as RPCErrorDetails)
+    }
+    if (conflicts.length && !params.resolveConflicts) {
+      throw new RpcError({
+        code: 38,
+        message: 'Invalid Request',
+        data: {
+          details: [
+            "this router's configuration conflicts with what StartWRT needs:",
+            ...conflicts.map(
+              c =>
+                `  ${c.file}: ${c.found} — needs ${c.requirement} (confirming would ${c.remedy})`,
+            ),
+          ].join('\n'),
+        },
+      } as RPCErrorDetails)
+    }
+    await pauseFor(1500)
+    this.guest = false
+    if (lan !== currentLan) {
+      throw Object.assign(new Error('Network timeout'), { code: 0 })
+    }
+    return { lan, changes, warnings }
   }
 
   async setupFlash(
@@ -2015,7 +2168,7 @@ export class MockApiService extends ApiService {
 
   // --- Outbound VPN (WireGuard Client) smart endpoint mocks ---
 
-  private mockVpnClients: OutboundVpn[] = [
+  private mockVpnClients: Omit<OutboundVpn, 'default_mtu'>[] = [
     {
       id: 'wg_proton',
       label: 'Proton',
@@ -2024,7 +2177,6 @@ export class MockApiService extends ApiService {
       used_by: [],
       supports_ipv6: true,
       mtu: null,
-      hostname_endpoint: false,
       dns: ['10.2.0.1'],
       status: 'connected',
       last_handshake_secs: 42,
@@ -2037,7 +2189,6 @@ export class MockApiService extends ApiService {
       used_by: [],
       supports_ipv6: false,
       mtu: 1280,
-      hostname_endpoint: false,
       dns: ['10.64.0.1'],
       status: 'connected',
       last_handshake_secs: 17,
@@ -2054,7 +2205,6 @@ export class MockApiService extends ApiService {
       used_by: [],
       supports_ipv6: false,
       mtu: null,
-      hostname_endpoint: false,
       dns: [],
       status: 'not-responding',
       last_handshake_secs: null,
@@ -2066,6 +2216,7 @@ export class MockApiService extends ApiService {
     return structuredClone(
       this.mockVpnClients.map(c => ({
         ...c,
+        default_mtu: this.mockDefaultMtu(c.target),
         ...(c.enabled
           ? {}
           : { status: 'disabled' as const, last_handshake_secs: null }),
@@ -2076,11 +2227,22 @@ export class MockApiService extends ApiService {
     )
   }
 
+  /** Mock servers all have IPv4 addresses, behind a 1500-byte WAN. */
+  private mockDefaultMtu(target: string): number {
+    const via = this.mockVpnClients.find(c => c.label === target)
+    const outer = via ? (via.mtu ?? this.mockDefaultMtu(via.target)) : 1500
+    return Math.max(outer - 60, 1280)
+  }
+
   async vpnClientCreate(
     params: OutboundVpnCreateRequest,
   ): Promise<OutboundVpnCreateResponse> {
     await pauseFor(250)
     const id = `wg_${params.label.toLowerCase().replace(/[^a-z0-9]/g, '_')}`
+    // A commented `#MTU=` is ignored.
+    const configMtu = Number(
+      /(^|\n)\s*MTU\s*=\s*(\d+)/i.exec(params.config)?.[2],
+    )
     this.mockVpnClients = [
       ...this.mockVpnClients,
       {
@@ -2090,10 +2252,7 @@ export class MockApiService extends ApiService {
         enabled: true,
         used_by: [],
         supports_ipv6: /(^|\n)\s*Address\s*=[^\n]*:/.test(params.config),
-        // Honor an uncommented MTU line; a commented `#MTU=` is ignored.
-        mtu:
-          Number(/(^|\n)\s*MTU\s*=\s*(\d+)/i.exec(params.config)?.[2]) || null,
-        hostname_endpoint: hasHostnameEndpoint(params.config),
+        mtu: configMtu < this.mockDefaultMtu(params.target) ? configMtu : null,
         dns: params.dns ?? configDnsServers(params.config),
         status: 'idle',
         last_handshake_secs: null,
@@ -2186,20 +2345,24 @@ export class MockApiService extends ApiService {
     wan_ipv6: true,
     wan_port: 'eth0',
     ports: {
-      eth0: { profile: null },
+      eth0: { profile: null, trunk: false },
       eth1: {
         profile: { fullname: 'Admin', interface: 'lan', vlan_tag: 1 },
+        trunk: false,
       },
       eth2: {
         profile: { fullname: 'Admin', interface: 'lan', vlan_tag: 1 },
+        trunk: false,
       },
       eth3: {
         profile: { fullname: 'Guest', interface: 'guest', vlan_tag: 100 },
+        trunk: false,
       },
       usb_eth0: {
         profile: { fullname: 'Guest', interface: 'guest', vlan_tag: 100 },
+        trunk: false,
       },
-      usb_eth1: { profile: null },
+      usb_eth1: { profile: null, trunk: false },
     },
     usb_ports: {
       usb_eth0: { present: true, active: true },
@@ -2238,6 +2401,7 @@ export class MockApiService extends ApiService {
         Object.entries(params.ports).map(([name, port]) => [
           name,
           {
+            trunk: port.trunk ?? false,
             profile: port.profile
               ? (this.mockProfiles.find(
                   p =>

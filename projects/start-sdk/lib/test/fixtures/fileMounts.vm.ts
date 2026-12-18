@@ -3,6 +3,7 @@ import { strict as assert } from 'node:assert'
 import { execFileSync } from 'node:child_process'
 import { SubContainer } from '../../util/SubContainer'
 import { Mounts } from '../../mainFn/Mounts'
+import { Volume } from '../../util/Volume'
 import { FileHelper } from '../../util/fileHelper'
 
 async function run() {
@@ -33,7 +34,7 @@ async function run() {
     { imageId: 'file-watch-test' },
     Mounts.of<any>()
       .mountVolume({
-        volumeId: 'file-watch-test',
+        volume: new Volume('file-watch-test'),
         subpath: 'config.txt',
         mountpoint: '/etc/watched.conf',
         type: 'infer',

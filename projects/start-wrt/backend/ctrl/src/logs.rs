@@ -7,7 +7,6 @@ use futures::{Stream, StreamExt};
 use imbl_value::InternedString;
 use rpc_toolkit::{Empty, HandlerArgs, RpcStream};
 use serde::{Deserialize, Serialize};
-use startos::middleware::auth::session::SessionContext;
 use startos::rpc_continuations::WebSocket;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -95,7 +94,6 @@ async fn follow(
             RpcContinuation::ws_authed(
                 subscription,
                 WebSocketPolicy::Authenticated,
-                ctx.secure_session().cloned(),
                 stream_logs,
                 Duration::from_secs(30),
             ),

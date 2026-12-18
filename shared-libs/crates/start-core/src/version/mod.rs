@@ -89,10 +89,11 @@ mod v0_4_2;
 mod v0_4_2_1;
 mod v0_4_2_2;
 mod v0_4_3;
+mod v0_4_3_1;
 #[cfg(test)]
 pub(crate) use v0_4_1_2::retired_alpha_keys;
 
-pub type Current = v0_4_3::Version; // VERSION_BUMP
+pub type Current = v0_4_3_1::Version; // VERSION_BUMP
 
 impl Current {
     #[instrument(skip(self, db))]
@@ -127,6 +128,11 @@ impl Current {
         }
         Ok(())
     }
+}
+
+/// Whether this build can migrate a database last written by StartOS `version`.
+pub fn can_migrate_from(version: exver::Version) -> bool {
+    Version::from_exver_version(version).as_version_t().is_ok()
 }
 
 pub async fn post_init(
@@ -166,6 +172,7 @@ pub async fn post_init(
         }
         release_notes::welcome(ctx).await?;
     }
+    crate::firmware::report_flash(ctx).await.log_err();
     progress.complete();
     Ok(())
 }
@@ -245,7 +252,8 @@ enum Version {
     V0_4_2(Wrapper<v0_4_2::Version>),
     V0_4_2_1(Wrapper<v0_4_2_1::Version>),
     V0_4_2_2(Wrapper<v0_4_2_2::Version>),
-    V0_4_3(Wrapper<v0_4_3::Version>), // VERSION_BUMP
+    V0_4_3(Wrapper<v0_4_3::Version>),
+    V0_4_3_1(Wrapper<v0_4_3_1::Version>), // VERSION_BUMP
     Other(exver::Version),
 }
 
@@ -336,7 +344,8 @@ impl Version {
             Self::V0_4_2(v) => DynVersion(Box::new(v.0)),
             Self::V0_4_2_1(v) => DynVersion(Box::new(v.0)),
             Self::V0_4_2_2(v) => DynVersion(Box::new(v.0)),
-            Self::V0_4_3(v) => DynVersion(Box::new(v.0)), // VERSION_BUMP
+            Self::V0_4_3(v) => DynVersion(Box::new(v.0)),
+            Self::V0_4_3_1(v) => DynVersion(Box::new(v.0)), // VERSION_BUMP
             Self::Other(v) => {
                 return Err(Error::new(
                     eyre!("unknown version {v}"),
@@ -419,7 +428,8 @@ impl Version {
             Version::V0_4_2(Wrapper(x)) => x.semver(),
             Version::V0_4_2_1(Wrapper(x)) => x.semver(),
             Version::V0_4_2_2(Wrapper(x)) => x.semver(),
-            Version::V0_4_3(Wrapper(x)) => x.semver(), // VERSION_BUMP
+            Version::V0_4_3(Wrapper(x)) => x.semver(),
+            Version::V0_4_3_1(Wrapper(x)) => x.semver(), // VERSION_BUMP
             Version::Other(x) => x.clone(),
         }
     }
@@ -860,6 +870,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn migrates_only_from_versions_this_build_knows() {
+        assert!(can_migrate_from(Current::default().semver()));
+        assert!(can_migrate_from(v0_4_1_2::Version.semver()));
+        assert!(can_migrate_from(v0_3_5_1::Version.semver()));
+        assert!(!can_migrate_from("99.0.0".parse().unwrap()));
+        assert!(!can_migrate_from("0.3.4".parse().unwrap()));
+    }
+
+    #[test]
     fn current_matches_manifest() {
         assert_eq!(
             Current::default().semver().to_string(),
@@ -907,7 +926,7 @@ mod tests {
             ("0.4.1.3", "0.4.2", 0),
             ("0.4.2", "0.4.2.1", 2),
             ("0.4.2.1", "0.4.2.2", 0),
-            ("0.4.2.2", "0.4.3", 3),
+            ("0.4.2.2", "0.4.3", 4),
         ] {
             let previous = from_value::<Version>(json!(from))
                 .unwrap()
@@ -1047,8 +1066,9 @@ mod tests {
 
     #[tokio::test]
     async fn maintenance_revisions_upgrade_to_keyrings_and_roll_back() {
-        use crate::trusted_keys::legacy::{TrustedKeyrings as TrustedKeys, os_signers};
-        use crate::update::signers::{TrustedOsUpdateSigners, initial_signers};
+        use super::v0_4_0_3::{TrustedOsUpdateSigners, initial_signers};
+        use super::v0_4_1::os_signers;
+        use crate::trusted_keys::legacy::TrustedKeyrings as TrustedKeys;
 
         let current = Version::from_exver_version(v0_4_1::Version.semver())
             .as_version_t()

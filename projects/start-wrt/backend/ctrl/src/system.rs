@@ -52,6 +52,8 @@ struct SystemInfoResponse {
     theme: String,
     remote_access: String,
     timezone: String,
+    /// A StartWRT firmware image, which firmware updates and factory reset act on.
+    image_install: bool,
 }
 rpc_toolkit::reflect_ts!(SystemInfoResponse);
 
@@ -111,6 +113,7 @@ async fn info<C: CtrlContext>(ctx: C) -> Result<SystemInfoResponse, Error> {
         theme: prefs.theme,
         remote_access: prefs.remote_access,
         timezone,
+        image_install: crate::adopt::is_image_install(),
     })
 }
 
@@ -118,6 +121,10 @@ async fn info<C: CtrlContext>(ctx: C) -> Result<SystemInfoResponse, Error> {
 pub(crate) const DEFAULT_REGISTRY_URL: &str = "https://startwrt-registry.start9.com";
 
 async fn newer_versions(_ctx: ServerContext) -> Result<Vec<VersionInfo>, Error> {
+    if !crate::adopt::is_image_install() {
+        return Ok(Vec::new());
+    }
+
     // Read registry URL from UCI config (fallback to default)
     let registry_url = read_registry_url().unwrap_or_else(|| DEFAULT_REGISTRY_URL.to_string());
 
@@ -267,6 +274,17 @@ pub(crate) fn wan_ipv4_addrs() -> Vec<Ipv4Addr> {
 
 /// `None` when ubus is unavailable; empty when the interface is down.
 pub(crate) fn read_wan_ipv4_addrs() -> Option<Vec<Ipv4Addr>> {
+    Some(
+        read_wan_ipv4_networks()?
+            .into_iter()
+            .map(|net| net.addr())
+            .collect(),
+    )
+}
+
+/// Every IPv4 address on the `wan` interface with its prefix length, in ubus
+/// order. `None` when ubus is unavailable; empty when the interface is down.
+pub(crate) fn read_wan_ipv4_networks() -> Option<Vec<ipnet::Ipv4Net>> {
     let out = StdCommand::new("ubus")
         .args(["call", "network.interface.wan", "status"])
         .output()
@@ -275,16 +293,7 @@ pub(crate) fn read_wan_ipv4_addrs() -> Option<Vec<Ipv4Addr>> {
         return None;
     }
     let json = serde_json::from_slice::<serde_json::Value>(&out.stdout).ok()?;
-    Some(
-        json.get("ipv4-address")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|e| e.get("address")?.as_str()?.parse().ok())
-                    .collect()
-            })
-            .unwrap_or_default(),
-    )
+    Some(crate::subnets::parse_ubus_ipv4(&json))
 }
 
 pub async fn get_wan_ipv6s() -> Result<Vec<Ipv6Addr>, Error> {
@@ -788,6 +797,16 @@ async fn wipe_overlay() -> Result<(), Error> {
 
 #[instrument(skip_all)]
 async fn factory_reset(_ctx: ServerContext) -> Result<(), Error> {
+    // The wipe would take a package install's StartWRT with it.
+    if !crate::adopt::is_image_install() {
+        return Err(Error::new(
+            eyre!(
+                "factory reset restores a StartWRT firmware image — on this router, reset \
+                 OpenWrt from LuCI or remove the package with `apk del startwrt`"
+            ),
+            ErrorKind::InvalidRequest,
+        ));
+    }
     wipe_overlay().await?;
 
     // Spawn reboot after a short delay so the HTTP response can reach the client
@@ -993,8 +1012,13 @@ pub fn system<C: CtrlContext>() -> ParentHandler<C> {
             "update",
             from_fn_async(crate::update::update_system)
                 .with_metadata("get_signer", Value::Bool(true))
-                .with_display_serializable()
-                .with_call_remote::<CliContext>(),
+                .no_cli(),
+        )
+        .subcommand(
+            "update",
+            from_fn_async(crate::update::cli_update_system)
+                .no_display()
+                .with_about("Update StartWRT and show its progress"),
         )
         .subcommand(
             "set-preferences",

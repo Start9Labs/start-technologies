@@ -45,7 +45,7 @@ pub struct BackupParams {
     old_password: Option<crate::auth::PasswordType>,
     #[arg(long = "package-ids", help = "help.arg.package-ids-to-backup")]
     package_ids: Option<Vec<PackageId>>,
-    #[arg(long = "shared-volume-ids", help = "help.arg.volume-ids-to-backup", value_parser = volume::parse_id)]
+    #[arg(long = "shared-volume-ids", help = "help.arg.volume-ids-to-backup", value_parser = crate::shared_volumes::parse_id)]
     shared_volume_ids: Option<Vec<SharedVolumeId>>,
     #[arg(help = "help.arg.backup-password")]
     password: crate::auth::PasswordType,
@@ -323,7 +323,9 @@ async fn perform_backup(
                 .map(|volume| volume.as_name().de())
                 .transpose()?
                 .unwrap_or_else(|| id.to_string());
-            let phase = progress.add_phase(InternedString::intern(&name), Some(100));
+            // Backup progress clients display the text after `volume/` verbatim.
+            let phase =
+                progress.add_phase(InternedString::intern(&format!("volume/{name}")), Some(100));
             Ok((id.clone(), (name, phase)))
         })
         .collect::<Result<_, Error>>()?;

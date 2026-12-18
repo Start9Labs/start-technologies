@@ -255,19 +255,13 @@ impl VersionT for Version {
                 let package_s9pk = tokio::fs::File::open(s9pk_path).await?;
                 let file = MultiCursorFile::open(&package_s9pk).await?;
 
-                let key = ctx
-                    .db
-                    .peek()
-                    .await
-                    .into_private()
-                    .into_server_identity_key();
                 let registry_url =
                     Url::parse("https://registry.start9.com/").with_kind(ErrorKind::ParseUrl)?;
 
                 ctx.services
                     .install(
                         ctx.clone(),
-                        || crate::s9pk::load(file.clone(), || Ok(key.de()?.0), None),
+                        || crate::s9pk::load(file.clone()),
                         None,
                         None::<crate::util::Never>,
                         None,

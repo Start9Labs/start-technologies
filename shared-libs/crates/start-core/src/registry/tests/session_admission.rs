@@ -1,14 +1,28 @@
 use super::*;
 use crate::sign::commitment::request::RequestProof;
 use crate::sign::commitment::request::binary::BinaryRequestProof;
+use crate::sign::session::Rejection;
 
-async fn rejected(url: &str, wire: &[u8]) {
+async fn first_record(url: &str, wire: &[u8]) -> (rpc_toolkit::BoxWebSocket, Option<Rejection>) {
     let mut raw = raw_socket(url).await;
     let mut framed = (wire.len() as u16).to_be_bytes().to_vec();
     framed.extend_from_slice(wire);
     raw.send(LogicalMessage::Binary(framed.into()))
         .await
         .unwrap();
+    let Some(Ok(LogicalMessage::Binary(record))) =
+        tokio::time::timeout(Duration::from_secs(3), raw.next())
+            .await
+            .unwrap()
+    else {
+        panic!("expected a handshake record")
+    };
+    (raw, Rejection::from_record(&record[2..]))
+}
+
+async fn rejected(url: &str, wire: &[u8], expected: Rejection) {
+    let (mut raw, rejection) = first_record(url, wire).await;
+    assert_eq!(rejection, Some(expected));
     assert!(!matches!(
         tokio::time::timeout(Duration::from_secs(3), raw.next())
             .await
@@ -40,7 +54,7 @@ async fn replayed_rpc_initiation_is_rejected_by_the_live_admission_policy() {
     )
     .await
     .unwrap();
-    rejected(&secure_url(&url), &captured).await;
+    rejected(&secure_url(&url), &captured, Rejection::ReusedNonce {}).await;
 }
 
 #[tokio::test]
@@ -52,7 +66,12 @@ async fn rpc_intent_cannot_redeem_a_guid_or_burn_the_rpc_nonce() {
     let prepared = PreparedClient::new(&reader, "127.0.0.1", Target::Rpc)
         .await
         .unwrap();
-    rejected(&ws_url(&url, &format!("ws/rpc/{guid}")), prepared.message()).await;
+    rejected(
+        &continuation_url(&url, &guid),
+        prepared.message(),
+        Rejection::WrongTarget {},
+    )
+    .await;
     EncryptedSocket::initiate(
         raw_socket(&secure_url(&url)).await,
         prepared,
@@ -77,12 +96,13 @@ async fn continuation_intent_rejects_a_different_guid_before_nonce_consumption()
     .await
     .unwrap();
     rejected(
-        &ws_url(&url, &format!("ws/rpc/{other}")),
+        &continuation_url(&url, &other),
         prepared.message(),
+        Rejection::WrongTarget {},
     )
     .await;
     let (_, mut stream) = EncryptedSocket::initiate(
-        raw_socket(&ws_url(&url, &format!("ws/rpc/{first}"))).await,
+        raw_socket(&continuation_url(&url, &first)).await,
         prepared,
         NonZeroUsize::new(64 * 1024 * 1024).unwrap(),
     )
@@ -93,7 +113,7 @@ async fn continuation_intent_rejects_a_different_guid_before_nonce_consumption()
 }
 
 #[tokio::test]
-async fn rpc_and_guid_admission_consume_the_same_nonce_cache() {
+async fn guid_admission_ignores_the_rpc_nonce_cache() {
     let (_temp, ctx, _admin, reader, _) = fixture().await;
     let (url, _task) = session_server(ctx).await;
     let prepared = PreparedClient::new(&reader, "127.0.0.1", Target::Rpc)
@@ -123,5 +143,8 @@ async fn rpc_and_guid_admission_consume_the_same_nonce_cache() {
         .unwrap();
     let mut wire = body.to_vec();
     serde_cbor::ser::into_writer(&BinaryRequestProof::from(&header), &mut wire).unwrap();
-    rejected(&ws_url(&url, &format!("ws/rpc/{guid}")), &wire).await;
+    assert_eq!(
+        first_record(&continuation_url(&url, &guid), &wire).await.1,
+        None
+    );
 }

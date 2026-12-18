@@ -10,8 +10,8 @@
 //!
 //! * A daemon task follows `ip -6 monitor neigh` (plus a periodic ff02::1
 //!   prod for quiet devices — the kernel GCs neighbor entries within
-//!   minutes, so polling alone misses addresses) and records per-(MAC, GUA)
-//!   first/last-seen history, persisted across reboots. Only *verified*
+//!   minutes, so polling alone misses addresses) and records per-(MAC, GUA,
+//!   L3 device) first/last-seen history, persisted across reboots. Only *verified*
 //!   sightings (REACHABLE neighbor state) refresh an address's liveness: the
 //!   kernel keeps STALE entries around indefinitely below its GC threshold,
 //!   so counting them as "still held" would keep a dropped address electable
@@ -27,8 +27,10 @@
 //! * When the set of live addresses (or the election) of a MAC referenced by
 //!   a `pp_*_v6` rule changes, the task debounces briefly and re-runs
 //!   `published_ports::reconcile`, which retargets the rule to the elected
-//!   address within a currently-assigned prefix
-//!   ([`elected_live_in_prefixes`]). The trigger is deliberately wider than
+//!   address on its profile's bridge, within that bridge's prefix
+//!   ([`elected_live_on`]). A MAC identifies a device only within one bridge:
+//!   a device on another profile can present the same one. The trigger is
+//!   deliberately wider than
 //!   "the unscoped election changed": rules target the *prefix-scoped*
 //!   election, whose changes (a new-prefix address appearing while an
 //!   old-prefix one still wins on age, or a live address aging out) are
@@ -41,6 +43,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::net::Ipv6Addr;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::{LazyLock, Mutex};
 
@@ -48,11 +51,14 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 const DIR: &str = "/etc/startwrt";
-const PATH: &str = "/etc/startwrt/ipv6_neighbors.json";
+const PATH: &str = "/etc/startwrt/ipv6_addresses.json";
+/// The history releases before [`record_key`] kept, keyed by bare address.
+const LEGACY_PATH: &str = "/etc/startwrt/ipv6_neighbors.json";
 
 /// Evict address records not seen for this long (matches `device_names`).
 const RETENTION_SECS: i64 = 60 * 24 * 60 * 60;
-/// Hard cap on total (MAC, addr) records; evicted oldest-`last_seen`-first.
+/// Hard cap on total (MAC, addr, L3 device) records; evicted
+/// oldest-`last_seen`-first.
 const MAX_RECORDS: usize = 4096;
 /// Persist the map to disk at most this often (plus only when it changed).
 const PERSIST_MIN_INTERVAL_SECS: i64 = 5 * 60;
@@ -80,11 +86,9 @@ const DEBOUNCE_SECS: u64 = 20;
 struct AddrRecord {
     first_seen: i64,
     last_seen: i64,
-    /// L3 device the address was last seen on (e.g. "br-lan.101") — identifies
-    /// the /64 the device's addresses belong to, so reconcile's offline
-    /// `prefix ++ suffix` fallback recombines with the device's *own* bridge
-    /// assignment, not the admin LAN's. Absent in pre-existing persisted
-    /// records; those fall back to the single-prefix case.
+    /// L3 device the address was seen on (e.g. "br-lan.101"). Absent in
+    /// records persisted before devices were recorded; those count only toward
+    /// [`elected_live`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     iface: Option<String>,
 }
@@ -92,15 +96,55 @@ rpc_toolkit::reflect_ts!(AddrRecord);
 
 type AddrMap = HashMap<String, HashMap<String, AddrRecord>>;
 
-/// Authoritative in-memory history (`MAC (uppercase) -> addr -> record`),
-/// lazily loaded from disk; missing/corrupt file degrades to empty.
-static STORE: LazyLock<Mutex<AddrMap>> = LazyLock::new(|| {
-    let map = std::fs::read_to_string(PATH)
-        .ok()
-        .and_then(|c| serde_json::from_str(&c).ok())
-        .unwrap_or_default();
-    Mutex::new(map)
-});
+/// Authoritative in-memory history (`MAC (uppercase) -> key -> record`, keyed
+/// by [`record_key`]), lazily loaded by [`load`].
+static STORE: LazyLock<Mutex<AddrMap>> =
+    LazyLock::new(|| Mutex::new(load(Path::new(PATH), Path::new(LEGACY_PATH))));
+
+/// The history at `path`, else the legacy file's re-keyed; missing or corrupt
+/// files degrade to empty.
+fn load(path: &Path, legacy: &Path) -> AddrMap {
+    let read = |path: &Path| -> Option<AddrMap> {
+        serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+    };
+    read(path)
+        .or_else(|| {
+            let mut map = read(legacy)?;
+            rekey(&mut map);
+            Some(map)
+        })
+        .unwrap_or_default()
+}
+
+/// The key of an address seen on an L3 device. A MAC identifies a device only
+/// within one bridge.
+fn record_key(addr: &Ipv6Addr, iface: &str) -> String {
+    format!("{addr}%{iface}")
+}
+
+/// The address a [`record_key`], or a key persisted before devices were
+/// recorded, names.
+fn key_addr(key: &str) -> Option<Ipv6Addr> {
+    key.split('%').next()?.parse().ok()
+}
+
+/// Moves records keyed by a bare address to their [`record_key`].
+fn rekey(store: &mut AddrMap) {
+    for addrs in store.values_mut() {
+        let legacy: Vec<String> = addrs
+            .iter()
+            .filter(|(key, rec)| !key.contains('%') && rec.iface.is_some())
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in legacy {
+            let (Some(rec), Some(addr)) = (addrs.remove(&key), key_addr(&key)) else {
+                continue;
+            };
+            let iface = rec.iface.clone().unwrap_or_default();
+            addrs.entry(record_key(&addr, &iface)).or_insert(rec);
+        }
+    }
+}
 
 // ── Public API (best-effort: tracker failures must never break callers) ──
 
@@ -112,60 +156,56 @@ pub(crate) fn elected_live(mac: &str, now: i64) -> Option<Ipv6Addr> {
     elect(mac, addrs, now, LIVE_SECS)
 }
 
-/// Like [`elected_live`], but only among the device's addresses within any of
-/// `prefixes`. `None` when it holds no live address in any of them.
+/// The selector for a *published-port rule target*: [`elected_live`] among
+/// the addresses the device was seen holding on the L3 device (e.g.
+/// "br-lan.101"), within the prefixes assigned to it. `None` when it holds no
+/// live address there.
 ///
-/// This is the selector for a *published-port rule target*: an address outside
-/// every currently-assigned prefix isn't routable, so it must never win — yet
-/// [`elect`] ranks purely on stability/age and would otherwise keep preferring
-/// an old-prefix address lingering after an ISP rotation. Narrowing the
-/// candidate set here leaves [`elect`] itself prefix-agnostic. Callers pass
-/// *all* LAN-side GUA assignments (see `ssl::read_gua_prefix_assignments`):
-/// devices on non-admin profiles hold addresses in their own bridge's /64, not
-/// the admin LAN's.
-pub(crate) fn elected_live_in_prefixes(
+/// An address outside the bridge's current prefixes is not routable and never
+/// wins, though [`elect`] alone would keep preferring an old-prefix address
+/// lingering after an ISP rotation.
+pub(crate) fn elected_live_on(
     mac: &str,
     now: i64,
+    device: &str,
     prefixes: &[(Ipv6Addr, u8)],
 ) -> Option<Ipv6Addr> {
     let store = STORE.lock().ok()?;
-    let addrs = store.get(&mac.to_uppercase())?;
-    elect_in_prefixes(mac, addrs, now, LIVE_SECS, prefixes)
+    let addrs = on_device(store.get(&mac.to_uppercase())?, device);
+    elect_in_prefixes(mac, &addrs, now, LIVE_SECS, prefixes)
 }
 
-/// The L3 device (e.g. "br-lan.101") of the MAC's most recently seen address,
-/// if recorded. Identifies which bridge — and therefore which GUA /64
-/// assignment — the device lives on.
-pub(crate) fn last_seen_iface(mac: &str) -> Option<String> {
-    let store = STORE.lock().ok()?;
-    store
-        .get(&mac.to_uppercase())?
-        .values()
-        .filter(|rec| rec.iface.is_some())
-        .max_by_key(|rec| rec.last_seen)?
-        .iface
-        .clone()
+/// The records seen on the L3 device.
+fn on_device(addrs: &HashMap<String, AddrRecord>, device: &str) -> HashMap<String, AddrRecord> {
+    addrs
+        .iter()
+        .filter(|(_, rec)| rec.iface.as_deref() == Some(device))
+        .map(|(addr, rec)| (addr.clone(), rec.clone()))
+        .collect()
 }
 
-/// `MAC -> hostid-style suffix` for every device whose elected address (seen
-/// within [`HINT_SECS`]) has an EUI-64 interface ID — the only class of suffix
-/// that provably survives a prefix rotation, and therefore the only one
-/// `reconcile` may recombine with a new prefix while the device is offline.
-/// Devices with recent history and a *non*-EUI-64 elected address are mapped
-/// to `None`: positive evidence that any legacy stored suffix is
-/// prefix-dependent and must not be recombined.
-pub(crate) fn eui64_suffix_hints(now: i64) -> HashMap<String, Option<String>> {
+/// `(MAC, L3 device) -> hostid-style suffix` for every device whose elected
+/// address on that bridge (seen within [`HINT_SECS`]) has an EUI-64 interface
+/// ID — the only class of suffix that provably survives a prefix rotation, and
+/// therefore the only one `reconcile` may recombine with a new prefix while the
+/// device is offline. Devices with recent history and a *non*-EUI-64 elected
+/// address are mapped to `None`: positive evidence that any legacy stored
+/// suffix is prefix-dependent and must not be recombined.
+pub(crate) fn eui64_suffix_hints(now: i64) -> HashMap<(String, String), Option<String>> {
     let Ok(store) = STORE.lock() else {
         return HashMap::new();
     };
     let mut hints = HashMap::new();
     for (mac, addrs) in store.iter() {
-        if let Some(elected) = elect(mac, addrs, now, HINT_SECS) {
-            hints.insert(
-                mac.clone(),
-                is_eui64_of(&elected, mac)
-                    .then(|| crate::devices::extract_ipv6_hostid(&elected.to_string())),
-            );
+        let devices: BTreeSet<&str> = addrs.values().filter_map(|r| r.iface.as_deref()).collect();
+        for device in devices {
+            if let Some(elected) = elect(mac, &on_device(addrs, device), now, HINT_SECS) {
+                hints.insert(
+                    (mac.clone(), device.to_string()),
+                    is_eui64_of(&elected, mac)
+                        .then(|| crate::devices::extract_ipv6_hostid(&elected.to_string())),
+                );
+            }
         }
     }
     hints
@@ -246,9 +286,9 @@ pub async fn run() {
                 _ = tokio::time::sleep_until(deadline), if pending.is_some() => {
                     pending = None;
                     // reconcile retargets each rule to the tracker's elected
-                    // address within the device's currently-assigned prefixes
-                    // (elected_live_in_prefixes); a no-op change writes
-                    // nothing and skips the firewall restart.
+                    // address on its profile's bridge (elected_live_on); a
+                    // no-op change writes nothing and skips the firewall
+                    // restart.
                     if let Err(e) =
                         crate::published_ports::reconcile(crate::ServerContext::default()).await
                     {
@@ -363,7 +403,8 @@ async fn record(s: &Sighting, now: i64) -> bool {
 fn fold_sighting(addrs: &mut HashMap<String, AddrRecord>, s: &Sighting, now: i64) -> (bool, bool) {
     let mut dirty = false;
     let mut inserted = false;
-    match addrs.get_mut(&s.addr.to_string()) {
+    let key = record_key(&s.addr, &s.iface);
+    match addrs.get_mut(&key) {
         Some(rec) => {
             // Only a verified sighting proves the device still holds the
             // address; refreshing liveness from a lingering STALE entry
@@ -374,10 +415,6 @@ fn fold_sighting(addrs: &mut HashMap<String, AddrRecord>, s: &Sighting, now: i64
                 }
                 rec.last_seen = now;
             }
-            if rec.iface.as_deref() != Some(&s.iface) {
-                rec.iface = Some(s.iface.clone());
-                dirty = true;
-            }
         }
         None => {
             // First sighting of an address is recorded as live regardless
@@ -385,7 +422,7 @@ fn fold_sighting(addrs: &mut HashMap<String, AddrRecord>, s: &Sighting, now: i64
             // still evidence the device configured it recently, and the
             // next rescan's unicast verification confirms or ages it.
             addrs.insert(
-                s.addr.to_string(),
+                key,
                 AddrRecord {
                     first_seen: now,
                     last_seen: now,
@@ -435,7 +472,7 @@ fn live_sets_changed(now: i64) -> bool {
 /// re-verifies (REACHABLE) the entries the next dump reads. The multicast prod
 /// leaves a known address's entry STALE.
 async fn verify_relevant_addrs() {
-    let addrs: Vec<String> = {
+    let addrs: BTreeSet<String> = {
         let Ok(store) = STORE.lock() else {
             return;
         };
@@ -447,7 +484,8 @@ async fn verify_relevant_addrs() {
                 addrs
                     .iter()
                     .filter(|(_, rec)| now - rec.last_seen <= LIVE_SECS)
-                    .map(|(addr, _)| addr.clone())
+                    .filter_map(|(key, _)| key_addr(key))
+                    .map(|addr| addr.to_string())
             })
             .collect()
     };
@@ -530,7 +568,7 @@ fn elect(
     let live = addrs
         .iter()
         .filter(|(_, rec)| now - rec.last_seen <= live_secs)
-        .filter_map(|(addr, rec)| addr.parse::<Ipv6Addr>().ok().map(|a| (a, rec)));
+        .filter_map(|(key, rec)| key_addr(key).map(|a| (a, rec)));
 
     live.min_by_key(|(addr, rec)| {
         let tier = if is_eui64_of(addr, mac) {
@@ -558,8 +596,8 @@ fn elect_in_prefixes(
 ) -> Option<Ipv6Addr> {
     let in_prefix: HashMap<String, AddrRecord> = addrs
         .iter()
-        .filter(|(addr, _)| {
-            addr.parse::<Ipv6Addr>().is_ok_and(|a| {
+        .filter(|(key, _)| {
+            key_addr(key).is_some_and(|a| {
                 prefixes
                     .iter()
                     .any(|&(p, plen)| crate::system::addr_in_prefix(a, p, plen))
@@ -792,6 +830,35 @@ mod tests {
         );
     }
 
+    /// The same MAC on another bridge — a device on another profile copying
+    /// it — never supplies a candidate, even with the winning EUI-64 address.
+    #[test]
+    fn election_on_a_bridge_ignores_the_mac_on_others() {
+        let now = 100 * 24 * 60 * 60;
+        let on = |device: &str, first_seen: i64| AddrRecord {
+            first_seen,
+            last_seen: now,
+            iface: Some(device.into()),
+        };
+        let mut addrs = HashMap::new();
+        addrs.insert("2001:db8:1::50".to_string(), on("br-lan.1", now - 60));
+        addrs.insert(
+            "2001:db8:20:0:a8bb:ccff:fedd:eeff".to_string(),
+            on("br-lan.20", 0),
+        );
+        // A lan-prefix address claimed from the guest bridge.
+        addrs.insert("2001:db8:1::66".to_string(), on("br-lan.20", 0));
+        let lan: (Ipv6Addr, u8) = ("2001:db8:1::".parse().unwrap(), 64);
+        assert_eq!(
+            elect_in_prefixes(MAC, &on_device(&addrs, "br-lan.1"), now, LIVE_SECS, &[lan]),
+            Some("2001:db8:1::50".parse().unwrap())
+        );
+        assert_eq!(
+            elect_in_prefixes(MAC, &on_device(&addrs, "br-lan.30"), now, LIVE_SECS, &[lan]),
+            None
+        );
+    }
+
     #[test]
     fn elect_prefers_persistent_over_fresh_temporary() {
         let now = 100 * 24 * 60 * 60;
@@ -892,19 +959,21 @@ mod tests {
         let now = 100 * 24 * 60 * 60;
         let mut addrs = HashMap::new();
         let dropped = now - 2 * LIVE_SECS;
-        addrs.insert("2001:db8::1".to_string(), rec(0, dropped));
+        let mut stale = rec(0, dropped);
+        stale.iface = Some("br-lan".into());
+        addrs.insert("2001:db8::1%br-lan".to_string(), stale);
 
         let (_, inserted) = fold_sighting(&mut addrs, &sighting("2001:db8::1", false), now);
         assert!(!inserted);
         assert_eq!(
-            addrs["2001:db8::1"].last_seen, dropped,
+            addrs["2001:db8::1%br-lan"].last_seen, dropped,
             "STALE must not bump"
         );
         assert_eq!(elect(MAC, &addrs, now, LIVE_SECS), None);
 
         // A verified sighting does refresh it.
         fold_sighting(&mut addrs, &sighting("2001:db8::1", true), now);
-        assert_eq!(addrs["2001:db8::1"].last_seen, now);
+        assert_eq!(addrs["2001:db8::1%br-lan"].last_seen, now);
         assert!(elect(MAC, &addrs, now, LIVE_SECS).is_some());
     }
 
@@ -916,7 +985,70 @@ mod tests {
         let mut addrs = HashMap::new();
         let (dirty, inserted) = fold_sighting(&mut addrs, &sighting("2001:db8::2", false), now);
         assert!(dirty && inserted);
-        assert_eq!(addrs["2001:db8::2"].last_seen, now);
-        assert_eq!(addrs["2001:db8::2"].iface.as_deref(), Some("br-lan"));
+        assert_eq!(addrs["2001:db8::2%br-lan"].last_seen, now);
+        assert_eq!(addrs["2001:db8::2%br-lan"].iface.as_deref(), Some("br-lan"));
+    }
+
+    /// A device on another profile presenting the MAC and the address keeps
+    /// its own record; the address stays on the bridge it was seen on.
+    #[test]
+    fn a_sighting_on_another_bridge_leaves_the_record_in_place() {
+        let now = 1_000_000;
+        let lan = "2001:db8:1::50";
+        let mut addrs = HashMap::new();
+        let on = |iface: &str, verified: bool| Sighting {
+            iface: iface.to_string(),
+            ..sighting(lan, verified)
+        };
+        fold_sighting(&mut addrs, &on("br-lan.1", true), now - 600);
+        for verified in [false, true] {
+            let (_, inserted) = fold_sighting(&mut addrs, &on("br-lan.20", verified), now);
+            assert_eq!(inserted, !verified);
+        }
+        let prefix: (Ipv6Addr, u8) = ("2001:db8:1::".parse().unwrap(), 64);
+        let elected = |device: &str| {
+            elect_in_prefixes(MAC, &on_device(&addrs, device), now, LIVE_SECS, &[prefix])
+        };
+        assert_eq!(elected("br-lan.1"), Some(lan.parse().unwrap()));
+        assert_eq!(addrs[&format!("{lan}%br-lan.1")].first_seen, now - 600);
+    }
+
+    #[test]
+    fn records_persisted_under_a_bare_address_move_to_their_device() {
+        let mut store: AddrMap = HashMap::new();
+        let mut placed = rec(1, 2);
+        placed.iface = Some("br-lan.1".into());
+        let addrs = store.entry(MAC.into()).or_default();
+        addrs.insert("2001:db8::1".into(), placed);
+        addrs.insert("2001:db8::2".into(), rec(3, 4));
+        rekey(&mut store);
+        let addrs = &store[MAC];
+        assert_eq!(addrs["2001:db8::1%br-lan.1"].first_seen, 1);
+        assert_eq!(addrs["2001:db8::2"].first_seen, 3);
+        assert_eq!(addrs.len(), 2);
+    }
+
+    #[test]
+    fn the_history_file_outranks_the_legacy_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ipv6_addresses.json");
+        let legacy = dir.path().join("ipv6_neighbors.json");
+        let write = |at: &Path, addr: &str, record: AddrRecord| {
+            let map: AddrMap =
+                HashMap::from([(MAC.to_string(), HashMap::from([(addr.to_string(), record)]))]);
+            std::fs::write(at, serde_json::to_string(&map).unwrap()).unwrap();
+        };
+        let keys = |map: AddrMap| map[MAC].keys().cloned().collect::<Vec<_>>();
+        let mut placed = rec(1, 2);
+        placed.iface = Some("br-lan.1".into());
+        write(&legacy, "2001:db8::1", placed);
+        assert_eq!(keys(load(&path, &legacy)), ["2001:db8::1%br-lan.1"]);
+        std::fs::write(&path, "{").unwrap();
+        assert_eq!(keys(load(&path, &legacy)), ["2001:db8::1%br-lan.1"]);
+        write(&path, "2001:db8::9%br-lan.1", rec(5, 6));
+        assert_eq!(keys(load(&path, &legacy)), ["2001:db8::9%br-lan.1"]);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(&legacy).unwrap();
+        assert!(load(&path, &legacy).is_empty());
     }
 }

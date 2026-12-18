@@ -1,10 +1,10 @@
-import { Component, input } from '@angular/core'
+import { Component, inject, input } from '@angular/core'
 import { RouterLink } from '@angular/router'
-import { TuiTable } from '@taiga-ui/addon-table'
+import { TuiTable, TuiTableDirective } from '@taiga-ui/addon-table'
 import { TuiLink } from '@taiga-ui/core'
 import { TuiChip, TuiFormatNumberPipe } from '@taiga-ui/kit'
 import { Placeholder } from 'src/app/components/placeholder'
-import { DeviceTableItem } from 'src/app/routes/devices/utils'
+import { DEVICE_SORTERS, DeviceTableItem } from 'src/app/routes/devices/utils'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 
 @Component({
@@ -15,13 +15,19 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
     </caption>
     <thead>
       <tr>
-        <th tuiTh [sorter]="'name' | tuiSorter">{{ 'Name' | i18n }}</th>
-        <th tuiTh>{{ 'Connection' | i18n }}</th>
-        <th tuiTh>{{ 'Security Profile' | i18n }}</th>
-        <th tuiTh>{{ 'MAC' | i18n }}</th>
-        <th tuiTh>{{ 'IP' | i18n }}</th>
-        <th tuiTh>{{ 'Data' | i18n }}</th>
-        <th tuiTh [style.text-align]="'start'">{{ 'Speed' | i18n }}</th>
+        <th tuiTh [sorter]="sorters.name">{{ 'Name' | i18n }}</th>
+        <th tuiTh [sorter]="sorters.connection">
+          {{ 'Connection' | i18n }}
+        </th>
+        <th tuiTh [sorter]="sorters.securityProfile">
+          {{ 'Security Profile' | i18n }}
+        </th>
+        <th tuiTh [sorter]="sorters.mac">{{ 'MAC' | i18n }}</th>
+        <th tuiTh [sorter]="sorters.ip">{{ 'IP' | i18n }}</th>
+        <th tuiTh [sorter]="sorters.data" [style.min-width.rem]="6">
+          {{ 'Data' | i18n }}
+        </th>
+        <th tuiTh [style.min-width.rem]="9">{{ 'Speed' | i18n }}</th>
         <th tuiTh></th>
       </tr>
     </thead>
@@ -71,15 +77,15 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
               </div>
             }
           </td>
-          <td tuiTd>
-            {{ item.dataUsage ?? 0 | tuiFormatNumber }}
+          <td tuiTd class="number">
+            {{ item.dataUsage ?? 0 | tuiFormatNumber: dataFormat }}
             <small class="g-secondary">GB</small>
           </td>
-          <td tuiTd>
+          <td tuiTd class="number">
             @if (item.speed?.up != null) {
               <div tuiChip size="xs" iconStart="@tui.arrow-up">
                 <span>
-                  {{ item.speed.up | tuiFormatNumber }}
+                  {{ item.speed.up | tuiFormatNumber: speedFormat }}
                   <small class="g-secondary">MB/s</small>
                 </span>
               </div>
@@ -87,7 +93,7 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
             @if (item.speed?.down != null) {
               <div tuiChip size="xs" iconStart="@tui.arrow-down">
                 <span>
-                  {{ item.speed.down | tuiFormatNumber }}
+                  {{ item.speed.down | tuiFormatNumber: speedFormat }}
                   <small class="g-secondary">MB/s</small>
                 </span>
               </div>
@@ -106,6 +112,12 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
       }
     </tbody>
   `,
+  styles: `
+    .number {
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+  `,
   imports: [
     RouterLink,
     TuiTable,
@@ -116,9 +128,26 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
     i18nPipe,
   ],
   host: { class: 'g-table' },
+  hostDirectives: [TuiTableDirective],
 })
 export class DevicesOnline {
+  protected readonly sorters = DEVICE_SORTERS
+  protected readonly dataFormat = {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  }
+  protected readonly speedFormat = {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }
+
   readonly devicesOnline = input<readonly DeviceTableItem[]>([])
+
+  constructor() {
+    inject<TuiTableDirective<DeviceTableItem>>(TuiTableDirective).sorter.set(
+      DEVICE_SORTERS.name,
+    )
+  }
 
   protected getConnectionIcon(connection?: string): string {
     if (!connection) return '@tui.monitor'

@@ -2,15 +2,17 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::Request;
+use axum::extract::{FromRequestParts, Request};
+use axum::response::{IntoResponse, Response};
+use futures::FutureExt;
 use futures::future::BoxFuture;
-use futures::{FutureExt, StreamExt};
-use rpc_toolkit::{UpgradedWebSocket, WebSocketOptions, WebSocketUpgrader};
+use http::StatusCode;
+use rpc_toolkit::{RpcWebSocketUpgrade, UpgradedWebSocket, WebSocketOptions, WebSocketUpgrader};
 use url::Url;
 
-use super::signature::{RequestReplayCheck, SignatureAuthContext, request_identities};
+use super::signature::{SignatureAuthContext, request_identities};
 use crate::prelude::*;
-use crate::rpc_continuations::Guid;
+use crate::rpc_continuations::{Guid, RpcContinuations};
 use crate::sign::AnyVerifyingKey;
 use crate::sign::session::{ServerIdentity, Target};
 use crate::util::net::secure::{EncryptedSocket, wire_message_size};
@@ -20,8 +22,6 @@ use crate::util::net::secure::{EncryptedSocket, wire_message_size};
 pub struct SecureSession {
     peer: AnyVerifyingKey,
     address: InternedString,
-    server_identity: ServerIdentity,
-    replay_check: RequestReplayCheck,
 }
 
 impl SecureSession {
@@ -33,10 +33,33 @@ impl SecureSession {
     pub fn address(&self) -> &InternedString {
         &self.address
     }
+}
 
-    /// Admits a fresh encrypted continuation only for the initiating identity.
+/// The server identity and names an encrypted GUID continuation is admitted under.
+pub struct ContinuationAdmission {
+    server_identity: ServerIdentity,
+    contexts: Vec<InternedString>,
+}
+
+impl ContinuationAdmission {
+    pub fn new<'a, C: SignatureAuthContext>(
+        context: &'a C,
+        request: &'a Request,
+    ) -> impl Future<Output = Result<Self, Error>> + Send + 'a {
+        let contexts = request_identities(context, request);
+        let server_identity = context.server_identity();
+        async move {
+            Ok(Self {
+                contexts: contexts.await?,
+                server_identity: server_identity?,
+            })
+        }
+    }
+
+    /// Admits a fresh encrypted continuation for this exact GUID.
+    /// Applies no clock or nonce check: redeeming spends the single-use GUID.
     pub(crate) async fn accept(
-        &self,
+        self,
         socket: rpc_toolkit::BoxWebSocket,
         incoming: NonZeroUsize,
         guid: &Guid,
@@ -44,14 +67,47 @@ impl SecureSession {
         let (_, _, socket) = EncryptedSocket::accept(
             socket,
             &self.server_identity,
-            std::slice::from_ref(&self.address),
+            &self.contexts,
             incoming,
             &Target::Continuation(guid.clone()),
-            Some(&self.peer),
-            |commitment| self.replay_check.check(commitment),
+            |_| async { Ok(()) },
         )
         .await?;
         Ok(socket)
+    }
+}
+
+/// Redeems a GUID continuation on its `/rpc/v2/<guid>` route, through encrypted admission.
+pub async fn redeem_encrypted_continuation<C: SignatureAuthContext + Sync>(
+    context: &C,
+    continuations: &RpcContinuations,
+    guid: Guid,
+    request: Request,
+) -> Response {
+    let admission = match ContinuationAdmission::new(context, &request).await {
+        Ok(admission) => admission,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let (mut parts, _) = request.into_parts();
+    let ws = match RpcWebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+        Ok(ws) => ws,
+        Err(rejection) => return rejection.into_response(),
+    };
+    match continuations.get_ws_handler(&guid).await {
+        Some(handler) => handler.on_upgrade(ws, guid, Some(admission)),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Redeems a GUID continuation on its legacy `/ws/rpc/<guid>` route, in plaintext.
+pub async fn redeem_plaintext_continuation(
+    continuations: &RpcContinuations,
+    guid: Guid,
+    ws: RpcWebSocketUpgrade,
+) -> Response {
+    match continuations.get_ws_handler(&guid).await {
+        Some(handler) => handler.on_upgrade(ws, guid, None),
+        None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -124,23 +180,22 @@ impl<C: SignatureAuthContext + Clone> WebSocketUpgrader<C> for RpcSessionUpgrade
     fn request_context(&self, context: &C) -> C {
         context.clone()
     }
+    fn cancellation(&self, parts: &http::request::Parts) -> Option<BoxFuture<'static, ()>> {
+        parts
+            .extensions
+            .get::<crate::net::web_server::RouterEpoch>()
+            .cloned()
+            .map(|epoch| epoch.changed().boxed())
+    }
     fn upgrade(
         &self,
         context: Arc<C>,
         parts: http::request::Parts,
-        socket: axum::extract::ws::WebSocket,
+        socket: rpc_toolkit::BoxWebSocket,
         options: WebSocketOptions,
     ) -> BoxFuture<'static, Result<UpgradedWebSocket<C>, axum::Error>> {
         async move {
             let request = Request::from_parts(parts, Body::empty());
-            let socket: rpc_toolkit::BoxWebSocket = match request
-                .extensions()
-                .get::<crate::net::web_server::RouterEpoch>()
-                .cloned()
-            {
-                Some(epoch) => Box::new(socket.take_until(Box::pin(epoch.changed()))),
-                None => Box::new(socket),
-            };
             let allowed = request_identities(&*context, &request)
                 .await
                 .map_err(|error| axum::Error::new(error.source))?;
@@ -154,17 +209,13 @@ impl<C: SignatureAuthContext + Clone> WebSocketUpgrader<C> for RpcSessionUpgrade
                 &allowed,
                 options.max_message_size,
                 &Target::Rpc,
-                None,
                 |commitment| replay_check.check(commitment),
             )
             .await
             .map_err(|error| axum::Error::new(error.source))?;
-            let scoped = (*context).clone().with_secure_session(SecureSession {
-                peer,
-                address,
-                server_identity,
-                replay_check,
-            });
+            let scoped = (*context)
+                .clone()
+                .with_secure_session(SecureSession { peer, address });
             Ok(UpgradedWebSocket {
                 context: Arc::new(scoped),
                 socket: Box::new(socket),

@@ -4,7 +4,10 @@ import { GetPackageRes, MarketplacePkgBase } from '../types'
 
 export type Release = T.PackageInfoShort & { version: string }
 
-type ReleasesOf = MarketplacePkgBase &
+type ReleasesOf = Pick<
+  MarketplacePkgBase,
+  'version' | 'flavor' | 'releaseNotes' | 'defaultLocale'
+> &
   Partial<Pick<GetPackageRes, 'otherVersions'>>
 
 /** The target, then same-flavor intervening releases, newest first. */
@@ -16,7 +19,9 @@ export function pendingReleases(
   const pending =
     installed && exver.getFlavor(installed) === pkg.flavor
       ? Object.entries(pkg.otherVersions || {})
-          .map(([version, info]) => ({ ...info, version }))
+          .flatMap(([version, { releaseNotes, ...info }]) =>
+            releaseNotes ? [{ ...info, releaseNotes, version }] : [],
+          )
           .filter(
             ({ version }) =>
               exver.getFlavor(version) === pkg.flavor &&
@@ -31,10 +36,10 @@ export function pendingReleases(
 /** Whether the installed version may migrate to this release. */
 export function canMigrateFrom(
   exver: Exver,
-  pkg: Pick<T.PackageVersionInfo, 'sourceVersion'>,
+  pkg: Pick<T.PackageVersionInfo, 'canMigrateFrom'>,
   installed: string,
 ): boolean {
-  return exver.satisfies(installed, pkg.sourceVersion || '*')
+  return exver.satisfies(installed, pkg.canMigrateFrom || '*')
 }
 
 /** Whether this release needs a StartOS outside the server's package compatibility range. */

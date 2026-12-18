@@ -125,6 +125,9 @@ pub struct WgSubnetConfig {
     /// tunnel IPv4 embedded — see [`crate::tunnel::wg6`].
     #[serde(default)]
     pub ipv6: Option<Ipv6Net>,
+    /// The DNS records this subnet's devices resolve.
+    #[serde(default)]
+    pub dns_records: crate::tunnel::db::DnsRecords,
 }
 
 rpc_toolkit::reflect_ts!(WgSubnetConfig);
@@ -212,6 +215,11 @@ pub enum WgClientKind {
 }
 
 rpc_toolkit::reflect_ts!(WgClientKind);
+impl WgClientKind {
+    pub(super) fn defaults_to_autoconfig(self) -> bool {
+        self == Self::Server
+    }
+}
 
 #[derive(Clone, Deserialize, Serialize, HasModel, VisitFields)]
 #[serde(rename_all = "camelCase")]
@@ -224,9 +232,8 @@ pub struct WgConfig {
     /// migration from the capability flags.
     #[serde(default)]
     pub kind: WgClientKind,
-    /// Whether this device may inject DNS records via RFC 2136. Off by default
-    /// — only enable for devices you trust (it lets the device add records to
-    /// the tunnel's DNS for every peer to resolve).
+    /// Whether this device may inject DNS records via RFC 2136 into its
+    /// subnet's catalog. Off by default.
     #[serde(default)]
     pub allow_dns_injection: bool,
     /// Whether this device may auto-create port forwards via PCP/IGD. Off by
@@ -243,19 +250,29 @@ pub struct WgConfig {
 
 rpc_toolkit::reflect_ts!(WgConfig);
 impl WgConfig {
+    fn generate_credentials() -> (Base64<WgKey>, Base64<[u8; 32]>) {
+        (Base64(WgKey::generate()), Base64(rand::random()))
+    }
+
     pub fn generate(name: InternedString, kind: WgClientKind) -> Self {
-        // A Server gets gateway-autoconfig on by default; a Client gets nothing.
-        let autoconfig = matches!(kind, WgClientKind::Server);
+        let (key, psk) = Self::generate_credentials();
+        let autoconfig = kind.defaults_to_autoconfig();
         Self {
             name,
-            key: Base64(WgKey::generate()),
-            psk: Base64(rand::random()),
+            key,
+            psk,
             kind,
             allow_dns_injection: autoconfig,
             allow_auto_port_forward: autoconfig,
             wan_ip: None,
         }
     }
+
+    /// The preshared key also backs the device's DNS update credential.
+    pub(super) fn rotate_credentials(&mut self) {
+        (self.key, self.psk) = Self::generate_credentials();
+    }
+
     pub fn server_peer_config<'a>(
         &'a self,
         addr: Ipv4Addr,

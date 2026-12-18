@@ -12,6 +12,7 @@ use crate::context::config::{ClientConfig, ServerConfig};
 use crate::net::dns::DnsController;
 use crate::net::static_server::{UiContext, local_hosts_only, session_rpc_router};
 use crate::net::web_server::{Acceptor, WebServer};
+use crate::rpc_continuations::websocket_tests::legacy_redeem;
 use crate::util::sync::Watch;
 
 async fn serve(script: String) -> (String, WebServer<tokio::net::TcpListener>, Arc<AtomicU32>) {
@@ -126,10 +127,7 @@ async fn encrypted_ordinary_logs_keep_a_guid_and_report_the_same_process_result(
             .unwrap();
         let response: LogFollowResponse = from_value(value).unwrap();
         assert_eq!(response.start_cursor.as_deref(), Some("cursor-a"));
-        let mut socket = cli
-            .ws_continuation::<InitContext>(response.guid.unwrap())
-            .await
-            .unwrap();
+        let mut socket = legacy_redeem(&host, &response.guid.unwrap()).await;
         for message in ["last entry", "next entry"] {
             let text = crate::util::net::tungstenite::next_text(&mut socket)
                 .await

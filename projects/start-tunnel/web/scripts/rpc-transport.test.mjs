@@ -26,7 +26,7 @@ const boundaries = new Map([
     export { rpcRequestBody } from '${new URL('services/rpc-request.ts', shared)}';
     export { rpcResponseResult, waitForPatchSequence } from '${new URL('services/rpc-response.ts', shared)}';
     export { localRpcRequest } from '${new URL('services/local-rpc.ts', shared)}';
-    export { databaseSubscription, legacyDatabaseSubscription, bufferDatabaseRevisions } from '${new URL('services/database-subscription.ts', shared)}';
+    export { databaseSubscription, bufferDatabaseRevisions } from '${new URL('services/database-subscription.ts', shared)}';
   `,
   ],
   ['../auth.service', 'export class AuthService {}'],
@@ -185,17 +185,4 @@ test('RPC parameters are captured before waiting for the device identity', async
   params.value = 'changed'
   identity({ key: {}, signal: new AbortController().signal })
   assert.equal(await pending, 'captured')
-})
-
-test('GUID subscription ownership remains with the shared WebSocket subject', () => {
-  const { instance } = api()
-  const subject = new Subject()
-  instance.sockets.open = guid => {
-    assert.equal(guid, 'same-peer-guid')
-    return subject
-  }
-  assert.equal(
-    LiveApiService.prototype.openWebsocket$.call(instance, 'same-peer-guid'),
-    subject,
-  )
 })

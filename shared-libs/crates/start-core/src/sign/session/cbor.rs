@@ -5,13 +5,13 @@ use serde::de::{DeserializeOwned, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_cbor::Value;
 
-use super::{Error, MAX_HANDSHAKE_DEPTH, invalid};
+use super::{Error, MAX_HANDSHAKE_DEPTH, malformed};
 
 pub(super) fn read<T: DeserializeOwned>(reader: &mut Cursor<&[u8]>) -> Result<T, Error> {
     let value: AdmissionValue =
         serde_cbor::de::from_reader_with_recursion_limit(reader, MAX_HANDSHAKE_DEPTH)
-            .map_err(|_| invalid())?;
-    value.0.deserialized().map_err(|_| invalid())
+            .map_err(|_| malformed())?;
+    value.0.deserialized().map_err(|_| malformed())
 }
 
 struct AdmissionValue(Value);

@@ -1,6 +1,6 @@
 # Start9 Hardware
 
-Every server Start9 has sold, newest first: the Server One (6600H) — the only server sold today — the Server One (2026), Server Pure (2026), Server Pure (2025), Server One (2024), Server One (2023), Server Pure (2023, sold earlier as the Embassy Pro and Server Pro), and the Raspberry Pi 4 based Embassy, Embassy One and Server Lite. Each entry lists the specifications, how to tell that model from its neighbours, and whether its memory and storage can be upgraded. What is for sale now is at [start9.com](https://start9.com). For the router, see [Hardware](/start-wrt/hardware.html) in the StartWRT documentation. For hardware Start9 did not sell, see the community [known-good hardware list](https://community.start9.com/t/known-good-hardware-master-list-hardware-capable-of-running-startos/).
+Every server Start9 has sold, newest first: the Server One (6600H) — the only server sold today — the Server One (2026), Server Pure (2026), Server Pure (2025), Server One (2024), Server One (2023), Server Pure (2023, sold earlier as the Embassy Pro and Server Pro), and the Raspberry Pi 4 based Embassy, Embassy One and Server Lite. Each entry lists the specifications, how to tell that model from its neighbours, and whether its memory and storage can be upgraded. For customs, every server here is HS code 8471.50. What is for sale now is at [start9.com](https://start9.com). For the router, see [Hardware](/start-wrt/hardware.html) in the StartWRT documentation. For hardware Start9 did not sell, see the community [known-good hardware list](https://community.start9.com/t/known-good-hardware-master-list-hardware-capable-of-running-startos/).
 
 ## Server One (6600H)
 
@@ -14,9 +14,9 @@ Every server Start9 has sold, newest first: the Server One (6600H) — the only 
 - **Networking:** 1× Gigabit Ethernet, no Wi-Fi
 - **Ports:** 2× USB 3.0, 2× USB 2.0, 1× USB-C 3.1, 2× HDMI
 - **Power:** 19 V DC, 3.2 A minimum; shipped with a 19 V / 3.2 A supply and a C5/C6 mains cord
-- **Dimensions / weight:** 4.5″ × 4.2″ × 1.5″ (11.4 × 10.6 × 3.75 cm), 0.81 lb (0.37 kg)
+- **Dimensions / weight:** 4.5″ × 4.2″ × 1.6″ (11.4 × 10.6 × 4.0 cm), 0.81 lb (0.37 kg)
 - **Warranty:** 1 year
-- **Firmware:** manufacturer BIOS
+- **Firmware:** AMI BIOS — see [Accessing the BIOS](accessing-the-bios.md#server-one)
 - **StartOS image:** x86_64, standard
 - **How to identify it:** black chassis with a Start9 logo on top
 - **Known issues:** none
@@ -33,9 +33,9 @@ Every server Start9 has sold, newest first: the Server One (6600H) — the only 
 - **Networking:** 1× Gigabit Ethernet, no Wi-Fi
 - **Ports:** 2× USB 3.0, 2× USB 2.0, 1× USB-C 3.1, 2× HDMI
 - **Power:** 19 V DC, 3.2 A minimum; most units shipped with a 19 V / 4.7 A supply and a C7/C8 mains cord
-- **Dimensions / weight:** 4.5″ × 4.2″ × 1.5″ (11.4 × 10.6 × 3.75 cm), 0.81 lb (0.37 kg)
+- **Dimensions / weight:** 4.5″ × 4.2″ × 1.6″ (11.4 × 10.6 × 4.0 cm), 0.81 lb (0.37 kg)
 - **Warranty:** 1 year
-- **Firmware:** manufacturer BIOS
+- **Firmware:** AMI BIOS — see [Accessing the BIOS](accessing-the-bios.md#server-one)
 - **StartOS image:** x86_64, standard
 - **How to identify it:** black chassis with no logo on top; otherwise identical to the Server One (6600H)
 - **Known issues:**
@@ -57,7 +57,7 @@ Every server Start9 has sold, newest first: the Server One (6600H) — the only 
 - **Power:** 19 V DC, 3.2 A minimum; most units shipped with a 19 V / 4.7 A supply and a C5/C6 mains cord
 - **Dimensions / weight:** 5.0″ × 5.0″ × 1.5″ (12.8 × 12.8 × 3.8 cm), 2.2 lb (1 kg)
 - **Warranty:** 2 years
-- **Firmware:** PureBoot — see [Flashing Firmware - Server Pure](firmware-pure.md)
+- **Firmware:** PureBoot — see [Accessing the BIOS](accessing-the-bios.md#server-pure) and [Flashing Firmware - Server Pure](firmware-pure.md)
 - **StartOS image:** x86_64, slim
 - **How to identify it:** jet-black chassis with black plastic plates on each side
 - **Known issues:**
@@ -78,7 +78,7 @@ Every server Start9 has sold, newest first: the Server One (6600H) — the only 
 - **Power:** 19 V DC, 3.2 A minimum; shipped with a 19 V / 3.2 A supply and a C5/C6 mains cord
 - **Dimensions / weight:** 5.0″ × 5.0″ × 1.5″ (12.8 × 12.8 × 3.8 cm), 2.2 lb (1 kg)
 - **Warranty:** 1 year
-- **Firmware:** PureBoot — see [Flashing Firmware - Server Pure](firmware-pure.md)
+- **Firmware:** PureBoot — see [Accessing the BIOS](accessing-the-bios.md#server-pure) and [Flashing Firmware - Server Pure](firmware-pure.md)
 - **StartOS image:** x86_64, slim
 - **How to identify it:** green-tinted chassis with white plastic plates on each side
 - **Known issues:**
@@ -99,7 +99,7 @@ Every server Start9 has sold, newest first: the Server One (6600H) — the only 
 - **Power:** 19 V DC, 3.2 A minimum; shipped with a 19 V / 3.2 A supply and a C5/C6 mains cord
 - **Dimensions / weight:** 4.5″ × 4.2″ × 1.5″ (11.4 × 10.6 × 3.75 cm), 0.81 lb (0.37 kg)
 - **Warranty:** 1 year
-- **Firmware:** manufacturer BIOS
+- **Firmware:** AMI BIOS — see [Accessing the BIOS](accessing-the-bios.md#server-one)
 - **StartOS image:** x86_64, standard
 - **How to identify it:** silver chassis
 - **Known issues:** none
@@ -107,9 +107,9 @@ Every server Start9 has sold, newest first: the Server One (6600H) — the only 
 ## Server One (2023)
 
 - **Sold:** 2023 – December 2024
-- **Base hardware:** Intel NUC 11 Essential, NUC11ATKC4
-- **CPU:** Intel Celeron N5105, 4 cores / 4 threads, up to 2.9 GHz
-- **RAM:** 16 GB as 2× 8 GB DDR4-2933 SO-DIMM, upgradeable — 2 slots, 32 GB max. Modules must be 1.2 V, non-ECC; faster modules run at 2933.
+- **Base hardware:** Intel NUC 11 Essential, NUC11ATKC2
+- **CPU:** Intel Celeron N4505, 2 cores / 2 threads, up to 2.9 GHz
+- **RAM:** 16 GB as 2× 8 GB DDR4-2933 SO-DIMM, filling both slots. Replacement modules must be 1.2 V, non-ECC; faster modules run at 2933.
 - **Memory bandwidth:** about 47 GB/s (theoretical)
 - **Storage:** 1, 2 or 4 TB M.2 2280 SSD. The slot takes SATA drives only.
 - **Graphics:** Intel UHD, integrated
@@ -117,10 +117,10 @@ Every server Start9 has sold, newest first: the Server One (6600H) — the only 
 - **Ports:** 4× USB 3.2 (2 front, 2 rear), 2× USB 2.0, 1× HDMI 2.0b
 - **Power:** 19 V DC, 3.2 A minimum; shipped with a 19 V / 3.2 A supply and a C5/C6 mains cord
 - **Warranty:** 1 year
-- **Firmware:** Intel BIOS — see [Flashing Firmware - Server One (2023)](firmware-one-2023.md)
+- **Firmware:** Intel BIOS — see [Accessing the BIOS](accessing-the-bios.md#server-one-2023) and [Flashing Firmware - Server One (2023)](firmware-one-2023.md)
 - **StartOS image:** x86_64, standard
 - **How to identify it:** black Intel NUC 11 Essential chassis
-- **Known issues:** Intel has discontinued the NUC line, and AT0043 is the last BIOS release it will publish.
+- **Known issues:** Intel has discontinued the NUC line. ASUS now publishes its BIOS updates, on the [NUC11ATKC2 support page](https://www.asus.com/supportonly/nuc11atkc2/helpdesk_bios/).
 
 ## Server Pure (2023)
 
@@ -137,7 +137,7 @@ Sold as the Embassy Pro from November 2022, renamed the Server Pro in May 2023 a
 - **Ports:** 4× USB 3.0, 2× USB 2.0, 1× USB-C 3.1, HDMI 2.0, DisplayPort 1.2
 - **Power:** 19 V DC, 3.2 A minimum; shipped with a 19 V / 3.2 A supply and a C5/C6 mains cord
 - **Warranty:** 1 year
-- **Firmware:** PureBoot — see [Flashing Firmware - Server Pure](firmware-pure.md)
+- **Firmware:** PureBoot — see [Accessing the BIOS](accessing-the-bios.md#server-pure) and [Flashing Firmware - Server Pure](firmware-pure.md)
 - **StartOS image:** x86_64, slim
 - **How to identify it:** slightly green-tinted chassis with black plastic plates on each side
 - **Known issues:** none

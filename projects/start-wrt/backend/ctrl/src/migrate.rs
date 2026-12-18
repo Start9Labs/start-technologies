@@ -1,5 +1,11 @@
 //! One-time upgrade migrations, run at boot before `network` starts.
 //!
+//! A package install runs on a live router those that declare
+//! `on_package_installs`, and marks the rest applied: in the daemon ahead of
+//! its reconcilers, since the package's scripts start it outside the boot
+//! order, and inside `adopt.apply` after the assertions, with a reload of
+//! network, firewall, dnsmasq and odhcpd when any applied.
+//!
 //! `/etc/startwrt/migrations` records how many entries of [`MIGRATIONS`] this
 //! router's configuration has been through. sysupgrade, the setup wizard's
 //! Update flash and config backups carry it with the rest of the configuration.
@@ -11,7 +17,7 @@ use openssl::x509::X509;
 use startos::net::ssl::reissue_root_cert;
 use startos::util::io::{delete_file, maybe_read_file_to_string};
 use tokio::io::AsyncWriteExt;
-use uciedit::openwrt::{Dhcp, DhcpHost, InterfaceProto, NetworkInterface};
+use uciedit::openwrt::{Dhcp, DhcpHost, InterfaceProto, NetworkInterface, Odhcpd};
 use uciedit::{dump_all, parse_all, Arena, TypedSection};
 
 use crate::prelude::*;
@@ -19,6 +25,10 @@ use crate::wan::WAN_INTERFACE;
 use crate::ServerContext;
 
 const RECORD: &str = "etc/startwrt/migrations";
+const DNS_LISTENER_INTERFACE: &str = "startwrt_dns";
+/// odhcpd's `hostsdir`, read by no dnsmasq instance.
+const ODHCPD_HOSTS_DIR: &str = "/tmp/odhcpd-hosts";
+const LOCK: &str = "var/lock/startwrt-migrate.lock";
 
 /// Ordered oldest first. Append only: a record counts entries of this list.
 ///
@@ -45,6 +55,12 @@ const MIGRATIONS: &[Migration] = &[
     Migration::DisableFlowOffloading,
     Migration::TurnOffRemoteAccess,
     Migration::SplitAutomaticForwardTransports,
+    Migration::RankWanBehindProfiles,
+    Migration::BindDevicePermissionsToProfiles,
+    Migration::ConfigureDnsListenerAddress,
+    Migration::StoreVpnClientMtus,
+    Migration::RouteVpnChainsByParent,
+    Migration::ScopeIpv6Names,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -85,6 +101,17 @@ enum Migration {
     /// Earlier releases defaulted Remote Access to When behind NAT, stored as `default`.
     TurnOffRemoteAccess,
     SplitAutomaticForwardTransports,
+    /// Earlier images left the WAN's routes at metric 0, tied with every profile's.
+    RankWanBehindProfiles,
+    /// Earlier releases granted a device's permissions on every profile.
+    BindDevicePermissionsToProfiles,
+    ConfigureDnsListenerAddress,
+    /// Earlier releases stored only the MTU each outbound VPN's interface used.
+    StoreVpnClientMtus,
+    RouteVpnChainsByParent,
+    /// Earlier images had odhcpd write its DHCPv6 names where every profile's
+    /// dnsmasq instance reads them.
+    ScopeIpv6Names,
 }
 
 impl Migration {
@@ -111,6 +138,44 @@ impl Migration {
                     .await
                     .map(|_| ())
             }
+            Migration::RankWanBehindProfiles => rank_wan_behind_profiles(root).await,
+            Migration::BindDevicePermissionsToProfiles => {
+                bind_device_permissions_to_profiles(root).await
+            }
+            Migration::ConfigureDnsListenerAddress => configure_dns_listener_address(root).await,
+            Migration::StoreVpnClientMtus => store_vpn_client_mtus(root).await,
+            Migration::RouteVpnChainsByParent => route_vpn_chains_by_parent(root).await,
+            Migration::ScopeIpv6Names => scope_ipv6_names(root).await,
+        }
+    }
+
+    /// A package install changes only the settings StartWRT owns there; it
+    /// marks a migration of any other setting applied without running it.
+    fn on_package_installs(self) -> bool {
+        match self {
+            Migration::RemoveEtcNftablesRules
+            | Migration::StripUnreferencedWanZoneVpns
+            | Migration::PppoeWanIpv6
+            | Migration::StoreLanAccessMode
+            | Migration::ExpandLogRetention
+            | Migration::StoreLogsUnderVar
+            | Migration::RemoveSessionsJson
+            | Migration::ForceDhcpPools
+            | Migration::RemoveServerCert
+            | Migration::EnableFlowOffloading
+            | Migration::ScopeReservedNames
+            | Migration::ReissueRootCa
+            | Migration::NameProfileFirewallSections
+            | Migration::BindLuciToLoopback
+            | Migration::DisableFlowOffloading
+            | Migration::TurnOffRemoteAccess
+            | Migration::SplitAutomaticForwardTransports
+            | Migration::RankWanBehindProfiles
+            | Migration::BindDevicePermissionsToProfiles
+            | Migration::ConfigureDnsListenerAddress
+            | Migration::StoreVpnClientMtus
+            | Migration::RouteVpnChainsByParent
+            | Migration::ScopeIpv6Names => false,
         }
     }
 
@@ -150,6 +215,20 @@ impl Migration {
                 "turn off Remote Access if it was still set to When behind NAT"
             }
             Migration::SplitAutomaticForwardTransports => "track automatic TCP and UDP mappings independently",
+            Migration::RankWanBehindProfiles => {
+                "keep devices able to reach the router when a profile shares the upstream network"
+            }
+            Migration::BindDevicePermissionsToProfiles => {
+                "limit each device's permissions to the Security Profile they were granted on"
+            }
+            Migration::ConfigureDnsListenerAddress => "keep the DNS publishing listener local",
+            Migration::StoreVpnClientMtus => {
+                "size each outbound VPN's MTU to fit what it connects via"
+            }
+            Migration::RouteVpnChainsByParent => "route chained VPNs by their parent tunnel",
+            Migration::ScopeIpv6Names => {
+                "serve each device's IPv6 name only to profiles that can reach it"
+            }
         }
     }
 }
@@ -159,9 +238,19 @@ impl Migration {
 ///
 /// Without a record, a configuration that StartWRT has already run on starts
 /// from the first migration and a fresh one is recorded as current. A failed
-/// migration stops the run and stays pending for the next boot. A run that
+/// migration stops the run and stays pending for the next one. A run that
 /// applies or fails a migration records it in the activity log.
+/// Leaves a package install the user has not adopted untouched.
 pub async fn run(root: &Path) -> Result<(), Error> {
+    if crate::adopt::awaits_adoption(root).await? {
+        return Ok(());
+    }
+    run_pending(root).await.map(drop)
+}
+
+/// The migrations applied. Concurrent runners take turns.
+async fn run_pending(root: &Path) -> Result<usize, Error> {
+    let _lock = startos::util::FileLock::new(root.join(LOCK), true).await?;
     let mut progress = Progress::default();
     let result = apply_pending(root, &mut progress).await;
     if let Some(summary) = progress.summary(result.is_ok()) {
@@ -174,13 +263,15 @@ pub async fn run(root: &Path) -> Result<(), Error> {
             error.as_deref(),
         );
     }
-    result.map_err(|e| match progress.failed {
-        Some(migration) => Error::new(
-            eyre!("migration {migration:?} failed: {e}"),
-            ErrorKind::Filesystem,
-        ),
-        None => e,
-    })
+    result
+        .map(|()| progress.applied.len())
+        .map_err(|e| match progress.failed {
+            Some(migration) => Error::new(
+                eyre!("migration {migration:?} failed: {e}"),
+                ErrorKind::Filesystem,
+            ),
+            None => e,
+        })
 }
 
 #[derive(Default)]
@@ -232,16 +323,39 @@ async fn apply_pending(root: &Path, progress: &mut Progress) -> Result<(), Error
             return Ok(());
         }
     };
+    let package = crate::adopt::package_install_under(root);
     while let Some(&migration) = MIGRATIONS.get(done) {
-        if let Err(e) = migration.apply(root).await {
-            progress.failed = Some(migration);
-            return Err(e);
+        let runs = !package || migration.on_package_installs();
+        if runs {
+            if let Err(e) = migration.apply(root).await {
+                progress.failed = Some(migration);
+                return Err(e);
+            }
         }
         done += 1;
         write_record(&record, done).await?;
-        progress.applied.push(migration);
+        if runs {
+            progress.applied.push(migration);
+        }
     }
     Ok(())
+}
+
+/// Brings a configuration being adopted up to date, returning the migrations
+/// applied: those a kept record leaves pending. Without a record, every
+/// migration is marked applied.
+pub async fn on_adopt(root: &Path) -> Result<usize, Error> {
+    let record = root.join(RECORD);
+    if read_record(&record).await?.is_none() {
+        write_record(&record, MIGRATIONS.len()).await?;
+        return Ok(0);
+    }
+    // A migration's future holds parsed configuration, which is not `Send`.
+    let root = root.to_owned();
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || runtime.block_on(run_pending(&root)))
+        .await
+        .map_err(|e| Error::new(eyre!("migrations did not finish: {e}"), ErrorKind::Unknown))?
 }
 
 /// Drops the record when a restored backup did not include one, so the next
@@ -263,8 +377,9 @@ pub async fn forget_unless_restored(root: &Path, archive_listing: &str) -> Resul
 
 /// The root CA marks a configuration the daemon has started on.
 ///
-/// Holds while only the daemon creates the CA, after this runner at boot.
-/// A CA created earlier makes every fresh router replay every migration.
+/// Holds on an image, whose daemon creates the CA after this runner at boot;
+/// a CA created earlier makes every fresh image replay every migration. A
+/// package install's guest daemon creates it before adoption writes the record.
 async fn has_run_startwrt(root: &Path) -> bool {
     tokio::fs::try_exists(under(root, &crate::ssl::ca_cert_path()))
         .await
@@ -546,10 +661,118 @@ async fn pppoe_wan_ipv6(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+async fn rank_wan_behind_profiles(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root(root), &arena, &["network"]).await?;
+    let mut changed = false;
+    for section in &mut cfgs["network"].sections {
+        if section.name().as_deref() != Some(WAN_INTERFACE) {
+            continue;
+        }
+        if let Some(mut wan) = section.get_typed::<NetworkInterface>()? {
+            if wan.metric.is_none() {
+                wan.metric = Some(crate::wan::WAN_ROUTE_METRIC);
+                section.set(&wan)?;
+                changed = true;
+            }
+        }
+        break;
+    }
+    if changed {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
+async fn bind_device_permissions_to_profiles(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(
+        uci_root(root),
+        &arena,
+        &["dhcp", "firewall", "network", "startwrt"],
+    )
+    .await?;
+    if crate::permissions::bind_unbound(&mut cfgs)? {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
+async fn configure_dns_listener_address(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let uci_root = uci_root(root);
+    let mut cfgs = parse_all(&uci_root, &arena, &["network"]).await?;
+    let is_listener = |section: &uciedit::Section<'_>| {
+        section.ty() == NetworkInterface::TY
+            && section.name().as_deref() == Some(DNS_LISTENER_INTERFACE)
+    };
+    if cfgs["network"].sections.iter().any(is_listener) {
+        return Ok(());
+    }
+    let defaults =
+        uciedit::Config::parse_str(&arena, include_str!("../../firstboot_config/network"))?;
+    let listener = defaults
+        .sections
+        .into_iter()
+        .find(is_listener)
+        .expect("factory network config must include the DNS listener");
+    cfgs["network"].sections.push(listener);
+    dump_all(uci_root, cfgs).await?;
+    Ok(())
+}
+
+/// A directory other than the shared one is a later choice and stays.
+async fn scope_ipv6_names(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root(root), &arena, &["dhcp"]).await?;
+    let mut changed = false;
+    for section in &mut cfgs["dhcp"].sections {
+        if let Some(mut odhcpd) = section.get_typed::<Odhcpd>()? {
+            let shared = odhcpd
+                .hostsdir
+                .as_deref()
+                .map(str::trim)
+                .filter(|dir| !dir.is_empty())
+                .map_or(true, |dir| {
+                    Path::new(dir) == Path::new(crate::devices::DNSMASQ_HOSTS_DIR)
+                });
+            if shared {
+                odhcpd.hostsdir = Some(ODHCPD_HOSTS_DIR.to_string());
+                section.set(&odhcpd)?;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
 async fn name_profile_firewall_sections(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["firewall", "network", "startwrt"]).await?;
     if crate::profiles::name_profile_firewall_sections(&mut cfgs)? {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
+async fn store_vpn_client_mtus(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt"]).await?;
+    if crate::vpn_client::adopt_interface_mtus(&mut cfgs)? {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
+async fn route_vpn_chains_by_parent(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt"]).await?;
+    let before = [cfgs["network"].dump_str(), cfgs["startwrt"].dump_str()];
+    crate::vpn_client::rewrite_vpn_chain_routes(&mut cfgs, &crate::boot::id().await?)?;
+    if [cfgs["network"].dump_str(), cfgs["startwrt"].dump_str()] != before {
         dump_all(uci_root(root), cfgs).await?;
     }
     Ok(())
@@ -778,6 +1001,11 @@ config dhcp 'guest'
 \toption leasetime '12h'
 \toption force '0'
 
+config odhcpd 'odhcpd'
+\toption maindhcp '0'
+\toption leasefile '/tmp/odhcpd.leases'
+\toption hostsdir '/tmp/hosts'
+
 config host 'host_aabbccddeeff'
 \toption mac 'AA:BB:CC:DD:EE:FF'
 \toption name 'nas'
@@ -924,6 +1152,99 @@ config forwarding
     }
 
     #[tokio::test]
+    async fn upgrade_installs_the_factory_dns_listener_on_loopback() {
+        let migration = Migration::ConfigureDnsListenerAddress;
+        let dir = router(Some(&pending(migration)), true);
+        let loopback = "config interface 'loopback'\n\toption device 'lo'\n\toption proto 'static'\n\toption ipaddr '127.0.0.1/8'\n";
+        write(
+            &dir,
+            "etc/config/network",
+            &format!("{loopback}\n{PPPOE_WAN}"),
+        );
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), current());
+
+        let once = read(&dir, "etc/config/network");
+        let arena = Arena::new();
+        let cfg = uciedit::Config::parse_str(&arena, &once).unwrap();
+        let mut listeners = cfg
+            .sections
+            .iter()
+            .filter(|section| section.name().as_deref() == Some(DNS_LISTENER_INTERFACE));
+        let listener = listeners.next().unwrap().get::<NetworkInterface>().unwrap();
+        assert!(listeners.next().is_none());
+        assert_eq!(listener.device, "@loopback");
+        assert_eq!(listener.proto, InterfaceProto::STATIC);
+        let addr = listener.ipaddr.unwrap();
+        assert_eq!(addr.addr, crate::dns_inject::DNS_UPDATE_ADDR);
+        assert_eq!(addr.prefix, Some(32));
+
+        migration.apply(dir.path()).await.unwrap();
+        assert_eq!(read(&dir, "etc/config/network"), once);
+    }
+
+    #[tokio::test]
+    async fn an_unadopted_package_install_is_left_alone() {
+        for stamp in ["config install 'install'\n\toption mode 'apk'\n", ""] {
+            let dir = router(None, true);
+            crate::adopt::stage_package(dir.path());
+            write(&dir, "etc/config/network", PPPOE_WAN);
+            write(&dir, "etc/config/startwrt", stamp);
+            run(dir.path()).await.unwrap();
+            assert!(!dir.path().join(RECORD).exists(), "stamp {stamp:?}");
+            assert_eq!(wan_ipv6(&dir), None, "stamp {stamp:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_package_install_marks_image_migrations_applied_without_running_them() {
+        let dir = router(Some("0\n"), true);
+        crate::adopt::stage_package(dir.path());
+        write(&dir, "etc/config/network", PPPOE_WAN);
+        write(
+            &dir,
+            "etc/config/startwrt",
+            "config install 'install'\n\toption mode 'apk'\n\toption adopted '1'\n",
+        );
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), current());
+        assert_eq!(wan_ipv6(&dir), None);
+        assert!(MIGRATIONS.iter().all(|m| !m.on_package_installs()));
+    }
+
+    #[tokio::test]
+    async fn adoption_marks_every_migration_applied() {
+        let dir = router(None, true);
+        write(&dir, "etc/config/network", PPPOE_WAN);
+        assert_eq!(on_adopt(dir.path()).await.unwrap(), 0);
+        assert_eq!(record(&dir), current());
+        run(dir.path()).await.unwrap();
+        assert_eq!(wan_ipv6(&dir), None);
+    }
+
+    #[tokio::test]
+    async fn adopting_again_advances_the_kept_record() {
+        let dir = router(Some("2\n"), true);
+        crate::adopt::stage_package(dir.path());
+        write(&dir, "etc/config/network", PPPOE_WAN);
+        write(
+            &dir,
+            "etc/config/startwrt",
+            "config install 'install'\n\toption mode 'apk'\n",
+        );
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), "2\n", "guest mode");
+
+        let package_migrations = MIGRATIONS[2..]
+            .iter()
+            .filter(|m| m.on_package_installs())
+            .count();
+        assert_eq!(on_adopt(dir.path()).await.unwrap(), package_migrations);
+        assert_eq!(record(&dir), current());
+        assert_eq!(on_adopt(dir.path()).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
     async fn pre_runner_install_runs_every_migration() {
         let dir = router(None, true);
         write(&dir, "etc/config/network", PPPOE_WAN);
@@ -990,6 +1311,76 @@ config forwarding
     }
 
     #[tokio::test]
+    async fn pending_chain_migration_replaces_old_routes_before_network_start() {
+        let migration = Migration::RouteVpnChainsByParent;
+        let dir = router(Some(&pending(migration)), true);
+        write(
+            &dir,
+            "etc/config/startwrt",
+            "\
+config vpn_client 'wg_parent'
+\toption interface 'wg_parent'
+\toption label 'Parent'
+\toption target 'Internet'
+
+config vpn_client 'wg_child'
+\toption interface 'wg_child'
+\toption label 'Child'
+\toption target 'Parent'
+",
+        );
+        write(
+            &dir,
+            "etc/config/network",
+            "\
+config interface 'wg_parent'
+\toption proto 'wireguard'
+\toption private_key 'parent-key'
+\tlist addresses '10.0.0.2/32'
+
+config interface 'wg_child'
+\toption proto 'wireguard'
+\toption private_key 'child-key'
+\toption nohostroute '1'
+
+config route 'vcr_wg_child'
+\toption interface 'wg_parent'
+\toption target '192.0.2.1/32'
+
+config route 'vcrb_wg_child'
+\toption interface 'loopback'
+\toption target '192.0.2.1/32'
+\toption type 'unreachable'
+",
+        );
+
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), current());
+        let network = read(&dir, "etc/config/network");
+        let startwrt = read(&dir, "etc/config/startwrt");
+        let arena = Arena::new();
+        let config = uciedit::Config::parse_str(&arena, &network).unwrap();
+        let section = |name| {
+            config
+                .sections
+                .iter()
+                .find(|section| section.name().as_deref() == Some(name))
+        };
+        assert!(section("vcr_wg_child").is_none());
+        assert!(section("vcrb_wg_child").is_none());
+        assert!(section("wg_child").unwrap().lines.iter().any(|line| {
+            matches!(line, uciedit::Line::Option { option, value, .. }
+                if option.as_str() == "fwmark" && value.as_str() == "0x1000000")
+        }));
+        assert!(section("vcm_wg_parent").is_some());
+        assert!(section("vcm6_out_wg_parent").is_some());
+
+        migration.apply(dir.path()).await.unwrap();
+        assert_eq!(read(&dir, "etc/config/network"), network);
+        assert_eq!(read(&dir, "etc/config/startwrt"), startwrt);
+    }
+
+    #[tokio::test]
     async fn migrations_after_the_record_run_in_order() {
         let dir = router(Some("2\n"), true);
         write(&dir, "etc/config/network", PPPOE_WAN);
@@ -1051,6 +1442,97 @@ config forwarding
             assert_eq!(wan_ipv6(&dir).as_deref(), expected, "{network}");
             assert_eq!(record(&dir), current());
         }
+    }
+
+    #[tokio::test]
+    async fn wan_ranks_behind_profiles_unless_its_metric_is_set() {
+        const WAN: &str = "config interface 'wan'\n\toption device 'eth1'\n\toption proto 'dhcp'\n";
+        for (network, expected) in [
+            (WAN.to_string(), "\toption metric '10'\n"),
+            (
+                format!("{WAN}\toption metric '5'\n"),
+                "\toption metric '5'\n",
+            ),
+        ] {
+            let dir = router(None, true);
+            write(&dir, "etc/config/network", &network);
+            rank_wan_behind_profiles(dir.path()).await.unwrap();
+            rank_wan_behind_profiles(dir.path()).await.unwrap();
+            assert_eq!(read(&dir, "etc/config/network"), format!("{WAN}{expected}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn device_permissions_bind_to_a_profile() {
+        let dir = router(None, true);
+        write(
+            &dir,
+            "etc/config/network",
+            "config interface 'lan'\n\toption device 'br-lan.1'\n\toption proto 'static'\n\
+             \toption ipaddr '192.168.1.1'\n\toption netmask '255.255.255.0'\n\n\
+             config interface 'guest'\n\toption device 'br-lan.101'\n\toption proto 'static'\n\
+             \toption ipaddr '192.168.101.1'\n\toption netmask '255.255.255.0'\n",
+        );
+        write(&dir, "etc/config/startwrt", LEGACY_PROFILES);
+        write(
+            &dir,
+            "etc/config/dhcp",
+            "config host 'phone'\n\toption mac 'AA:BB:CC:DD:EE:01'\n\toption ip '192.168.101.20'\n\
+             \toption _allow_pcp '1'\n\toption _allow_ra '1'\n\n\
+             config host 'nas'\n\toption mac 'AA:BB:CC:DD:EE:02'\n\toption _allow_dns_inject '1'\n",
+        );
+        bind_device_permissions_to_profiles(dir.path())
+            .await
+            .unwrap();
+        let once = read(&dir, "etc/config/dhcp");
+        bind_device_permissions_to_profiles(dir.path())
+            .await
+            .unwrap();
+        assert_eq!(read(&dir, "etc/config/dhcp"), once);
+        for bound in [
+            "option _allow_pcp 'guest'",
+            "option _allow_ra 'guest'",
+            "option _allow_dns_inject 'lan'",
+        ] {
+            assert!(once.contains(bound), "{once}");
+        }
+        assert!(!once.contains("'1'"), "{once}");
+    }
+
+    #[tokio::test]
+    async fn ipv6_names_leave_the_shared_hosts_dir() {
+        const ODHCPD: &str = "config odhcpd 'odhcpd'\n\toption maindhcp '0'\n";
+        let moved = format!("{ODHCPD}\toption hostsdir '/tmp/odhcpd-hosts'\n");
+        for (dhcp, expected) in [
+            (
+                format!("{ODHCPD}\toption hostsdir '/tmp/hosts'\n"),
+                moved.clone(),
+            ),
+            (
+                format!("{ODHCPD}\toption hostsdir '/tmp/hosts/'\n"),
+                moved.clone(),
+            ),
+            (ODHCPD.to_string(), moved.clone()),
+            (
+                format!("{ODHCPD}\toption hostsdir '/var/odhcpd'\n"),
+                format!("{ODHCPD}\toption hostsdir '/var/odhcpd'\n"),
+            ),
+        ] {
+            let dir = router(Some(&pending(Migration::ScopeIpv6Names)), true);
+            write(&dir, "etc/config/dhcp", &dhcp);
+            run(dir.path()).await.unwrap();
+            assert_eq!(record(&dir), current());
+            assert_eq!(read(&dir, "etc/config/dhcp"), expected, "{dhcp}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_shipped_dhcp_config_keeps_ipv6_names_scoped() {
+        let shipped = include_str!("../../firstboot_config/dhcp");
+        let dir = router(None, true);
+        write(&dir, "etc/config/dhcp", shipped);
+        scope_ipv6_names(dir.path()).await.unwrap();
+        assert_eq!(read(&dir, "etc/config/dhcp"), shipped);
     }
 
     #[tokio::test]

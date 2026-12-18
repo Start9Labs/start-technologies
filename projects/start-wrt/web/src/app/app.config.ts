@@ -17,6 +17,7 @@ import {
   withPreloading,
   withRouterConfig,
 } from '@angular/router'
+import { WA_WINDOW } from '@ng-web-apis/common'
 import { AUTH_KEY_STORAGE_KEY, RELATIVE_URL } from '@start9labs/shared'
 import { tuiSheetDialogOptionsProvider } from '@taiga-ui/addon-mobile'
 import {
@@ -43,9 +44,14 @@ import { ApiService } from './services/api/api.service'
 import { LiveApiService } from './services/api/live-api.service'
 import { MockApiService } from './services/api/mock-api.service'
 import { AuthService } from './services/auth.service'
-import { GIT_HASH, IS_MOCK, WorkspaceConfig } from './utils/workspace-config'
+import {
+  GIT_HASH,
+  IS_MOCK,
+  MASK_AS_HTTPS,
+  WorkspaceConfig,
+} from './utils/workspace-config'
 
-const { useMocks, api, gitHash } =
+const { useMocks, api, gitHash, mocks } =
   require('../../config.json') as WorkspaceConfig
 
 export const appConfig: ApplicationConfig = {
@@ -81,6 +87,11 @@ export const appConfig: ApplicationConfig = {
     {
       provide: IS_MOCK,
       useValue: useMocks,
+    },
+    {
+      provide: MASK_AS_HTTPS,
+      useFactory: () =>
+        useMocks && !!mocks?.maskAsHttps && inject(WA_WINDOW).isSecureContext,
     },
     {
       provide: GIT_HASH,

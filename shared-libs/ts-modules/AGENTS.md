@@ -7,6 +7,7 @@ Agent/dev instructions for `shared-libs/ts-modules` — the directory of shared 
 - **The workspace root is the repo root.** `angular.json`, `package.json`, `tsconfig.json` all live at the repo root. The Angular libs `shared/` and `marketplace/` live here, alongside the non-Angular `start-core/` (`@start9labs/start-core`), which has its own `Makefile`/`package.json` and is built separately (not part of the Angular workspace).
 - **Apps live elsewhere.** `ui` → `../../projects/start-os/web/ui`, `setup-wizard` → `../../projects/start-os/web/setup-wizard`, `start-tunnel` → `../../projects/start-tunnel/web`, `start-wrt` → `../../projects/start-wrt/web`, `brochure-marketplace` → `../../projects/brochure-marketplace`. Editing app code means editing those dirs even though `ng`/`tsc` are run from the repo root.
 - i18n dictionaries: `shared/src/i18n/dictionaries/`.
+- The catalog of what `shared`, `marketplace` and `start-core` offer apps is in the repo-root [`FRONTEND.md`](../../FRONTEND.md); update it when a library's exports change.
 
 ## Build & test (run from the repo root)
 
@@ -23,7 +24,7 @@ npm run build:ui             # prod build of a single app
 ## Gotchas
 
 - `@start9labs/start-core` and `patch-db-client` are `file:` deps built by `build:deps`; a fresh checkout won't type-check until you run it.
-- `start-core` builds CommonJS and ESM. Preserve both module builds when updating it.
+- `start-core` and the patch-db client build CommonJS and ESM. Preserve both module builds when updating either.
 - `npm run check:rpc-clients` includes production OS/Tunnel PatchDB source lifecycle cases with real Angular authentication/signal scheduling, RxJS and the PatchDB consumer. Network and server-availability feeds are controlled test boundaries.
 - `start-core` has a jest suite in `start-core/lib/test/`, run by `make -C shared-libs/ts-modules/start-core test` and reached by the root `make test` in CI. The Angular libs use focused `node:test` tests for state logic (`check:shared` runs the icon loading-state tests, `check:marketplace` the compatible-version selection, registry-picker and package-filter tests); `npm run check` (tsc, strict + strictTemplates) plus a successful `build:*` is the verification bar. `check:ui` also runs focused `node:test` OS-update sequencing tests against the service and caller methods with Angular DI and real PatchDB; it does not render templates.
 - `shared-libs/crates/patch-db` is a first-party crate; `build:deps` runs `npm ci && npm run build` inside its `client/` directory.

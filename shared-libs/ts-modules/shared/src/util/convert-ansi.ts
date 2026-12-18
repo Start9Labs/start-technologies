@@ -1,5 +1,6 @@
 import { T } from '@start9labs/start-core'
 import { toLocalIsoString } from './to-local-iso-string'
+// CommonJS only; allowed in angular.json's allowedCommonJsDependencies
 import Convert from 'ansi-to-html'
 
 const CONVERT = new Convert({

@@ -285,20 +285,37 @@ fn pp_section_id(section: &uciedit::Section<'_>) -> Option<String> {
 /// Firewall zone → the profile whose interface it holds. `cfgs` must contain
 /// "firewall".
 fn zone_profiles(cfgs: &Configs, lookup: &Lookup) -> HashMap<String, String> {
+    zones_holding(cfgs, lookup.list(), |p| &p.interface)
+        .into_iter()
+        .map(|(zone, profile)| (zone, profile.fullname.clone()))
+        .collect()
+}
+
+/// Firewall zone → the L3 device of the profile it holds.
+fn zone_devices(cfgs: &Configs, networks: &[ProfileNetwork]) -> HashMap<String, String> {
+    zones_holding(cfgs, networks, |p| &p.interface)
+        .into_iter()
+        .map(|(zone, network)| (zone, network.device.clone()))
+        .collect()
+}
+
+/// Firewall zone → the first of the profiles whose interface it holds.
+fn zones_holding<'a, P>(
+    cfgs: &Configs,
+    profiles: &'a [P],
+    interface: impl Fn(&P) -> &String,
+) -> HashMap<String, &'a P> {
     let mut zones = HashMap::new();
     for zone in cfgs["firewall"]
         .sections
         .iter()
         .filter_map(|s| s.get_typed::<FirewallZone>().ok().flatten())
     {
-        if let Some(profile) = lookup
-            .list()
+        if let Some(profile) = profiles
             .iter()
-            .find(|p| zone.network.contains(&p.interface))
+            .find(|p| zone.network.contains(interface(p)))
         {
-            zones
-                .entry(zone.name.clone())
-                .or_insert_with(|| profile.fullname.clone());
+            zones.entry(zone.name.clone()).or_insert(profile);
         }
     }
     zones
@@ -764,11 +781,16 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<PublishedPort>, Error> {
             let lookup = Lookup::parse(ServerContext::default(), &cfgs)?;
             let networks = reservations::profile_networks(&cfgs, &lookup);
             let zones = zone_profiles(&cfgs, &lookup);
-            let ports: Vec<(RawPort, Option<String>)> = raw_ports(&cfgs)
+            let devices = zone_devices(&cfgs, &networks);
+            let ports: Vec<(RawPort, Option<String>, Option<String>)> = raw_ports(&cfgs)
                 .into_iter()
                 .map(|port| {
                     let profile = port_profile(&port, &networks, &zones).map(str::to_string);
-                    (port, profile)
+                    let device = port
+                        .dest_zone
+                        .as_deref()
+                        .and_then(|zone| devices.get(zone).cloned());
+                    (port, profile, device)
                 })
                 .collect();
             Ok::<_, Error>(ports)
@@ -787,34 +809,25 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<PublishedPort>, Error> {
         .collect();
 
     let now = chrono::Utc::now().timestamp();
-    // Every currently-assigned LAN-side GUA prefix (admin LAN *and* profile
-    // bridges), so the reported address is scoped exactly as `reconcile`
-    // scopes the rule target (below).
+    // Every currently-assigned LAN-side GUA prefix, by bridge, so the reported
+    // address is scoped exactly as `reconcile` scopes the rule target (below).
     let assignments = crate::ssl::read_gua_prefix_assignments().await;
-    let prefixes: Vec<(Ipv6Addr, u8)> = assignments.iter().map(|&(_, p, l)| (p, l)).collect();
+    let bridge_prefix = bridge_prefixes(&assignments);
     let mut ports: Vec<PublishedPort> = raw_ports
         .iter()
-        .map(|(raw, port_profile)| {
+        .map(|(raw, port_profile, bridge)| {
             let mac = raw.device_mac.to_uppercase();
-            // Report the tracker-elected stable GUA — the same address
-            // `reconcile` writes into the `pp_*_v6` rule — rather than the
-            // neighbor-table-order address in `Device::ipv6`. Otherwise the
-            // Endpoints column (and the stale-prefix status) can name a
-            // different address than the open firewall pinhole, e.g. a rotating
-            // RFC 4941 privacy address, or an old-prefix address the rule no
-            // longer targets. Scope to the current prefixes like the rule does;
-            // fall back to the direct pick when the tracker has no live history
-            // (one-shot CLI, or a device the daemon has not yet observed).
             let device_owned = devices_by_mac.get(&mac).copied().map(|d| {
                 let mut d = d.clone();
-                let elected = if prefixes.is_empty() {
+                let elected = if assignments.is_empty() {
                     crate::ipv6_tracker::elected_live(&mac, now)
                 } else {
-                    crate::ipv6_tracker::elected_live_in_prefixes(&mac, now, &prefixes)
+                    bridge.as_deref().and_then(|bridge| {
+                        let prefixes = bridge_prefix.get(bridge)?;
+                        crate::ipv6_tracker::elected_live_on(&mac, now, bridge, prefixes)
+                    })
                 };
-                if let Some(elected) = elected {
-                    d.ipv6 = Some(elected.to_string());
-                }
+                d.ipv6 = published_ipv6_endpoint(elected, d.ipv6.as_deref(), &assignments);
                 d
             });
             let device = device_owned.as_ref();
@@ -859,6 +872,21 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<PublishedPort>, Error> {
     Ok(ports)
 }
 
+/// The scoped election alone names the endpoint while any prefix is assigned.
+fn published_ipv6_endpoint(
+    elected: Option<Ipv6Addr>,
+    unscoped: Option<&str>,
+    assignments: &[(String, Ipv6Addr, u8)],
+) -> Option<String> {
+    elected.map(|addr| addr.to_string()).or_else(|| {
+        if assignments.is_empty() {
+            unscoped.map(str::to_string)
+        } else {
+            None
+        }
+    })
+}
+
 async fn wan_has_gua() -> bool {
     crate::system::has_global_ipv6(&crate::system::get_wan_ipv6s().await.unwrap_or_default())
 }
@@ -889,18 +917,16 @@ pub async fn set<C: CtrlContext>(
         } else {
             HashMap::new()
         };
-        // Currently-assigned LAN-side GUA prefixes, to scope a v6 rule's
-        // initial dest_ip to a routable address (see the IPv6 rule write
-        // below). Empty in configs-only mode or when the router has none.
-        let prefixes: Vec<(Ipv6Addr, u8)> = if ctx.effectful() {
-            crate::ssl::read_gua_prefix_assignments()
-                .await
-                .iter()
-                .map(|&(_, p, l)| (p, l))
-                .collect()
+        // Currently-assigned LAN-side GUA prefixes by bridge, to scope a v6
+        // rule's initial dest_ip to a routable address on its profile (see the
+        // IPv6 rule write below). Empty in configs-only mode or when the
+        // router has none.
+        let assignments = if ctx.effectful() {
+            crate::ssl::read_gua_prefix_assignments().await
         } else {
             Vec::new()
         };
+        let bridge_prefix = bridge_prefixes(&assignments);
         let now = chrono::Utc::now().timestamp();
 
         let arena = Arena::new();
@@ -912,6 +938,7 @@ pub async fn set<C: CtrlContext>(
         .await?;
         let v6_dests = v6_rule_dests(&cfgs["firewall"]);
         let networks = reservations::profile_networks(&cfgs, &Lookup::parse(ctx.clone(), &cfgs)?);
+        let zone_bridges = zone_devices(&cfgs, &networks);
         let targets = ipv4_targets(&cfgs, &networks, &req.ports, &device_info);
 
         if ctx.effectful() {
@@ -1092,12 +1119,23 @@ pub async fn set<C: CtrlContext>(
             } else if away && kept_v6_dest.is_some() {
                 kept_v6_dest
             } else {
-                v6_dest(
-                    crate::ipv6_tracker::elected_live_in_prefixes(&mac_upper, now, &prefixes),
-                    ipv6_addr.as_deref(),
-                    kept_v6_dest.as_deref(),
-                )
+                // Only an address on the zone's bridge, in its prefixes, is the
+                // device's.
+                let scope = zone_bridges.get(&dest_zone).and_then(|bridge| {
+                    Some((bridge.as_str(), bridge_prefix.get(bridge.as_str())?))
+                });
+                let elected = scope.and_then(|(bridge, prefixes)| {
+                    crate::ipv6_tracker::elected_live_on(&mac_upper, now, bridge, prefixes)
+                });
+                let resolved = match scope {
+                    Some((bridge, prefixes)) => info.and_then(|i| i.ipv6_on(bridge, prefixes)),
+                    None => ipv6_addr.clone().filter(|_| assignments.is_empty()),
+                };
+                v6_dest(elected, resolved.as_deref(), kept_v6_dest.as_deref())
             };
+            if ctx.effectful() {
+                validate_v6_destination(port, dest_v6.as_deref())?;
+            }
             if let Some(dest_v6) = dest_v6 {
                 let rule = FirewallRule {
                     name: port.label.clone(),
@@ -1227,7 +1265,6 @@ fn kept_v6_rule<'a>(
         .filter(|rule| !rule.mac.is_empty() && rule.mac.eq_ignore_ascii_case(&port.device_mac))
 }
 
-/// A resolved GUA outside every current prefix still beats the kept address.
 fn v6_dest(
     elected: Option<Ipv6Addr>,
     resolved: Option<&str>,
@@ -1237,6 +1274,23 @@ fn v6_dest(
         .map(|addr| addr.to_string())
         .or_else(|| resolved.filter(|addr| is_gua(addr)).map(str::to_string))
         .or_else(|| kept.map(str::to_string))
+}
+
+/// Refuses an enabled IPv6 port that has no address for its rule.
+fn validate_v6_destination(port: &PublishedPortInput, dest: Option<&str>) -> Result<(), Error> {
+    if port.enabled && port.ipv6 && !port.device_mac.is_empty() && dest.is_none() {
+        return Err(Error::new(
+            eyre!(
+                "IPv6 port forward '{}' requires a global IPv6 address for device {} in the \
+                 current prefix of its Security Profile, but it has none; connect the device and \
+                 try again",
+                port.label,
+                port.device_mac
+            ),
+            ErrorKind::MissingDeviceAddress,
+        ));
+    }
+    Ok(())
 }
 
 /// Whether an enabled IPv4 port reserves its target for its device: not when
@@ -1426,21 +1480,21 @@ fn wan_port_collisions(
 /// (forwarded from the CLI to the daemon, where the tracker's live history
 /// is) for the former, and by `ipv6_tracker`'s debounce for the latter.
 ///
-/// For each forward the new address is, in order of preference:
+/// Each forward resolves on the bridge of its rule's zone, within that bridge's
+/// current prefix: a MAC identifies a device only within one profile. The new
+/// address is, in order of preference:
 ///   1. the tracker-elected stable GUA among the addresses the device
-///      currently holds *within a currently-assigned prefix*
-///      (`elected_live_in_prefixes`); else
-///   2. `prefix ++ suffix` — the offline fallback, recombining with the /64
-///      of the device's own bridge (a guest-profile device's addresses live
-///      in that profile's assignment, not the admin LAN's). The suffix comes
-///      from tracker history when the elected address is EUI-64 (the only
-///      class that provably survives a prefix rotation), else from a legacy
-///      stored `hostid`; recent history proving the device does *not* use
-///      EUI-64 suppresses the legacy hostid, since recombining a
+///      currently holds there (`elected_live_on`); else
+///   2. `prefix ++ suffix` — the offline fallback. The suffix comes from
+///      tracker history on that bridge when the elected address is EUI-64
+///      (the only class that provably survives a prefix rotation), else from
+///      a legacy stored `hostid`; recent history proving the device does
+///      *not* use EUI-64 suppresses the legacy hostid, since recombining a
 ///      prefix-dependent (RFC 7217) suffix would target an address the device
 ///      will never own.
-/// A forward whose device is offline with no usable suffix is left untouched —
-/// it heals on the device's next neighbor event.
+/// A forward whose device is offline with no usable suffix, or whose bridge
+/// has no prefix, is left untouched — it heals on the device's next neighbor
+/// event.
 ///
 /// Fail-safe: if the router currently has no global prefix at all (a flap to
 /// "none"), nothing is rewritten — the next `ifup` with a real prefix re-runs us.
@@ -1456,89 +1510,71 @@ pub async fn reconcile(ctx: ServerContext) -> Result<Value, Error> {
         tracing::debug!("published-ports reconcile: no global IPv6 prefix; skipping");
         return Ok(Value::Null);
     }
-    let prefixes: Vec<(Ipv6Addr, u8)> = assignments.iter().map(|&(_, p, l)| (p, l)).collect();
+    let bridge_prefix = bridge_prefixes(&assignments);
 
     let mut retries = 4;
     loop {
         let arena = Arena::new();
-        let mut cfgs = parse_all(ctx.uci_root(), &arena, &["firewall", "dhcp"]).await?;
+        let mut cfgs = parse_all(
+            ctx.uci_root(),
+            &arena,
+            &["firewall", "dhcp", "network", "startwrt"],
+        )
+        .await?;
         let now = chrono::Utc::now().timestamp();
+        let networks = reservations::profile_networks(&cfgs, &Lookup::parse(ctx.clone(), &cfgs)?);
+        let zone_bridges = zone_devices(&cfgs, &networks);
 
-        // MAC → offline-fallback suffix: legacy stored hostids, corrected by
-        // tracker history (EUI-64 elected → authoritative suffix; non-EUI-64
-        // elected → positive evidence no suffix survives rotation, drop it).
-        let mut hostids: HashMap<String, String> = HashMap::new();
+        // Legacy stored hostids, the offline fallback's last resort.
+        let mut legacy_hostids: HashMap<String, String> = HashMap::new();
         cfgs["dhcp"].each::<DhcpHost, Error>(|_, host| {
             if let Some(hostid) = host.hostid.clone() {
-                hostids.insert(host.mac.to_uppercase(), hostid);
+                legacy_hostids.insert(host.mac.to_uppercase(), hostid);
             }
         })?;
-        for (mac, suffix) in crate::ipv6_tracker::eui64_suffix_hints(now) {
-            match suffix {
-                Some(s) => {
-                    hostids.insert(mac, s);
-                }
-                None => {
-                    hostids.remove(&mac);
-                }
-            }
-        }
 
-        // MACs targeted by IPv6 forwards, for live address resolution.
-        let mut v6_macs: HashSet<String> = HashSet::new();
+        // Each IPv6 forward's device: its MAC within its rule's zone.
+        let mut targets: HashSet<V6Target> = HashSet::new();
         for section in &cfgs["firewall"].sections {
             if let Ok(rule) = section.get::<FirewallRule>() {
                 if is_pp_v6_rule(&rule) {
                     if let Some(mac) = rule._pp_mac.filter(|m| !m.is_empty()) {
-                        v6_macs.insert(mac.to_uppercase());
+                        targets.insert((mac.to_uppercase(), rule.dest.unwrap_or_default()));
                     }
                 }
             }
         }
         // Tell the tracker which MACs matter before any early return, so its
         // relevance filter stays honest even when no rules exist.
-        note_v6_rule_macs(v6_macs.clone());
-        if v6_macs.is_empty() {
+        note_v6_rule_macs(targets.iter().map(|(mac, _)| mac.clone()).collect());
+        if targets.is_empty() {
             return Ok(Value::Null);
         }
 
-        // mac → tracker-elected stable GUA *within a currently-assigned
-        // prefix*. Restricting to the live prefixes is what keeps a rule off
-        // an address the device no longer routes on: an old-prefix address
-        // lingering after an ISP rotation outranks the new one on age, so an
-        // unscoped election would retarget the rule onto the dead prefix. All
-        // LAN-side assignments count, not just the admin LAN's — a device on
-        // a guest profile holds its GUA in that profile's own /64. A MAC with
-        // no in-prefix live address drops out here and is handled by the
-        // `prefix ++ suffix` fallback in `rewrite_v6_dest_ips`.
-        let device_ipv6: HashMap<String, String> = v6_macs
-            .iter()
-            .filter_map(|mac| {
-                crate::ipv6_tracker::elected_live_in_prefixes(mac, now, &prefixes)
-                    .map(|gua| (mac.clone(), gua.to_string()))
-            })
-            .collect();
-
-        // mac → the /64 to recombine an offline device's suffix with: the
-        // assignment of the bridge the device was last seen on. Recombining
-        // with the wrong bridge's /64 would rewrite a working rule to an
-        // address the device never owns, so a device whose bridge is unknown
-        // only falls back to the sole assignment when there is exactly one.
-        let iface_prefix: HashMap<&str, (Ipv6Addr, u8)> = assignments
-            .iter()
-            .map(|(ifc, p, l)| (ifc.as_str(), (*p, *l)))
-            .collect();
-        let recombine: HashMap<String, (Ipv6Addr, u8)> = v6_macs
-            .iter()
-            .filter(|mac| !device_ipv6.contains_key(*mac))
-            .filter_map(|mac| {
-                let prefix = match crate::ipv6_tracker::last_seen_iface(mac) {
-                    Some(ifc) => iface_prefix.get(ifc.as_str()).copied(),
-                    None => (assignments.len() == 1).then(|| prefixes[0]),
-                };
-                prefix.map(|p| (mac.clone(), p))
-            })
-            .collect();
+        let hints = crate::ipv6_tracker::eui64_suffix_hints(now);
+        let mut device_ipv6: HashMap<V6Target, String> = HashMap::new();
+        let mut hostids: HashMap<V6Target, String> = HashMap::new();
+        let mut recombine: HashMap<V6Target, (Ipv6Addr, u8)> = HashMap::new();
+        for target @ (mac, zone) in &targets {
+            let Some(bridge) = zone_bridges.get(zone) else {
+                continue;
+            };
+            let Some(prefixes) = bridge_prefix.get(bridge.as_str()) else {
+                continue;
+            };
+            if let Some(gua) = crate::ipv6_tracker::elected_live_on(mac, now, bridge, prefixes) {
+                device_ipv6.insert(target.clone(), gua.to_string());
+                continue;
+            }
+            let suffix = match hints.get(&(mac.clone(), bridge.clone())) {
+                Some(hint) => hint.clone(),
+                None => legacy_hostids.get(mac).cloned(),
+            };
+            if let Some(suffix) = suffix {
+                hostids.insert(target.clone(), suffix);
+                recombine.insert(target.clone(), prefixes[0]);
+            }
+        }
 
         let changed = rewrite_v6_dest_ips(&mut cfgs, &device_ipv6, &hostids, &recombine)?;
         if changed == 0 {
@@ -1576,17 +1612,31 @@ pub async fn reconcile(ctx: ServerContext) -> Result<Value, Error> {
     }
 }
 
+/// An IPv6 forward's device: its uppercase MAC and its rule's zone.
+type V6Target = (String, String);
+
+/// L3 device → the GUA prefixes assigned to it, in assignment order.
+fn bridge_prefixes(assignments: &[(String, Ipv6Addr, u8)]) -> HashMap<&str, Vec<(Ipv6Addr, u8)>> {
+    let mut by_bridge: HashMap<&str, Vec<(Ipv6Addr, u8)>> = HashMap::new();
+    for (bridge, prefix, len) in assignments {
+        by_bridge
+            .entry(bridge.as_str())
+            .or_default()
+            .push((*prefix, *len));
+    }
+    by_bridge
+}
+
 /// In-memory core of [`reconcile`]: rewrite each `pp_*_v6` rule's `dest_ip` to the
 /// device's current GUA, returning how many rules changed. Pure (no I/O) so it's
-/// unit-testable. For each rule the new address is the device's live GUA
-/// (`device_ipv6`) when known, else `recombine[mac] ++ stored_hostid` (`hostids`,
-/// recombined with the /64 of the device's own bridge); a rule with neither is
-/// left untouched.
+/// unit-testable. For each rule the new address is its target's live GUA
+/// (`device_ipv6`) when known, else `recombine[target] ++ hostids[target]`; a
+/// rule with neither is left untouched.
 fn rewrite_v6_dest_ips(
     cfgs: &mut Configs,
-    device_ipv6: &HashMap<String, String>,
-    hostids: &HashMap<String, String>,
-    recombine: &HashMap<String, (Ipv6Addr, u8)>,
+    device_ipv6: &HashMap<V6Target, String>,
+    hostids: &HashMap<V6Target, String>,
+    recombine: &HashMap<V6Target, (Ipv6Addr, u8)>,
 ) -> Result<usize, Error> {
     let mut changed = 0usize;
     for section in &mut cfgs["firewall"].sections {
@@ -1600,14 +1650,15 @@ fn rewrite_v6_dest_ips(
             continue;
         };
         let mac = mac.to_uppercase();
+        let target = (mac.clone(), rule.dest.clone().unwrap_or_default());
 
         // Live address wins; otherwise reconstruct from the pinned suffix in
-        // the device's own bridge's /64 (absent from `recombine` when that
+        // the /64 of the rule's bridge (absent from `recombine` when that
         // bridge is unknown or lost its assignment — leave the rule alone).
-        let new_ip = device_ipv6.get(&mac).cloned().or_else(|| {
-            let &(prefix, prefix_len) = recombine.get(&mac)?;
+        let new_ip = device_ipv6.get(&target).cloned().or_else(|| {
+            let &(prefix, prefix_len) = recombine.get(&target)?;
             hostids
-                .get(&mac)
+                .get(&target)
                 .and_then(|suffix| recombine_gua(prefix, prefix_len, suffix))
                 .map(|addr| addr.to_string())
         });
@@ -1649,6 +1700,28 @@ struct DeviceNetInfo {
     ipv6_link_local_only: bool,
     /// ARP interface name (e.g. "br-lan.101") for zone resolution
     arp_interface: Option<String>,
+    /// `(address, L3 device)` of every IPv6 neighbor entry.
+    ipv6_neighbors: Vec<(String, String)>,
+}
+
+impl DeviceNetInfo {
+    /// The best usable address a neighbor entry on the bridge holds in any of
+    /// the prefixes.
+    fn ipv6_on(&self, bridge: &str, prefixes: &[(Ipv6Addr, u8)]) -> Option<String> {
+        devices::pick_ipv6(
+            self.ipv6_neighbors
+                .iter()
+                .filter(|(addr, device)| {
+                    device == bridge
+                        && addr.parse().is_ok_and(|a| {
+                            prefixes
+                                .iter()
+                                .any(|&(p, len)| crate::system::addr_in_prefix(a, p, len))
+                        })
+                })
+                .map(|(addr, _)| addr.as_str()),
+        )
+    }
 }
 
 /// Resolve IPv4/IPv6 addresses and ARP interface for devices referenced by published ports.
@@ -1693,7 +1766,7 @@ async fn resolve_device_info_for_macs(macs: HashSet<String>) -> HashMap<String, 
         .unwrap_or_default();
 
     let mut arp_ipv4: HashMap<String, String> = HashMap::new();
-    let mut arp_ipv6_candidates: HashMap<String, Vec<String>> = HashMap::new();
+    let mut arp_ipv6_candidates: HashMap<String, Vec<(String, String)>> = HashMap::new();
     let mut arp_iface: HashMap<String, String> = HashMap::new();
 
     let neighbors: Vec<devices::ArpEntry> = devices::parse_neigh_output(&neigh_output)
@@ -1728,7 +1801,7 @@ async fn resolve_device_info_for_macs(macs: HashSet<String>) -> HashMap<String, 
             entries
                 .iter()
                 .filter(|entry| entry.ip.contains(':'))
-                .map(|entry| entry.ip.clone())
+                .map(|entry| (entry.ip.clone(), entry.interface.clone()))
                 .collect(),
         );
     }
@@ -1737,7 +1810,8 @@ async fn resolve_device_info_for_macs(macs: HashSet<String>) -> HashMap<String, 
     let arp_ipv6: HashMap<String, String> = arp_ipv6_candidates
         .iter()
         .filter_map(|(mac, candidates)| {
-            devices::pick_ipv6(candidates.iter().map(|s| s.as_str())).map(|ip| (mac.clone(), ip))
+            devices::pick_ipv6(candidates.iter().map(|(ip, _)| ip.as_str()))
+                .map(|ip| (mac.clone(), ip))
         })
         .collect();
 
@@ -1772,6 +1846,7 @@ async fn resolve_device_info_for_macs(macs: HashSet<String>) -> HashMap<String, 
         let ipv6_link_local_only =
             ipv6.is_none() && arp_ipv6_candidates.get(mac).is_some_and(|c| !c.is_empty());
         let arp_interface = arp_iface.get(mac).cloned();
+        let ipv6_neighbors = arp_ipv6_candidates.remove(mac).unwrap_or_default();
         result.insert(
             mac.clone(),
             DeviceNetInfo {
@@ -1779,6 +1854,7 @@ async fn resolve_device_info_for_macs(macs: HashSet<String>) -> HashMap<String, 
                 ipv6,
                 ipv6_link_local_only,
                 arp_interface,
+                ipv6_neighbors,
             },
         );
     }
@@ -2583,17 +2659,19 @@ config rule 'pp_a_v6'
         let mut cfgs = parse_all(dir.path(), &arena, &["firewall", "dhcp"])
             .await
             .unwrap();
-        let dev: HashMap<String, String> = device_ipv6
+        // V6_FW's rule forwards into "lan".
+        let target = |mac: &str| (mac.to_string(), "lan".to_string());
+        let dev: HashMap<V6Target, String> = device_ipv6
             .iter()
-            .map(|(m, a)| (m.to_string(), a.to_string()))
+            .map(|(m, a)| (target(m), a.to_string()))
             .collect();
-        let hid: HashMap<String, String> = hostids
+        let hid: HashMap<V6Target, String> = hostids
             .iter()
-            .map(|(m, s)| (m.to_string(), s.to_string()))
+            .map(|(m, s)| (target(m), s.to_string()))
             .collect();
-        let rec: HashMap<String, (Ipv6Addr, u8)> = recombine
+        let rec: HashMap<V6Target, (Ipv6Addr, u8)> = recombine
             .iter()
-            .map(|(m, p)| (m.to_string(), (p.parse().unwrap(), 64)))
+            .map(|(m, p)| (target(m), (p.parse().unwrap(), 64)))
             .collect();
         let changed = rewrite_v6_dest_ips(&mut cfgs, &dev, &hid, &rec).unwrap();
         dump_all(dir.path(), cfgs).await.unwrap();
@@ -2656,6 +2734,34 @@ config rule 'pp_a_v6'
         // Device offline and no hostid → rule left as-is rather than wiped.
         let (changed, content) = rewrite_fixture(V6_FW, "2001:db8:9999::", &[], &[]).await;
         assert_eq!(changed, 0);
+        assert!(content.contains("option dest_ip '2001:db8:abcd:0:dead:beef:0:50'"));
+    }
+
+    /// The same MAC's forward into another zone is another device's.
+    #[tokio::test]
+    async fn reconcile_resolves_each_rule_in_its_own_zone() {
+        let guest_rule = V6_FW
+            .split("config rule 'pp_a_v6'")
+            .nth(1)
+            .unwrap()
+            .replace("'lan'", "'vlan_guest'")
+            .replace("_pp_id 'a'", "_pp_id 'b'");
+        let fw = format!("{V6_FW}\nconfig rule 'pp_b_v6'{guest_rule}");
+        let (changed, content) = rewrite_fixture(
+            &fw,
+            "2001:db8:9999::",
+            &[("AA:AA:AA:AA:AA:AA", "2001:db8:9999::abcd")],
+            &[],
+        )
+        .await;
+        assert_eq!(changed, 1);
+        assert_eq!(
+            content
+                .matches("option dest_ip '2001:db8:9999::abcd'")
+                .count(),
+            1,
+            "{content}"
+        );
         assert!(content.contains("option dest_ip '2001:db8:abcd:0:dead:beef:0:50'"));
     }
 
@@ -3557,6 +3663,7 @@ config rule 'pp_v6only_v6'
         .unwrap();
         let networks = vec![ProfileNetwork {
             vlan: 1,
+            interface: "lan".into(),
             device: "br-lan.1".into(),
             name: "Admin".into(),
             address: Some("192.168.1.1/24".parse().unwrap()),
@@ -3668,6 +3775,7 @@ config rule 'pp_v6only_v6'
     fn a_ports_profile_comes_from_its_address_else_its_zone() {
         let networks = vec![ProfileNetwork {
             vlan: 1,
+            interface: "lan".into(),
             device: "br-lan.1".into(),
             name: "Admin".into(),
             address: Some("192.168.1.1/24".parse().unwrap()),
@@ -3691,8 +3799,72 @@ config rule 'pp_v6only_v6'
                 ipv6: None,
                 ipv6_link_local_only: false,
                 arp_interface: None,
+                ipv6_neighbors: Vec::new(),
             },
         )])
+    }
+
+    #[test]
+    fn a_fallback_address_comes_from_the_bridge_and_prefix() {
+        let info = DeviceNetInfo {
+            ipv6_neighbors: vec![
+                ("2001:db8:1::66".into(), "br-lan.20".into()),
+                ("2001:db8:20::5".into(), "br-lan.1".into()),
+                ("fe80::1".into(), "br-lan.1".into()),
+                ("2001:db8:1::50".into(), "br-lan.1".into()),
+            ],
+            ..offline_device().remove("AA:BB:CC:DD:EE:FF").unwrap()
+        };
+        let lan: (Ipv6Addr, u8) = ("2001:db8:1::".parse().unwrap(), 64);
+        let guest: (Ipv6Addr, u8) = ("2001:db8:20::".parse().unwrap(), 64);
+        assert_eq!(
+            info.ipv6_on("br-lan.1", &[lan]).as_deref(),
+            Some("2001:db8:1::50")
+        );
+        assert_eq!(info.ipv6_on("br-lan.20", &[guest]), None);
+    }
+
+    #[test]
+    fn a_scoped_endpoint_never_falls_back_to_another_profiles_address() {
+        let assignments = vec![("br-lan.1".into(), "2001:db8:1::".parse().unwrap(), 64)];
+        let guest = "2001:db8:20::50";
+        assert_eq!(
+            published_ipv6_endpoint(None, Some(guest), &assignments),
+            None
+        );
+        let admin = "2001:db8:1::50";
+        assert_eq!(
+            published_ipv6_endpoint(Some(admin.parse().unwrap()), Some(guest), &assignments)
+                .as_deref(),
+            Some(admin)
+        );
+        assert_eq!(
+            published_ipv6_endpoint(None, Some(guest), &[]).as_deref(),
+            Some(guest)
+        );
+    }
+
+    #[test]
+    fn validate_rejects_new_v6_intent_without_a_scoped_destination() {
+        let info = DeviceNetInfo {
+            ipv6: Some("2001:db8:1::50".into()),
+            ipv6_neighbors: vec![("2001:db8:1::50".into(), "br-lan.1".into())],
+            ..offline_device().remove("AA:BB:CC:DD:EE:FF").unwrap()
+        };
+        let current_prefix = ("2001:db8:2::".parse().unwrap(), 64);
+        let resolved = info.ipv6_on("br-lan.1", &[current_prefix]);
+        let dest = v6_dest(None, resolved.as_deref(), None);
+        let port = make_port("new", false, true);
+        let err = validate_v6_destination(&port, dest.as_deref()).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::MissingDeviceAddress);
+
+        let kept = v6_dest(None, resolved.as_deref(), Some("2001:db8:1::50"));
+        validate_v6_destination(&port, kept.as_deref()).unwrap();
+        let disabled = PublishedPortInput {
+            enabled: false,
+            ..port
+        };
+        validate_v6_destination(&disabled, None).unwrap();
     }
 
     #[test]

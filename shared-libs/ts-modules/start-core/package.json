@@ -103,7 +103,6 @@
   },
   "homepage": "https://github.com/Start9Labs/start-technologies#readme",
   "dependencies": {
-    "@iarna/toml": "^3.0.0",
     "@noble/curves": "^1.9.7",
     "@noble/hashes": "^1.8.0",
     "cbor-web": "^8.1.0",
