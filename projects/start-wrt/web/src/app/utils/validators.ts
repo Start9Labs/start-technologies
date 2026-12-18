@@ -112,6 +112,16 @@ export class CustomValidators {
       upstream.includes(control.value) ? { upstreamSubnet: true } : null
   }
 
+  static upstreamNetwork(allowIpv6: () => boolean): ValidatorFn {
+    return ({ value }: AbstractControl): ValidationErrors | null => {
+      if (!value?.trim() || isPrivateIpv4Network(value)) return null
+      if (allowIpv6()) {
+        return isUniqueLocalNetwork(value) ? null : { upstreamNetwork6: true }
+      }
+      return { upstreamNetwork: true }
+    }
+  }
+
   static duplicateName(existing: string[]): ValidatorFn {
     const names = new Set(existing.map(n => n.trim().toLowerCase()))
     return (control: AbstractControl): ValidationErrors | null => {
@@ -187,6 +197,33 @@ export function overlappingSubnets(
       ({ base, mask }) =>
         (toInt(`${first}.${second}.${third}.0`) & mask) >>> 0 === base,
     ),
+  )
+}
+
+/** An RFC 1918 network or address, such as `192.168.8.0/24`. */
+export function isPrivateIpv4Network(network: string): boolean {
+  const [address = '', length = '32', ...rest] = network.trim().split('/')
+  const prefix = Number(length)
+  if (rest.length || !isValidIpv4(address) || !/^\d+$/.test(length))
+    return false
+  if (prefix > 32) return false
+  const [a, b] = address.split('.').map(Number)
+  return (
+    (a === 10 && prefix >= 8) ||
+    (a === 172 && b! >= 16 && b! <= 31 && prefix >= 12) ||
+    (a === 192 && b === 168 && prefix >= 16)
+  )
+}
+
+function isUniqueLocalNetwork(network: string): boolean {
+  const [address = '', length = '128', ...rest] = network.trim().split('/')
+  return (
+    !rest.length &&
+    /^\d+$/.test(length) &&
+    Number(length) >= 7 &&
+    Number(length) <= 128 &&
+    /^f[cd][0-9a-f]{0,2}:[0-9a-f:]*$/i.test(address) &&
+    address.split('::').length <= 2
   )
 }
 

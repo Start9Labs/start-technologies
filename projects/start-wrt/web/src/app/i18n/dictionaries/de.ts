@@ -610,4 +610,8 @@ export default {
   660: 'Der Server hat einen wiederverwendeten Verbindungs-Handshake abgelehnt; versuchen Sie es erneut',
   661: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
   716: 'Dieses Subnetz wird bereits vom vorgelagerten WAN-Netz verwendet',
+  717: 'Folgende Subnetze nicht über das VPN leiten',
+  718: 'Subnetz hinzufügen',
+  719: 'Geben Sie ein privates IPv4-Netz ein, etwa 192.168.8.0/24',
+  720: 'Geben Sie ein privates IPv4-Netz oder ein lokal eindeutiges IPv6-Netz ein, etwa fd00::/64',
 } satisfies i18n

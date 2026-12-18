@@ -610,4 +610,8 @@ export default {
   660: 'Serwer odrzucił ponownie użyte uzgadnianie połączenia; spróbuj ponownie',
   661: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
   716: 'Ta podsieć jest już używana przez nadrzędną sieć WAN',
+  717: 'Wyłącz następujące podsieci z kierowania przez VPN',
+  718: 'Dodaj podsieć',
+  719: 'Wpisz prywatną sieć IPv4, np. 192.168.8.0/24',
+  720: 'Wpisz prywatną sieć IPv4 lub unikalną lokalną sieć IPv6, np. fd00::/64',
 } satisfies i18n
