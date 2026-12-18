@@ -12,7 +12,28 @@ name: Build
         description: Developer signing key
         required: false
 jobs:
+  Check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout services repository
+        uses: https://github.com/actions/checkout@v6
+        with:
+          submodules: recursive
+      - name: Install package dependencies
+        id: dependencies
+        uses: https://github.com/Start9Labs/start-technologies/.github/actions/install-package-deps@master
+      - name: Install start-cli
+        uses: https://github.com/Start9Labs/start-technologies/.github/actions/install-start-cli@master
+        with:
+          channel: ${{ steps.dependencies.outputs.start-cli-channel }}
+      - name: Typecheck, lint, test, check formatting and bundle
+        run: make javascript/index.js FORMAT='npx prettier --config node_modules/@start9labs/start-sdk/prettier.config.json --check startos'
+        shell: bash
   DiscoverMatrix:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.discover.outputs.matrix }}

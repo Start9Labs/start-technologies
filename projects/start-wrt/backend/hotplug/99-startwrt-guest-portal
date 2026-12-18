@@ -1,0 +1,5 @@
+#!/bin/sh
+# Points router.lan at the LAN address while a package install awaits adoption.
+[ "$ACTION" = "ifup" -o "$ACTION" = "ifupdate" ] && [ "$INTERFACE" = "lan" ] && {
+    /usr/bin/startwrt-cli guest-portal 2>/dev/null &
+}
