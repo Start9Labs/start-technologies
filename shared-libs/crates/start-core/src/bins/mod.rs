@@ -51,6 +51,11 @@ pub fn set_locale_from_env() {
 }
 
 pub fn set_locale(lang: &str) {
+    let lang = if lang.is_empty() || crate::is_c_locale(lang) {
+        "en_US"
+    } else {
+        lang
+    };
     rust_i18n::set_locale(
         crate::best_locale(lang, rust_i18n::available_locales!()).unwrap_or(lang),
     );
@@ -314,5 +319,16 @@ fn export_manpages(command: clap::Command, dir: &str) {
             .collect::<Vec<_>>()
             .join("\n");
         std::fs::write(path, format!("{page}\n")).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn no_language_is_english() {
+        for lang in ["", "C", "C.utf8", "POSIX"] {
+            super::set_locale(lang);
+            assert_eq!(&*rust_i18n::locale(), "en_US", "{lang:?}");
+        }
     }
 }
