@@ -268,6 +268,7 @@ done
 /etc/init.d/uhttpd restart 2>/dev/null
 # A reinstall resumes the adopted configuration with StartWRT's state, identity and CA.
 if [ -n "$$adopted" ]; then
+	/usr/bin/startwrt-cli release-dns || echo 'startwrt: could not restore upstream DNS' >&2
 	touch $$removing
 	# The next install saves the two files this removal put back.
 	rm -f $$snapshot/uhttpd $$snapshot/luci
@@ -311,22 +312,7 @@ if [ -n "$$adopted" ]; then
 		wifi up
 	/etc/init.d/startwrt-smartdns stop 2>/dev/null
 	/etc/init.d/startwrt-smartdns disable 2>/dev/null
-	# The profile instances forward to SmartDNS, which stops with the package.
-	# Adoption disabled the stock service.
 	[ -x /etc/init.d/smartdns ] && /etc/init.d/smartdns enable 2>/dev/null
-	set -f
-	for section in $$(uci -q show dhcp | sed -n 's/^dhcp\.\(dns_[^.=]*\)=dnsmasq$$/\1/p'); do
-		for server in $$(uci -q get dhcp.$$section.server); do
-			case $$server in
-			127.0.0.1#*)
-				uci -q del_list dhcp.$$section.server="$$server"
-				uci -q delete dhcp.$$section.noresolv
-				;;
-			esac
-		done
-	done
-	set +f
-	uci -q commit dhcp
 	find /usr/share/nftables.d -name '*startwrt*' -exec rm -f {} \;
 fi
 rm -f /tmp/dnsmasq.d/startwrt-guest.conf /tmp/dnsmasq.*.d/startwrt-guest.conf
