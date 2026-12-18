@@ -62,6 +62,7 @@ export interface ProfileDialogData {
   otherProfiles: SecurityProfile[]
   outboundVpns: Array<{ interface: string; label: string }>
   usedSubnets: number[]
+  upstreamSubnets: number[]
   subnetBase: { firstOctet: number; secondOctet: number }
   hasStaticIpsInSubnet?: boolean
   scheduleWindows?: ScheduleWindow[]
@@ -356,6 +357,8 @@ function nonEmptyList(control: AbstractControl): ValidationErrors | null {
       ipv4: 'Enter a valid IPv4 address',
       duplicateName: 'A profile with this name already exists',
       duplicateSubnet: 'This subnet is already in use by another profile',
+      upstreamSubnet:
+        'This subnet is already in use by the upstream WAN network',
       subnetLocked:
         'Cannot change subnet while devices have static IP reservations in this subnet',
       ipv4List:
@@ -399,6 +402,7 @@ class AddProfile {
   private readonly builder = inject(NonNullableFormBuilder)
   private readonly existing = this.context.data.existing
   private readonly usedSubnets = this.context.data.usedSubnets
+  private readonly upstreamSubnets = this.context.data.upstreamSubnets
   private readonly dnsConfig = this.parseDnsOverride()
   private readonly dialogs = inject(TuiResponsiveDialogService)
 
@@ -426,6 +430,7 @@ class AddProfile {
         Validators.min(0),
         Validators.max(254),
         CustomValidators.duplicateSubnet(this.usedSubnets),
+        CustomValidators.upstreamSubnet(this.upstreamSubnets),
       ],
     ],
     outboundType: [this.getOutboundType()],
@@ -588,7 +593,8 @@ class AddProfile {
       return parseInt(this.existing.gateway_ip.split('.')[2], 10)
     }
     for (let i = 1; i <= 254; i++) {
-      if (!this.usedSubnets.includes(i)) return i
+      if (!this.usedSubnets.includes(i) && !this.upstreamSubnets.includes(i))
+        return i
     }
     return 1
   }

@@ -609,4 +609,5 @@ export default {
   659: 'Diese Verbindung wurde für einen anderen Endpunkt signiert',
   660: 'Der Server hat einen wiederverwendeten Verbindungs-Handshake abgelehnt; versuchen Sie es erneut',
   661: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
+  716: 'Dieses Subnetz wird bereits vom vorgelagerten WAN-Netz verwendet',
 } satisfies i18n

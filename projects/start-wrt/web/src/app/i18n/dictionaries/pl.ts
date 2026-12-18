@@ -609,4 +609,5 @@ export default {
   659: 'To połączenie zostało podpisane dla innego punktu końcowego',
   660: 'Serwer odrzucił ponownie użyte uzgadnianie połączenia; spróbuj ponownie',
   661: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
+  716: 'Ta podsieć jest już używana przez nadrzędną sieć WAN',
 } satisfies i18n
