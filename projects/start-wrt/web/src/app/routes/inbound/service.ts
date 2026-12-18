@@ -6,6 +6,7 @@ import {
   VpnServerPeer,
   VpnServerPeerAddResponse,
 } from 'src/app/services/api/api.service'
+import { DevicesApiService } from 'src/app/routes/devices/service'
 import { FormService } from 'src/app/services/form.service'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 
@@ -16,9 +17,12 @@ export type {
   VpnServerPeerAddResponse,
 }
 
+const DEVICES_TIMEOUT_MS = 10_000
+
 @Injectable()
 export class InboundService extends FormService<VpnServer[]> {
   private readonly api = inject(ApiService)
+  private readonly devices = inject(DevicesApiService)
   private readonly i18n = inject(i18nPipe)
 
   async load() {
@@ -28,8 +32,22 @@ export class InboundService extends FormService<VpnServer[]> {
 
   async store() {}
 
+  /** Device addresses are best effort; the router rejects a reserved address. */
+  async usedIps({ server_address, peers }: VpnServer): Promise<string[]> {
+    const devices = await this.devices.get(DEVICES_TIMEOUT_MS).catch(e => {
+      console.error(e)
+      return []
+    })
+
+    return [
+      server_address,
+      ...devices.map(d => d.ipv4),
+      ...peers.map(p => p.ip),
+    ].filter(ip => ip != null)
+  }
+
   async setServer(profile: string, config: VpnServerConfig) {
-    await this.actions.run(
+    return this.actions.run(
       async () => {
         await this.api.vpnServerSet({ profile, config })
         this.refresh()

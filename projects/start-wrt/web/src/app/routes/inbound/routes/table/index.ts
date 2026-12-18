@@ -23,7 +23,6 @@ import {
   CLIENT_CONFIG,
   ClientConfigData,
 } from 'src/app/routes/inbound/routes/client/dialog-config'
-import { DevicesApiService } from 'src/app/routes/devices/service'
 import {
   ApiService,
   ProfileId,
@@ -183,7 +182,6 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 export default class InboundTable {
   private readonly api = inject(ApiService)
   private readonly router = inject(Router)
-  private readonly devices = inject(DevicesApiService)
   protected readonly dialogs = inject(TuiResponsiveDialogService)
   protected readonly service = inject(InboundService)
   private readonly i18n = inject(i18nPipe)
@@ -250,13 +248,8 @@ export default class InboundTable {
   }
 
   private async addFirstClient(profile: string, listenPort: number) {
-    const [devices, server] = await Promise.all([
-      this.devices.get(),
-      this.waitForServer(listenPort),
-    ])
-
-    const deviceIps = devices.map(d => d.ipv4).filter(Boolean) as string[]
-    const usedIps = [...new Set([server.server_address, ...deviceIps])]
+    const server = await this.waitForServer(listenPort)
+    const usedIps = await this.service.usedIps(server)
 
     this.dialogs
       .open<VpnServerPeer>(ADD_CLIENT, {
@@ -326,14 +319,14 @@ export default class InboundTable {
         },
       })
       .subscribe(async response => {
-        await this.service.setServer(response.profile, {
+        const saved = await this.service.setServer(response.profile, {
           label: response.label,
           enabled: response.enabled,
           listen_port: response.listen_port,
           endpoint: response.endpoint,
         })
 
-        if (!isEdit) {
+        if (saved && !isEdit) {
           this.addFirstClient(response.profile, response.listen_port)
         }
       })

@@ -337,8 +337,8 @@ export class LiveApiService extends ApiService {
     return this.rpc.streams.system.logsFollow({}, options)
   }
 
-  async devicesList(): Promise<DeviceFromApi[]> {
-    return this.rpc.request({ method: 'devices.list', params: {} })
+  async devicesList(timeout?: number): Promise<DeviceFromApi[]> {
+    return this.rpc.request({ method: 'devices.list', params: {}, timeout })
   }
 
   async devicesUpdate(params: DeviceUpdateReq): Promise<null> {
