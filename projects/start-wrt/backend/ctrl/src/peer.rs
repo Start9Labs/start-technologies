@@ -8,7 +8,6 @@ use uciedit::{Arena, Configs};
 
 use crate::vpn_server::UciVpnServer;
 use crate::wan::WAN_INTERFACE;
-use crate::ServerContext;
 
 /// `192.168.0.23 (Admin profile)`, or the bare address when its network is
 /// unknown.
@@ -67,7 +66,7 @@ fn network_label(cfgs: &Configs, device: &str) -> Option<String> {
             .ok()
             .map(|iface| iface.device)
     };
-    let profiles = crate::profiles::list_config(ServerContext::default(), cfgs).ok()?;
+    let profiles = crate::profiles::list_config(cfgs).ok()?;
     let profile_name = |interface: &str| {
         profiles
             .iter()

@@ -1,5 +1,5 @@
 import type { RPCErrorDetails, RPCResponse } from '../types/rpc.types'
-import { getRpcErrorMessage } from '../util/rpc.util'
+import { getRpcErrorDetails, getRpcErrorMessage } from '../util/rpc.util'
 
 export class RpcError {
   constructor(
@@ -9,4 +9,6 @@ export class RpcError {
 
   readonly code = this.error.code
   readonly message = `RPC ERROR: ${getRpcErrorMessage(this.error)}`
+  /** The server's explanation, without the error kind. */
+  readonly details = getRpcErrorDetails(this.error.data)
 }

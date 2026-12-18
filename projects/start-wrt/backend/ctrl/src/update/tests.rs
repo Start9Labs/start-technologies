@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::Router;
@@ -11,9 +13,9 @@ use startos::util::serde::Base64;
 use super::*;
 use crate::progress::Progress;
 
-const FIRMWARE: &[u8] = b"firmware fixture";
+pub(crate) const FIRMWARE: &[u8] = b"firmware fixture";
 
-async fn asset(urls: Vec<reqwest::Url>) -> RegistryAsset<Blake3Commitment> {
+pub(crate) async fn asset(urls: Vec<reqwest::Url>) -> RegistryAsset<Blake3Commitment> {
     let commitment = Blake3Commitment {
         hash: Base64(*blake3::hash(FIRMWARE).as_bytes()),
         size: FIRMWARE.len() as u64,
@@ -235,6 +237,16 @@ async fn firmware_download_rejects_invalid_commitments_and_unavailable_mirrors()
         .is_err());
 }
 
+#[test]
+fn marker_carries_the_access_point_choice() {
+    assert_eq!(parse_marker("1.3.1"), ("1.3.1".into(), false));
+    assert_eq!(parse_marker("1.3.1\n"), ("1.3.1".into(), false));
+    assert_eq!(
+        parse_marker("1.3.1\naccess-points\n"),
+        ("1.3.1".into(), true)
+    );
+}
+
 #[tokio::test]
 async fn revocation_closes_legacy_update_progress_while_update_is_active() {
     use startos::middleware::auth::signature::SignatureAuthorizationContext;
@@ -341,4 +353,186 @@ async fn streamed_progress_ends_with_the_update_result() {
         snapshots.last().unwrap().as_ref().unwrap().overall,
         Progress::Complete(false)
     );
+}
+
+#[test]
+fn only_a_marker_for_the_version_booted_asks_for_the_access_points() {
+    assert!(requests_access_points("1.3.1\naccess-points\n", "1.3.1"));
+    assert!(!requests_access_points("1.3.1\naccess-points\n", "1.3.0"));
+    assert!(!requests_access_points("1.3.1\n", "1.3.1"));
+}
+
+async fn serve(router: Router) -> (String, NonDetachingJoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let task = NonDetachingJoinHandle::from(tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    }));
+    (base, task)
+}
+
+#[tokio::test]
+async fn a_mirror_that_stops_sending_fails_the_download() {
+    let (base, _server) = serve(Router::new().route(
+        "/firmware",
+        get(|| async {
+            let partial = futures_util::stream::once(async {
+                Ok::<_, std::io::Error>(axum::body::Bytes::from_static(&FIRMWARE[..4]))
+            });
+            axum::body::Body::from_stream(partial.chain(futures_util::stream::pending()))
+        }),
+    ))
+    .await;
+    let asset = asset(vec![format!("{base}/firmware").parse().unwrap()]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("firmware.bin");
+    let client = firmware_client(Duration::from_millis(200)).unwrap();
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        download_firmware(&client, &asset, &path, |_| {}),
+    )
+    .await
+    .expect("an idle mirror must fail the download");
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn a_slow_mirror_that_keeps_sending_completes_the_download() {
+    let (base, _server) = serve(Router::new().route(
+        "/firmware",
+        get(|| async {
+            let trickle = futures_util::stream::iter(FIRMWARE.chunks(1)).then(|byte| async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                Ok::<_, std::io::Error>(axum::body::Bytes::from_static(byte))
+            });
+            axum::body::Body::from_stream(trickle)
+        }),
+    ))
+    .await;
+    let asset = asset(vec![format!("{base}/firmware").parse().unwrap()]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("firmware.bin");
+    let client = firmware_client(Duration::from_millis(500)).unwrap();
+    download_firmware(&client, &asset, &path, |_| {})
+        .await
+        .unwrap();
+    asset.commitment.verify_file(&path).await.unwrap();
+}
+
+fn exits_with(code: u8) -> Command {
+    let mut sysupgrade = Command::new("sh");
+    sysupgrade.args(["-c", &format!("exit {code}")]);
+    sysupgrade
+}
+
+struct Pending {
+    _dir: tempfile::TempDir,
+    marker: std::path::PathBuf,
+    lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Pending {
+    fn new() -> (Self, OwnedMutexGuard<()>) {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("pending-update");
+        std::fs::write(&marker, "1.5.0").unwrap();
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let in_flight = lock.clone().try_lock_owned().unwrap();
+        (
+            Self {
+                _dir: dir,
+                marker,
+                lock,
+            },
+            in_flight,
+        )
+    }
+
+    fn assert_handed_off(&self, handed_off: bool) {
+        assert_eq!(self.marker.exists(), handed_off, "marker kept");
+        assert_eq!(self.lock.try_lock().is_err(), handed_off, "lock held");
+    }
+}
+
+fn stopping_after(delay: Duration) -> (CancellationToken, NonDetachingJoinHandle<()>) {
+    let shutdown = CancellationToken::new();
+    let stop = shutdown.clone();
+    let task = NonDetachingJoinHandle::from(tokio::spawn(async move {
+        tokio::time::sleep(delay).await;
+        stop.cancel();
+    }));
+    (shutdown, task)
+}
+
+#[tokio::test]
+async fn a_lost_ubusd_during_shutdown_is_a_hand_off() {
+    let shutdown = CancellationToken::new();
+    shutdown.cancel();
+    let (pending, in_flight) = Pending::new();
+    run_sysupgrade(exits_with(246), &pending.marker, in_flight, &shutdown)
+        .await
+        .unwrap();
+    pending.assert_handed_off(true);
+
+    let (shutdown, _stop) = stopping_after(HANDOFF_GRACE / 4);
+    let (pending, in_flight) = Pending::new();
+    run_sysupgrade(exits_with(246), &pending.marker, in_flight, &shutdown)
+        .await
+        .unwrap();
+    pending.assert_handed_off(true);
+}
+
+#[tokio::test]
+async fn a_lost_ubusd_without_shutdown_is_reported_after_the_grace() {
+    let shutdown = CancellationToken::new();
+    let (pending, in_flight) = Pending::new();
+    let started = tokio::time::Instant::now();
+    let error = run_sysupgrade(exits_with(246), &pending.marker, in_flight, &shutdown)
+        .await
+        .unwrap_err();
+    assert!(started.elapsed() >= HANDOFF_GRACE);
+    assert!(
+        error
+            .to_string()
+            .contains("sysupgrade exited with code 246"),
+        "{error}"
+    );
+    pending.assert_handed_off(false);
+}
+
+#[tokio::test]
+async fn a_zero_exit_is_a_hand_off() {
+    let (pending, in_flight) = Pending::new();
+    run_sysupgrade(
+        exits_with(0),
+        &pending.marker,
+        in_flight,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    pending.assert_handed_off(true);
+}
+
+#[tokio::test]
+async fn a_rejection_is_reported_at_once_and_frees_the_next_update() {
+    for code in [1, 248] {
+        let stopped = CancellationToken::new();
+        stopped.cancel();
+        for shutdown in [&CancellationToken::new(), &stopped] {
+            let (pending, in_flight) = Pending::new();
+            let started = tokio::time::Instant::now();
+            let error = run_sysupgrade(exits_with(code), &pending.marker, in_flight, shutdown)
+                .await
+                .unwrap_err();
+            assert!(started.elapsed() < HANDOFF_GRACE);
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("sysupgrade exited with code {code}")),
+                "{error}"
+            );
+            pending.assert_handed_off(false);
+        }
+    }
 }

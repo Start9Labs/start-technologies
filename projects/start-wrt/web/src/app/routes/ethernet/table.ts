@@ -235,7 +235,7 @@ export class EthernetTable {
     const summary = trunk
       ? fill(
           this.i18n.transform(
-            'Every security profile will be sent to {port} as a tagged VLAN, and a managed switch connected to it decides which profile each of its own ports belongs to. Anyone who can log in to the switch can reach every profile, so protect its password and finish its VLAN setup before connecting it.',
+            'Every security profile will be sent to {port} as a tagged VLAN, and a managed switch connected to it decides which profile each of its own ports belongs to. A StartWRT access point can also connect here, directly or through the switch. Anyone who can log in to the switch can reach every profile, so protect its password and finish its VLAN setup before connecting it.',
           ),
           { port: item.name },
         )

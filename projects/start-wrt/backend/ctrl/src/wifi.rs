@@ -1899,7 +1899,7 @@ async fn wait_for_radio_setup() {
     }
 }
 
-async fn inside_window(uci_root: &Path) -> Result<bool, Error> {
+pub(crate) async fn inside_window(uci_root: &Path) -> Result<bool, Error> {
     let windows = parse_windows(&read_blackout_windows(uci_root).await?);
     let (day, minute) = crate::profiles::chrono_now().await;
     Ok(windows_contain_now(&windows, day, minute))
@@ -1920,14 +1920,13 @@ async fn apply_blackout_locked(uci_root: &Path) -> Result<bool, Error> {
     } else {
         read_enabled_radios(uci_root).await?
     };
-    let action = match settled_wireless_status().await {
-        Some(radios) => radio_action(&radios, inside, &enabled),
-        None => inside.then_some("down"),
-    };
-    if let Some(action) = action {
-        crate::run_quiet_async(tokio::process::Command::new("wifi").arg(action))
-            .await
-            .map_err(|e| Error::new(eyre!("wifi {action}: {e}"), ErrorKind::Network))?;
+    let radios = settled_wireless_status().await;
+    if let Some(action) = blackout_action(radios.as_ref(), inside, &enabled)? {
+        crate::run_quiet_checked(
+            tokio::process::Command::new("wifi").arg(action),
+            ErrorKind::Network,
+        )
+        .await?;
     }
     Ok(inside)
 }
@@ -1999,6 +1998,23 @@ async fn settled_wireless_status() -> Option<BTreeMap<String, RadioStatus>> {
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
     wireless_status().await
+}
+
+/// An unreadable radio state cannot confirm that enabled radios resumed.
+fn blackout_action(
+    radios: Option<&BTreeMap<String, RadioStatus>>,
+    inside: bool,
+    enabled: &BTreeSet<String>,
+) -> Result<Option<&'static str>, Error> {
+    match radios {
+        Some(radios) => Ok(radio_action(radios, inside, enabled)),
+        None if inside => Ok(Some("down")),
+        None if enabled.is_empty() => Ok(None),
+        None => Err(Error::new(
+            eyre!("could not read the state of enabled Wi-Fi radios"),
+            ErrorKind::Network,
+        )),
+    }
 }
 
 /// Enablement comes from UCI; blackout saves can leave netifd's config stale.
@@ -2301,6 +2317,17 @@ mod tests {
     fn test_radio_action_new_enabled_radio() {
         let enabled = enabled_radios(&["radio0"]);
         assert_eq!(radio_action(&BTreeMap::new(), false, &enabled), Some("up"));
+    }
+
+    #[test]
+    fn blackout_resume_requires_observing_enabled_radios() {
+        let enabled = enabled_radios(&["radio0"]);
+        assert!(blackout_action(None, false, &enabled).is_err());
+        assert_eq!(blackout_action(None, true, &enabled).unwrap(), Some("down"));
+        assert_eq!(
+            blackout_action(None, false, &BTreeSet::new()).unwrap(),
+            None
+        );
     }
 
     #[test]

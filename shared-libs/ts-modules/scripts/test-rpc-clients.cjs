@@ -2339,6 +2339,58 @@ function wrtMockOverrides() {
   ])
 }
 
+test('WRT mock adoption replaces only an out-of-contact configuration and keeps its assignments', async () => {
+  const { load } = harness(wrtMockOverrides())
+  const mock = Object.create(
+    load('projects/start-wrt/web/src/app/services/api/mock-api.service.ts')
+      .MockApiService.prototype,
+  )
+  const saved = {
+    name: 'shed',
+    mgmtAddress: '10.42.2.2',
+    generationApplied: 2,
+    live: false,
+    ports: { eth0: 100, eth2: null },
+  }
+  const live = { name: 'attic', mgmtAddress: '10.42.3.2', live: true }
+  mock.mockAccessPoints = [saved, live]
+  mock.mockCandidates = [{ address: 'candidate', accessPointKey: 'new-key' }]
+  const adopt = name =>
+    mock.accessPointAdopt({ name, address: 'candidate', secret: 'fixture' })
+
+  await assert.rejects(adopt(live.name), { code: 53 })
+  await adopt(saved.name)
+
+  const list = await mock.accessPointList()
+  assert.equal(list.length, 2)
+  assert.equal(list.find(ap => ap.name === live.name).live, true)
+  const adopted = list.find(ap => ap.name === saved.name)
+  assert.equal(adopted.mgmtAddress, saved.mgmtAddress)
+  assert.equal(adopted.ports.eth0, 100)
+  assert.equal(adopted.ports.eth2, null)
+  assert.equal(adopted.publicKey, 'new-key')
+  assert.equal(adopted.generationApplied, 0)
+})
+
+test('WRT mock adoption does not reuse an occupied management address', async () => {
+  const { load } = harness(wrtMockOverrides())
+  const mock = Object.create(
+    load('projects/start-wrt/web/src/app/services/api/mock-api.service.ts')
+      .MockApiService.prototype,
+  )
+  mock.mockAccessPoints = [{ name: 'attic', mgmtAddress: '10.42.3.2' }]
+  mock.mockCandidates = [{ address: 'candidate', accessPointKey: 'new-key' }]
+
+  await mock.accessPointAdopt({
+    name: 'new',
+    address: 'candidate',
+    secret: 'fixture',
+  })
+
+  const list = await mock.accessPointList()
+  assert.equal(new Set(list.map(ap => ap.mgmtAddress)).size, 2)
+})
+
 test('WRT mock mutations resolve nullable partial profile queries into full LAN references', async () => {
   const { load } = harness(wrtMockOverrides())
   const client = Object.create(
@@ -2717,6 +2769,7 @@ test('WRT mock update and log streams use local typed items without networking',
       .MockApiService.prototype,
   )
   mock.mockSystemInfo = { version: '1.4.0' }
+  mock.mockAccessPoints = []
   const update = await mock.systemUpdate({ targetVersion: '1.5.0' })
   assert.equal(update.initial.target, '1.5.0')
   assert.equal(update.initial.progress, null)
@@ -2751,6 +2804,7 @@ test(
         .MockApiService.prototype,
     )
     mock.mockSystemInfo = { version: '1.4.0' }
+    mock.mockAccessPoints = []
 
     const updateAbort = new AbortController()
     const update = await mock.systemUpdate(
@@ -2984,6 +3038,7 @@ function wrtUpdateObserver(systemUpdate) {
   let updating = false
   Object.assign(service, {
     api: { systemUpdate },
+    updateAccessPoints: () => true,
     updating: Object.assign(() => updating, {
       set: value => {
         updating = value

@@ -947,11 +947,12 @@ pub async fn delete<C: CtrlContext>(
 
     // Resolve the profile interface name before the retry loop so we can
     // use it for ifdown after dump_all succeeds (delete_config consumes the query).
-    let interface_name = {
+    let (interface_name, deleted_vlan) = {
         let arena = Arena::new();
         let cfgs = parse_all(ctx.uci_root(), &arena, &["startwrt"]).await?;
         let lookup = Lookup::parse(ctx.clone(), &cfgs)?;
-        lookup.resolve(&id)?.interface.clone()
+        let resolved = lookup.resolve(&id)?;
+        (resolved.interface.clone(), resolved.vlan_tag)
     };
     let wg_interface_name = format!("wg_{}", interface_name);
 
@@ -991,6 +992,11 @@ pub async fn delete<C: CtrlContext>(
                 return Err(err.into());
             }
             Ok(()) => {
+                if let Err(e) = unassign_access_point_ports(deleted_vlan).await {
+                    tracing::error!(
+                        "Failed to unassign access point ports after profile delete: {e}"
+                    );
+                }
                 if ctx.effectful() {
                     // Regenerate SmartDNS config after UCI dump so the deleted
                     // profile's group is removed.
@@ -1035,6 +1041,29 @@ pub async fn delete<C: CtrlContext>(
             }
         }
     }
+}
+
+/// Unassigns every access point port on a deleted profile's VLAN. A profile
+/// that later takes the tag inherits none of them.
+async fn unassign_access_point_ports(vlan: u16) -> Result<(), Error> {
+    let _guard = crate::access_points::REGISTRY_LOCK.lock().await;
+    let mut registry = crate::access_points::load_registry();
+    if unassign_vlan_ports(&mut registry, vlan) {
+        crate::access_points::persist_registry(&registry).await?;
+    }
+    Ok(())
+}
+
+/// Returns whether any port was on the VLAN.
+fn unassign_vlan_ports(registry: &mut [crate::access_points::AccessPoint], vlan: u16) -> bool {
+    let mut changed = false;
+    for tag in registry.iter_mut().flat_map(|ap| ap.ports.values_mut()) {
+        if *tag == Some(vlan) {
+            *tag = None;
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Returns the reservations and published ports deleted with the profile,
@@ -1254,18 +1283,18 @@ fn delete_config(
 pub async fn list<C: CtrlContext>(ctx: C) -> Result<Vec<ProfileId>, Error> {
     let arena = Arena::new();
     let cfgs = parse_all(ctx.uci_root(), &arena, &["startwrt"]).await?;
-    list_config(ctx, &cfgs)
+    list_config(&cfgs)
 }
 
 /// The VLAN tags of every profile on record.
-fn profile_vlans(ctx: &impl CtrlContext, cfgs: &Configs) -> Result<BTreeSet<u16>, Error> {
-    Ok(list_config(ctx.clone(), cfgs)?
+pub(crate) fn profile_vlans(cfgs: &Configs) -> Result<BTreeSet<u16>, Error> {
+    Ok(list_config(cfgs)?
         .into_iter()
         .map(|id| id.vlan_tag)
         .collect())
 }
 
-pub(crate) fn list_config(_ctx: impl CtrlContext, cfgs: &Configs) -> Result<Vec<ProfileId>, Error> {
+pub(crate) fn list_config(cfgs: &Configs) -> Result<Vec<ProfileId>, Error> {
     let mut found = Vec::new();
     for section in &cfgs["startwrt"].sections {
         let Ok(UciProfile {
@@ -1513,7 +1542,7 @@ pub async fn set<C: CtrlContext>(
             _ => false,
         };
         let restart_ifaces: Vec<String> = if block_changed {
-            let pi: std::collections::HashSet<String> = list_config(ctx.clone(), &cfgs)?
+            let pi: std::collections::HashSet<String> = list_config(&cfgs)?
                 .into_iter()
                 .filter(|p| p.interface != crate::lan::LAN_INTERFACE)
                 .map(|p| p.interface)
@@ -1798,7 +1827,7 @@ fn set_config<C: CtrlContext>(
                 .unwrap_or(false)
         });
         if !has_bridge_vlan {
-            let ports = crate::trunk::trunk_ports(cfgs, bridge_name, &profile_vlans(&ctx, cfgs)?)?
+            let ports = crate::trunk::trunk_ports(cfgs, bridge_name, &profile_vlans(cfgs)?)?
                 .iter()
                 .map(|port| crate::trunk::member(port, true))
                 .collect();
@@ -2025,9 +2054,7 @@ fn create_config(
     }
     // A profile whose VLAN has no bridge-vlan section — Admin on a bridge
     // without VLAN filtering — still owns its tag.
-    for id in list_config(ctx.clone(), cfgs)? {
-        existing_tags.insert(id.vlan_tag);
-    }
+    existing_tags.extend(profile_vlans(cfgs)?);
     let found_bridge = find_lan_bridge(cfgs)?
         .map(|dev| dev.name)
         .ok_or_else(|| Error::new(eyre!("missing LAN bridge"), ErrorKind::MissingLanBridge))?;
@@ -2082,7 +2109,7 @@ fn create_config(
             })
             .next()
             .unwrap_or_default();
-        let trunks = crate::trunk::trunk_ports(cfgs, &found_bridge, &profile_vlans(&ctx, cfgs)?)?;
+        let trunks = crate::trunk::trunk_ports(cfgs, &found_bridge, &profile_vlans(cfgs)?)?;
         cfgs["network"].append(
             &NetworkBridgeVlan {
                 device: found_bridge.clone(),
@@ -2109,7 +2136,7 @@ fn create_config(
         // Transition to VLAN filtering: ensure VLAN 1 exists for existing bridge ports
         ensure_vlan_filtering(cfgs, &found_bridge)?;
         // Create the bridge-vlan so br-lan.<vlan> can exist; only trunks are members
-        let ports = crate::trunk::trunk_ports(cfgs, &found_bridge, &profile_vlans(&ctx, cfgs)?)?
+        let ports = crate::trunk::trunk_ports(cfgs, &found_bridge, &profile_vlans(cfgs)?)?
             .iter()
             .map(|port| crate::trunk::member(port, true))
             .collect();
@@ -2214,7 +2241,7 @@ fn rewrite_firewall(
     wants_access: &[ProfileId],
     remake_zone: bool,
 ) -> Result<(), Error> {
-    let profile_interfaces: BTreeSet<_> = list_config(ctx.clone(), cfgs)?
+    let profile_interfaces: BTreeSet<_> = list_config(cfgs)?
         .into_iter()
         .map(|id| id.interface)
         .collect();
@@ -3252,8 +3279,8 @@ pub struct Lookup {
 }
 
 impl Lookup {
-    pub fn parse<C: CtrlContext>(ctx: C, cfgs: &Configs) -> Result<Self, Error> {
-        let list = list_config(ctx, cfgs)?;
+    pub fn parse<C: CtrlContext>(_ctx: C, cfgs: &Configs) -> Result<Self, Error> {
+        let list = list_config(cfgs)?;
         let system = list.iter().find(|p| p.interface == "lan").cloned();
         Ok(Self {
             list,
@@ -4134,6 +4161,30 @@ mod tests {
     use rpc_toolkit::Context;
 
     use super::*;
+
+    #[test]
+    fn deleting_a_profile_unassigns_only_its_access_point_ports() {
+        use crate::access_points::AccessPoint;
+        let ap = |name: &str, ports: &[(&str, Option<u16>)]| AccessPoint {
+            name: name.into(),
+            ports: ports.iter().map(|(p, t)| (p.to_string(), *t)).collect(),
+            ..Default::default()
+        };
+        let mut registry = vec![
+            ap(
+                "Den",
+                &[("eth0", Some(102)), ("eth2", Some(101)), ("eth3", None)],
+            ),
+            ap("Attic", &[("eth0", Some(102))]),
+        ];
+        assert!(unassign_vlan_ports(&mut registry, 102));
+        assert_eq!(
+            registry[0].ports,
+            ap("", &[("eth0", None), ("eth2", Some(101)), ("eth3", None)]).ports
+        );
+        assert_eq!(registry[1].ports, ap("", &[("eth0", None)]).ports);
+        assert!(!unassign_vlan_ports(&mut registry, 102));
+    }
 
     /// Write a network/dhcp/startwrt fixture, run the config half of the IPv6
     /// heal over it, and hand back what it changed plus the resulting files.
@@ -9772,7 +9823,7 @@ config profile guest
         )
         .unwrap();
 
-        let profiles: BTreeSet<_> = list_config(ctx.clone(), &cfgs)
+        let profiles: BTreeSet<_> = list_config(&cfgs)
             .unwrap()
             .into_iter()
             .map(|id| id.interface)
