@@ -177,10 +177,7 @@ pub fn device_label(mac: &str, fingerprint: Option<&Fingerprint>) -> Option<Stri
 
 // ── Fingerprint capture: dnsmasq dhcp-script hook ──
 
-/// Where the hook script lives. Listed in sysupgrade's keep.d (see
-/// `build/stage-files.sh`), but the daemon rewrites it at every boot anyway
-/// (see [`ensure_dhcp_fingerprint_hook`]), so existing routers converge on
-/// the first boot after an OTA update even without the keep entry.
+/// Listed in `backend/files/lib/upgrade/keep.d/startwrt`; the daemon rewrites it at every boot.
 pub const FINGERPRINT_SCRIPT_PATH: &str = "/etc/startwrt/dhcp-fingerprint.sh";
 
 /// Where the hook appends fingerprint lines. dnsmasq runs inside a procd

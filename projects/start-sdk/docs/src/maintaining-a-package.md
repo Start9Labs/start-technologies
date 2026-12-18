@@ -4,7 +4,7 @@ The rest of this guide is about making _a_ change: which construct to reach for,
 
 ## Branches
 
-A package has one **base branch** — the integration branch its CI is wired to. `master` and `main` are both fine; what matters is that the branch the repo actually uses is the branch its workflows name. `build.yml`'s PR target and `tagAndRelease.yml`'s push trigger both have to point at it, and a package sitting on `main` whose workflows still say `master` silently never builds a PR and never releases. See [Project Structure — .github/workflows/](./project-structure.md#githubworkflows).
+A package has one **base branch** — the integration branch its CI is wired to. `master` and `main` are both fine; what matters is that the branch the repo actually uses is the branch its workflows name. `build.yml`'s PR target and `tagAndRelease.yml`'s push trigger both have to point at it, and a package sitting on `main` whose workflows still say `master` gets neither automatic PR checks nor releases. See [Project Structure — .github/workflows/](./project-structure.md#githubworkflows).
 
 Ordinary work targets the base branch: cut a feature branch, open a pull request, merge, and let the branch be deleted.
 
@@ -116,6 +116,40 @@ gh api repos/<owner>/<repo> --jq '.parent.full_name'
 ```
 
 Do **not** use the manifest's `upstreamRepo` for this. That field points at the upstream _software_ project, which is a different repository from the packaging repo you forked — using it for a fork sync merges an unrelated history.
+
+## The pull request
+
+Put review and testing flags above the summary. End the body with what was verified and what remains to test.
+
+### Flag what needs a close read or a live run
+
+When a change warrants more than a skim — a migration, a health check or a daemon's ready check, the file model, the Dockerfile beyond its tag, a carried patch, anything that runs rather than declares — put an admonition at the very top of the body, above the summary, one line each, and only the ones that apply:
+
+```markdown
+> ⚠️ **Needs a close review** — <the file or two, and what a reviewer should check>
+> 🧪 **Needs live testing** — <the state it needs, and what to watch>
+> ⛔ **Blocked on <issue-url>** — <what the dependency must provide>
+```
+
+Decide which flags apply from the diff and the upstream changes, even when the diff only moves a pin. Link a `⛔` flag to the issue on the dependency's package repo.
+
+### End with a `## Testing` section
+
+Record the typecheck result and whether you built the package. If you skipped a check or build, say why. Then list any remaining runtime checks, including what to exercise for an upstream bump. Give each check one line that names the starting state and expected result. If no live run is needed, write `Not needed — <why>`. Keep the section current as you push.
+
+### Which pull requests need a live test
+
+Run a pull request's package on a StartOS server before merging when:
+
+- its body carries `🧪 Needs live testing`;
+- a `⚠️` in its body names behaviour only a running service shows; or
+- upstream's notes for the bumped range show a migration, a breaking change, or a config or storage change.
+
+Patch bumps, SDK bumps, and mechanical SDK adaptations that typecheck ride on CI unless one of those criteria applies.
+
+Test a `.s9pk` [built from the pull request's head](./project-structure.md#githubworkflows) in the starting state the PR names. For an update, start from the version users will update from, create representative data, then sideload the build. For a fresh-install check, sideload it without a previous install. Check health, data preservation on update, and the runtime behaviour that triggered the test. If the diff touches migrations or backups, back up and restore the package on its own.
+
+Report what passed and what could not be exercised under **Verified / Untested**, including any checks from the PR body that remain untested. Request changes for a regression; report a failure that also occurs on the registry version as a separate package issue.
 
 ## Bumping the SDK
 

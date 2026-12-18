@@ -50,6 +50,12 @@
               "shared-libs/ts-modules/shared/styles/shared.scss",
               "projects/start-os/web/ui/src/styles.scss"
             ],
+            "allowedCommonJsDependencies": [
+              "ansi-to-html",
+              "cbor-web",
+              "deep-equality-data-structures",
+              "qrcode"
+            ],
             "scripts": [],
             "loader": {
               ".md": "text"
@@ -164,6 +170,11 @@
               "shared-libs/ts-modules/shared/styles/shared.scss",
               "projects/start-os/web/setup-wizard/src/styles.scss"
             ],
+            "allowedCommonJsDependencies": [
+              "ansi-to-html",
+              "cbor-web",
+              "deep-equality-data-structures"
+            ],
             "scripts": []
           },
           "configurations": {
@@ -269,6 +280,12 @@
               "shared-libs/ts-modules/shared/styles/shared.scss",
               "projects/start-tunnel/web/src/styles.scss"
             ],
+            "allowedCommonJsDependencies": [
+              "ansi-to-html",
+              "cbor-web",
+              "deep-equality-data-structures",
+              "qrcode"
+            ],
             "scripts": []
           },
           "configurations": {
@@ -368,6 +385,12 @@
               ".html": "text",
               ".svg": "text"
             },
+            "allowedCommonJsDependencies": [
+              "ansi-to-html",
+              "cbor-web",
+              "deep-equality-data-structures",
+              "qrcode"
+            ],
             "scripts": []
           },
           "configurations": {
@@ -463,6 +486,11 @@
               "shared-libs/ts-modules/shared/styles/taiga.scss",
               "shared-libs/ts-modules/shared/styles/shared.scss",
               "projects/brochure-marketplace/src/styles.scss"
+            ],
+            "allowedCommonJsDependencies": [
+              "ansi-to-html",
+              "cbor-web",
+              "deep-equality-data-structures"
             ],
             "scripts": [],
             "loader": {

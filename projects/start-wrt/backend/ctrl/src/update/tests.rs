@@ -266,7 +266,7 @@ async fn revocation_closes_legacy_update_progress_while_update_is_active() {
     let continuations = context.continuations.clone();
     let app = Router::new().route(
         &path,
-        get(move |upgrade: axum::extract::ws::WebSocketUpgrade| {
+        get(move |upgrade: rpc_toolkit::RpcWebSocketUpgrade| {
             let continuations = continuations.clone();
             let guid = guid.clone();
             async move {

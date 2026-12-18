@@ -67,7 +67,7 @@ shared-libs/crates/patch-db/client/node_modules/.package-lock.json: shared-libs/
 	npm --prefix shared-libs/crates/patch-db/client ci
 	touch shared-libs/crates/patch-db/client/node_modules/.package-lock.json
 
-shared-libs/crates/patch-db/client/dist/index.js: $(PATCH_DB_CLIENT_SRC) shared-libs/crates/patch-db/client/node_modules/.package-lock.json
+shared-libs/crates/patch-db/client/dist/index.js: $(PATCH_DB_CLIENT_SRC) shared-libs/ts-modules/scripts/esm-extensions.mjs shared-libs/crates/patch-db/client/node_modules/.package-lock.json
 	rm -rf shared-libs/crates/patch-db/client/dist
 	npm --prefix shared-libs/crates/patch-db/client run build
 	touch shared-libs/crates/patch-db/client/dist/index.js
