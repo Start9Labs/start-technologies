@@ -769,6 +769,7 @@ export class MockApiService extends ApiService {
       wan_access: 'ALL',
       access_to_new_profiles: true,
       owns_lan: true,
+      upstream_exemptions: [],
       dns_source: 'vpn',
       dns_override: [],
     },
@@ -782,6 +783,7 @@ export class MockApiService extends ApiService {
       wan_access: 'ALL',
       access_to_new_profiles: false,
       owns_lan: false,
+      upstream_exemptions: [],
       dns_override: [
         { address: '1.1.1.3', ssl: true },
         { address: '1.0.0.3', ssl: false },
@@ -798,6 +800,7 @@ export class MockApiService extends ApiService {
       wan_access: { blacklist: ['192.0.2.0/24', '198.51.100.0/24'] },
       access_to_new_profiles: false,
       owns_lan: false,
+      upstream_exemptions: [],
       dns_source: 'vpn',
       dns_override: [],
     },
@@ -811,6 +814,7 @@ export class MockApiService extends ApiService {
       wan_access: { whitelist: ['1.1.1.1', '8.8.8.8', '9.9.9.9'] },
       access_to_new_profiles: false,
       owns_lan: false,
+      upstream_exemptions: [],
       dns_source: 'system',
       dns_override: [],
     },
@@ -901,6 +905,7 @@ export class MockApiService extends ApiService {
       owns_lan: params.owns_lan,
       dns_override: params.dns_override ?? [],
       dns_source: this.mockDnsSource(params.outbound, params.dns_override),
+      upstream_exemptions: params.upstream_exemptions ?? [],
     }
 
     const newId = {

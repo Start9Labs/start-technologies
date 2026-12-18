@@ -270,6 +270,8 @@ Gdy dostęp LAN jest ustawiony na „Biała lista”, włączenie tej opcji przy
 
 Wybierz, jak ruch z tego profilu dociera do internetu. Wybierz „Bezpośredni” dla normalnego dostępu do internetu lub „VPN”, aby kierować cały ruch profilu przez jednego z Twoich klientów VPN.
 
+Gdy wybrano „VPN”, opcja **Wyłącz następujące podsieci z kierowania przez VPN** pozwala urządzeniom tego profilu docierać do sieci prywatnych przez WAN zamiast przez tunel, na przykład do nadrzędnego routera, modemu lub serwera w nadrzędnej sieci. Gdy WAN jest w prywatnej sieci IPv4, ta sieć jest pierwsza na liście. **Dodaj podsieć** dodaje kolejną sieć, na przykład za nadrzędnym routerem, a sieć z listy można zawęzić, na przykład do pojedynczego adresu 192.168.8.1/32. Wyłączyć można tylko prywatne sieci IPv4 (10.0.0.0/8, 172.16.0.0/12 i 192.168.0.0/16) oraz, gdy profil ma IPv6, unikalne lokalne sieci IPv6 (fc00::/7). Ruch do wyłączonej sieci wychodzi poza tunelem, więc kill switch VPN go nie obejmuje.
+
 ### Dostęp WAN
 
 Czy urządzenia w tym profilu mają dostęp do internetu. Użyj „Białej listy” lub „Czarnej listy”, aby ograniczyć dostęp do określonych adresów IP lub zakresów CIDR, albo „Brak”, aby całkowicie zablokować internet.

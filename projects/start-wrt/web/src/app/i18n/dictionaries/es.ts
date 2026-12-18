@@ -610,4 +610,8 @@ export default {
   660: 'El servidor rechazó una negociación de conexión reutilizada; inténtelo de nuevo',
   661: 'El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo',
   716: 'Esta subred ya está en uso por la red WAN de origen',
+  717: 'Excluir las siguientes subredes del enrutamiento a través de la VPN',
+  718: 'Añadir subred',
+  719: 'Introduce una red IPv4 privada, como 192.168.8.0/24',
+  720: 'Introduce una red IPv4 privada o una red IPv6 local única, como fd00::/64',
 } satisfies i18n

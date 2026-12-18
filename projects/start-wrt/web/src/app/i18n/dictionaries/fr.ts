@@ -610,4 +610,8 @@ export default {
   660: 'Le serveur a refusé une négociation de connexion réutilisée ; réessayez',
   661: "L'horloge de cet appareil ne correspond plus à celle du serveur ; réessayez",
   716: 'Ce sous-réseau est déjà utilisé par le réseau WAN en amont',
+  717: 'Exclure les sous-réseaux suivants de l’acheminement par le VPN',
+  718: 'Ajouter un sous-réseau',
+  719: 'Saisissez un réseau IPv4 privé, comme 192.168.8.0/24',
+  720: 'Saisissez un réseau IPv4 privé ou un réseau IPv6 local unique, comme fd00::/64',
 } satisfies i18n

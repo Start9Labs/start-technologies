@@ -270,6 +270,8 @@ Wenn der LAN-Zugriff auf „Whitelist“ gesetzt ist, gewährt das Aktivieren di
 
 Wählen Sie, wie der Datenverkehr von diesem Profil ins Internet gelangt. Wählen Sie „Direkt“ für normalen Internetzugriff oder „VPN“, um den gesamten Datenverkehr des Profils durch einen Ihrer VPN-Clients zu leiten.
 
+Mit „VPN“ erreichen Geräte dieses Profils über **Folgende Subnetze nicht über das VPN leiten** private Netze über das WAN statt durch den Tunnel, etwa den vorgelagerten Router, ein Modem oder einen Server im vorgelagerten Netz. Liegt das WAN in einem privaten IPv4-Netz, wird dieses Netz zuerst aufgeführt. **Subnetz hinzufügen** fügt ein weiteres Netz hinzu, etwa eines hinter dem vorgelagerten Router, und Sie können ein aufgeführtes Netz verkleinern, zum Beispiel auf die einzelne Adresse 192.168.8.1/32. Ausgenommen werden können nur private IPv4-Netze (10.0.0.0/8, 172.16.0.0/12 und 192.168.0.0/16) und, wenn das Profil IPv6 hat, lokal eindeutige IPv6-Netze (fc00::/7). Datenverkehr zu einem ausgenommenen Netz verlässt den Router außerhalb des Tunnels, daher gilt der Kill Switch des VPNs dafür nicht.
+
 ### WAN-Zugriff
 
 Ob Geräte in diesem Profil Internetzugriff haben. Verwenden Sie „Whitelist“ oder „Blacklist“, um den Zugriff auf bestimmte IP-Adressen oder CIDR-Bereiche zu beschränken, oder „Keiner“, um das Internet vollständig zu blockieren.
