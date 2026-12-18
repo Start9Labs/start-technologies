@@ -3,7 +3,7 @@
 StartWRT comes pre-installed on Start9 routers. If you need to reinstall or flash a new device, follow the instructions below to create a bootable microSD card and flash the firmware.
 
 > [!NOTE]
-> StartWRT builds are currently available for RISC-V (`riscv64`) only — specifically the SpaceMiT K1 SoC used in the BananaPi BPI-F3. Builds for other CPU architectures are not yet available.
+> Flashable StartWRT firmware images are currently available for RISC-V (`riscv64`) only — specifically the SpaceMiT K1 SoC used in the BananaPi BPI-F3. On 64-bit ARM routers already running stock OpenWrt, StartWRT can instead be [installed as a package](installing-openwrt.md) (experimental).
 
 ## Requirements
 
