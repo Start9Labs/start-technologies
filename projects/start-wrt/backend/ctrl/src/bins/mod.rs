@@ -1,7 +1,6 @@
 pub mod cli;
 pub mod daemon;
 pub mod fdl_reset;
-mod ntp_resolve;
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
@@ -36,12 +35,6 @@ impl MultiExecutable {
 
     pub fn enable_fdl_reset(&mut self) -> &mut Self {
         self.handlers.insert("startwrt-fdl-reset", fdl_reset::main);
-        self
-    }
-
-    pub fn enable_ntp_resolver(&mut self) -> &mut Self {
-        self.handlers
-            .insert("startwrt-ntp-resolve", ntp_resolve::main);
         self
     }
 

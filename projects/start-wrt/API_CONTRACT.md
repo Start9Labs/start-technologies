@@ -616,13 +616,14 @@ struct WanDnsSetRequest {
 // section), sets `peerdns` on wan/wan6 (0 for Custom, 1 for Isp), forwards the
 // main dnsmasq — the router's own lookups — to the system SmartDNS group for
 // Custom (`noresolv` + `server 127.0.0.1#5300`) and to the WAN's resolvers for
-// Isp, then rewrites per-profile DNS forwarding (dnsmasq + firewall DNAT),
-// regenerates SmartDNS config, and runs the full reload_system() (network +
-// smartdns + firewall + dnsmasq). With Custom DoH, SmartDNS also serves a
-// loopback-only time group. On a StartWRT firmware image, sysntpd uses it
-// directly after a temporary failure resolving a peer. This fallback accepts
-// DoH certificates without validation; ordinary router and profile lookups
-// keep their existing validation.
+// Isp, rewrites per-profile DNS forwarding (dnsmasq + firewall DNAT),
+// regenerates the SmartDNS config, then runs the full reload_system() (network
+// + smartdns + firewall + dnsmasq). With Custom DoH, SmartDNS also serves a
+// loopback-only time group. Until ntpd reports a valid time, the daemon
+// resolves sysntpd's servers through it when the router's own lookups fail,
+// then sets the clock once with `ntpd -q`. This fallback accepts DoH
+// certificates without validation; ordinary router and profile lookups keep
+// their existing validation.
 ```
 
 ### `wan.ddns-get`

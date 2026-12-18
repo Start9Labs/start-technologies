@@ -45,7 +45,7 @@ pub async fn own_smartdns_service() {
         .await;
 }
 
-/// The sysntpd fallback uses this listener directly, outside dnsmasq's cache.
+/// The clock bootstrap queries this listener directly, outside dnsmasq's cache.
 pub(crate) const SMARTDNS_TIME_PORT: u16 = SMARTDNS_SYSTEM_PORT - 1;
 const SMARTDNS_TIME_GROUP: &str = "time";
 
@@ -246,21 +246,23 @@ pub fn get_system_dns_servers(cfgs: &Configs) -> Vec<DnsServer> {
     Vec::new()
 }
 
+/// Whether SmartDNS serves the time group for these system DNS servers.
+pub fn serves_time_group(system_servers: &[DnsServer]) -> bool {
+    system_servers.iter().any(|server| server.ssl)
+}
+
 /// Collect all SmartDNS groups from the current config.
 pub fn collect_smartdns_groups(cfgs: &Configs) -> Vec<SmartDnsGroup> {
     let mut groups = Vec::new();
 
     let system_servers = get_system_dns_servers(cfgs);
     if !system_servers.is_empty() {
-        let bootstrap = system_servers
-            .iter()
-            .any(|server| server.ssl)
-            .then(|| SmartDnsGroup {
-                name: SMARTDNS_TIME_GROUP.into(),
-                port: SMARTDNS_TIME_PORT,
-                servers: system_servers.clone(),
-                interface: None,
-            });
+        let bootstrap = serves_time_group(&system_servers).then(|| SmartDnsGroup {
+            name: SMARTDNS_TIME_GROUP.into(),
+            port: SMARTDNS_TIME_PORT,
+            servers: system_servers.clone(),
+            interface: None,
+        });
         groups.push(SmartDnsGroup {
             name: "system".into(),
             port: SMARTDNS_SYSTEM_PORT,
