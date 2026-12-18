@@ -12,13 +12,22 @@ import { PackageActionData } from './action-input.component'
       <img [pkgIcon]="pkgInfo.id" />
       <h4>{{ pkgInfo.title }}</h4>
     </div>
-    <div tuiNotification appearance="warning">
+    @if (description) {
       <div
-        class="g-markdown"
+        class="g-markdown description"
         safeLinks
-        [innerHTML]="warning | markdown | dompurify"
+        [innerHTML]="description | markdown | dompurify"
       ></div>
-    </div>
+    }
+    @if (warning) {
+      <div tuiNotification appearance="warning">
+        <div
+          class="g-markdown"
+          safeLinks
+          [innerHTML]="warning | markdown | dompurify"
+        ></div>
+      </div>
+    }
     <footer class="g-buttons">
       <button tuiButton appearance="flat" (click)="context.completeWith(false)">
         {{ 'Cancel' | i18n }}
@@ -45,6 +54,10 @@ import { PackageActionData } from './action-input.component'
       }
     }
 
+    .description {
+      margin-bottom: 1rem;
+    }
+
     footer {
       margin-top: 1.5rem;
     }
@@ -64,6 +77,7 @@ export class ActionConfirmModal {
     injectContext<TuiDialogContext<boolean, PackageActionData>>()
 
   readonly pkgInfo = this.context.data.pkgInfo
+  readonly description = this.context.data.actionInfo.metadata.description
   readonly warning = this.context.data.actionInfo.metadata.warning
 }
 
