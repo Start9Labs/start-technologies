@@ -208,7 +208,7 @@ export class ServiceTaskComponent {
     const metadata = pkg?.actions[task.actionId]
 
     if (title && pkg && metadata) {
-      this.actionService.present({
+      this.actionService.presentTask({
         pkgInfo: {
           id: task.packageId,
           title,
