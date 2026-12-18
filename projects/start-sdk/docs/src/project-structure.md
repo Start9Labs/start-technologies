@@ -12,7 +12,7 @@ my-service-startos/
 │   └── workflows/          # Forgejo variants of the five workflows below
 ├── .github/
 │   └── workflows/
-│       ├── build.yml          # CI build on PR
+│       ├── build.yml          # PR checks; .s9pk build on dispatch
 │       ├── pr-retarget.yml    # CI rebuild when a PR's base changes
 │       ├── tagAndRelease.yml  # Version check, tag, and release on merge
 │       ├── release.yml        # Release on manual tag push
@@ -118,7 +118,7 @@ git tag v26.0.0_0 "$RELEASE_COMMIT" && git push origin refs/tags/v26.0.0_0
 
 Pushing an unchanged tag starts no run. If a Release run for that tag and commit failed, rerun it instead.
 
-**build.yml** -- builds the `.s9pk` on PR to verify it compiles:
+**build.yml** -- on a PR, typechecks, lints, runs tests configured in the package's Makefile, checks formatting and bundles `startos/`. Dispatched by hand, it builds the `.s9pk`s with the package's normal Makefile targets:
 
 ```yaml
 name: Build
@@ -144,10 +144,12 @@ jobs:
     # No DEV_KEY — a PR build doesn't publish, so it doesn't need the signing key.
 ```
 
-Draft PRs build like any other, so a draft's `.s9pk` artifact is available to install and
-test. Marking a draft ready does not rebuild it: the head it already built carries the check.
+A PR builds no `.s9pk`; the package is built on merge, by **tagAndRelease.yml**. To install a
+PR's `.s9pk` first, dispatch the workflow on its branch (`gh workflow run build.yml --ref <branch>`,
+or **Run workflow** on the Actions tab) and download the run's artifacts. For a fork PR,
+check out its head and [build the package locally](./makefile.md).
 
-**pr-retarget.yml** -- rebuilds the `.s9pk` against a PR's new base:
+**pr-retarget.yml** -- re-runs the checks against a PR's new base:
 
 ```yaml
 name: Retarget Build
@@ -172,11 +174,11 @@ jobs:
 
 A base change is an `edited` event. The unfiltered listener receives it even when the new
 base or changed paths fall outside `build.yml`'s trigger filters. Base changes share the
-ordinary build's `package-build-<PR>` concurrency group, so the newest run replaces work
+ordinary run's `package-build-<PR>` concurrency group, so the newest run replaces work
 against an obsolete base. Title and body edits use a separate metadata group and leave an
-active build alone.
+active run alone.
 
-A PR build only compiles and packs; it never publishes. The reusable workflow falls back to
+**build.yml** never publishes. The reusable workflow falls back to
 `start-cli init-key` when no signing key is present, so passing `DEV_KEY` here would put the
 real key on a runner executing branch-authored code for no benefit. **release.yml** and
 **tagAndRelease.yml** do publish, and still need it.
