@@ -81,6 +81,15 @@ The browser doesn't support web notifications. Use a recent version of Chrome, E
 
 Something went wrong while turning them on. Choose **Try again**.
 
+If it keeps failing in Brave on a computer, check Brave's push setting. Brave receives push messages through Google's servers, and that is turned off by default:
+
+1. Enter `brave://settings/privacy` in the address bar.
+1. Turn on **Use Google services for push messaging**.
+1. Choose **Relaunch** beside the setting, which restarts Brave.
+1. Open Start9 Support again and check **Settings**. If notifications still aren't on, choose **Try again**.
+
+With it on, Google's servers relay push messages from every site you allow to notify you in that Brave profile. Consider that tradeoff before turning it on.
+
 ### Notifications Are On, but Nothing Arrives
 
 - Notifications are held back for a chat you have open in front of you.
