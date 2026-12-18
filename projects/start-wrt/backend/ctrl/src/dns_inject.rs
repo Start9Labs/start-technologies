@@ -50,6 +50,7 @@ use uciedit::{parse_all, Arena, Configs, Line, LineComment, Section, Token};
 
 use crate::device_names::{CachedName, LeaseName, Observation};
 use crate::devices::{lease_rank, DhcpLease};
+use crate::dns::LAN_DOMAIN;
 use crate::error::ErrorKind;
 use crate::invoke::Invoke;
 use crate::permissions::{self, Permission};
@@ -73,8 +74,6 @@ const TCP_MAX_CLIENTS: usize = 16;
 /// Refusal log lines per second, box-wide.
 const REFUSAL_LOG_RATE: u32 = 20;
 const INJECT_FILE_PREFIX: &str = "startwrt-dns-inject.dns_";
-/// The domain every profile instance serves its devices under.
-const LAN_DOMAIN: &str = "lan";
 /// Followed by the interface, names odhcpd's hosts file for it.
 const ODHCPD_HOSTS_PREFIX: &str = "odhcpd.hosts.";
 /// How long a refresh waits for the rest of odhcpd's rewrite.
