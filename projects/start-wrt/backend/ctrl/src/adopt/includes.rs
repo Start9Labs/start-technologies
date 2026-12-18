@@ -38,8 +38,7 @@ const EFFECTS: &[(&str, &str)] = &[
     ),
     (
         "ruleset-pre/12-startwrt-dns-server-set.nft",
-        "rebuilds, at every firewall reload, the list of DNS servers on the LAN whose own DNS \
-         queries pass through unchanged",
+        "refreshes the DNS redirect exceptions from saved DNS settings when the firewall reloads",
     ),
     (
         "chain-pre/output_wan/10-startwrt-mdns-wan-drop.nft",
