@@ -1,7 +1,8 @@
 /**
  * Performs a deep structural equality check across all provided arguments.
  * Returns true only if every argument is deeply equal to every other argument.
- * Handles primitives, arrays, and plain objects (JSON-like) recursively.
+ * Handles primitives, arrays, and plain objects (JSON-like) recursively,
+ * a prototype-less object included, as parsers such as smol-toml build.
  *
  * Non-plain objects (Set, Map, Date, etc.) are compared by reference only,
  * since Object.keys() does not enumerate their contents.
@@ -29,7 +30,10 @@ export function deepEqual(...args: unknown[]) {
   if (objects.some(Array.isArray) && !objects.every(Array.isArray)) return false
   if (
     objects.some(
-      x => !Array.isArray(x) && Object.getPrototypeOf(x) !== Object.prototype,
+      x =>
+        !Array.isArray(x) &&
+        Object.getPrototypeOf(x) !== Object.prototype &&
+        Object.getPrototypeOf(x) !== null,
     )
   ) {
     return (
