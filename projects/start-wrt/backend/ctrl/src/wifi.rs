@@ -1378,7 +1378,7 @@ fn crontab_path(ctx: &impl CtrlContext) -> PathBuf {
     }
 }
 
-fn parse_hhmm(s: &str) -> Result<(u32, u32), Error> {
+pub(crate) fn parse_hhmm(s: &str) -> Result<(u32, u32), Error> {
     let parts: Vec<&str> = s.split(':').collect();
     if parts.len() != 2 {
         return Err(Error::new(
@@ -1395,6 +1395,12 @@ fn parse_hhmm(s: &str) -> Result<(u32, u32), Error> {
             ErrorKind::InvalidValue,
         )
     })?;
+    if h > 23 || m > 59 {
+        return Err(Error::new(
+            eyre!("time out of range: {s:?}"),
+            ErrorKind::InvalidValue,
+        ));
+    }
     Ok((h, m))
 }
 
@@ -1683,7 +1689,7 @@ pub async fn blackout_set<C: CtrlContext>(
 
     if ctx.effectful() && !confirm {
         // Dry run: reports whether saving turns Wi-Fi off now and applies nothing.
-        let (day, minute) = crate::profiles::chrono_now().await;
+        let (day, minute) = crate::profiles::chrono_now().await?;
         let radios_up = wireless_status()
             .await
             .map_or(true, |radios| any_radio_on(&radios));
@@ -1901,7 +1907,7 @@ async fn wait_for_radio_setup() {
 
 async fn inside_window(uci_root: &Path) -> Result<bool, Error> {
     let windows = parse_windows(&read_blackout_windows(uci_root).await?);
-    let (day, minute) = crate::profiles::chrono_now().await;
+    let (day, minute) = crate::profiles::chrono_now().await?;
     Ok(windows_contain_now(&windows, day, minute))
 }
 
@@ -2022,7 +2028,11 @@ fn radio_action(
 
 /// True if `(day, minute)` falls inside any blackout window. Malformed time
 /// fields never match.
-fn windows_contain_now(windows: &[(String, String, [bool; 7])], day: usize, minute: u32) -> bool {
+pub(crate) fn windows_contain_now(
+    windows: &[(String, String, [bool; 7])],
+    day: usize,
+    minute: u32,
+) -> bool {
     windows.iter().any(
         |(start, end, days)| match (parse_hhmm(start), parse_hhmm(end)) {
             (Ok((sh, sm)), Ok((eh, em))) => {
@@ -3645,12 +3655,14 @@ config wifi-iface 'default_radio1'
     }
 
     #[test]
-    fn test_windows_to_minutes_drops_unparseable_times() {
-        let good = ("09:00".to_string(), "17:00".to_string(), mask(&[1]));
-        let bad = ("9".to_string(), "17:00".to_string(), mask(&[2]));
+    fn test_windows_to_minutes_drops_invalid_times() {
+        let good = ("00:00".to_string(), "23:59".to_string(), mask(&[1]));
+        let malformed = ("9".to_string(), "17:00".to_string(), mask(&[2]));
+        let bad_hour = ("09:00".to_string(), "24:00".to_string(), mask(&[2]));
+        let bad_minute = ("09:60".to_string(), "17:00".to_string(), mask(&[2]));
         assert_eq!(
-            windows_to_minutes(&[good, bad]),
-            vec![(9 * 60, 17 * 60, mask(&[1]))]
+            windows_to_minutes(&[good, malformed, bad_hour, bad_minute]),
+            vec![(0, 23 * 60 + 59, mask(&[1]))]
         );
     }
 
