@@ -2867,6 +2867,10 @@ export const WanIpv4Response: z.ZodObject<{
   mode: typeof WanIpv4Mode
   assigned_ip: z.ZodDefault<z.ZodNullable<z.ZodString>>
   /**
+   * The IPv4 networks that the WAN is on, from its live and static addresses.
+   */
+  networks: z.ZodArray<z.ZodString>
+  /**
    * Whether the WAN port has link. A failed read reports link.
    */
   carrier: z.ZodBoolean
@@ -2882,6 +2886,13 @@ export const WanIpv4Response: z.ZodObject<{
     .string()
     .nullable()
     .default(() => null),
+  /**
+   * The IPv4 networks that the WAN is on, from its live and static addresses.
+   */
+  networks: z.array(z.string()).meta({
+    description:
+      'The IPv4 networks that the WAN is on, from its live and static addresses.',
+  }),
   /**
    * Whether the WAN port has link. A failed read reports link.
    */
