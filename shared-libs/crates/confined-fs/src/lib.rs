@@ -191,8 +191,13 @@ impl Dir {
     }
 
     pub fn read_dir(&self, rel: impl AsRef<Path>) -> io::Result<Vec<Entry>> {
+        self.read_dir_up_to(rel, usize::MAX)
+    }
+
+    /// Lists at most `limit` entries beneath the handle.
+    pub fn read_dir_up_to(&self, rel: impl AsRef<Path>, limit: usize) -> io::Result<Vec<Entry>> {
         let dir = self.open_dir(rel)?;
-        sys::read_dir(&dir.inner)
+        sys::read_dir(&dir.inner, limit)
     }
 
     /// Describes the named entry itself, not a link's target.

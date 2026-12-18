@@ -125,9 +125,13 @@ pub(crate) fn lstat(dir: &Fd, name: &OsStr) -> io::Result<Metadata> {
     )?))
 }
 
-pub(crate) fn read_dir(dir: &Fd) -> io::Result<Vec<Entry>> {
+pub(crate) fn read_dir(dir: &Fd, limit: usize) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
-    for entry in rustix::fs::Dir::read_from(dir.as_fd())? {
+    let mut listing = rustix::fs::Dir::read_from(dir.as_fd())?;
+    while entries.len() < limit {
+        let Some(entry) = listing.next() else {
+            break;
+        };
         let entry = entry?;
         let name = OsStr::from_bytes(entry.file_name().to_bytes());
         if name == "." || name == ".." {

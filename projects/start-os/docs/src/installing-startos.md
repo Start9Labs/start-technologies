@@ -211,4 +211,4 @@ A Raspberry Pi does not use the USB installer above. Instead, you flash the Star
 
 1. From a computer on the same network, visit [http://start.local](http://start.local) and continue with [Initial Setup](initial-setup.md).
 
-[startos-release]: https://github.com/Start9Labs/start-technologies/releases/tag/start-os/v0.4.3.1
+[startos-release]: https://github.com/Start9Labs/start-technologies/releases/tag/start-os/v0.4.4
