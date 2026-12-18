@@ -14,6 +14,13 @@ chain startwrt_dns_update_divert {
 	iifname "br-lan*" meta nfproto ipv4 fib daddr . iif type local tcp dport 53 counter dnat ip to $startwrt_dns_update_addr:$startwrt_dns_update_port
 }
 
+# A profile device's DNS to another router address goes to its own gateway.
+# Runs after fw4's dstnat; DNS-Override and port forwards take precedence.
+chain startwrt_dns_profile_view {
+	type nat hook prerouting priority dstnat + 1; policy accept;
+	iifname "br-lan*" meta nfproto ipv4 fib daddr type local fib daddr . iif type != local meta l4proto { tcp, udp } th dport 53 counter redirect to :53
+}
+
 chain startwrt_dns_update_guard {
 	type filter hook input priority filter - 1; policy accept;
 	ip daddr $startwrt_dns_update_addr ct status dnat accept

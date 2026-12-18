@@ -894,8 +894,6 @@ async fn take_over(
             tracing::warn!("adopt: carrying the LAN's DHCP leases: {e}");
         }
     }
-    pending_includes.apply()?;
-
     // smartdns stays down until the daemon generates its conf.
     crate::dns::own_smartdns_service().await;
     let migrated = match report.first_adopt {
@@ -908,6 +906,13 @@ async fn take_over(
         report.reload.dnsmasq = true;
         report.reload.odhcpd = true;
     }
+    prepare_firewall(
+        Path::new("/"),
+        uci_root,
+        pending_includes,
+        &mut report.reload,
+    )
+    .await?;
     reload_services(report).await?;
     migrated?;
     establish_policy(uci_root).await?;
@@ -925,6 +930,17 @@ async fn take_over(
         tracing::warn!("adopt: guest portal teardown: {e}");
     }
     Ok(())
+}
+
+/// Retained VPN servers need their DNS view before the first adopted firewall load.
+async fn prepare_firewall(
+    root: &Path,
+    uci_root: &Path,
+    pending_includes: includes::Pending,
+    reload: &mut ReloadSet,
+) -> Result<(), Error> {
+    reload.firewall |= crate::vpn_server::sync_vpn_dns_view(uci_root, root).await?;
+    pending_includes.apply()
 }
 
 /// The profile policy an adopted router reports, live before adoption is recorded.
@@ -1447,6 +1463,52 @@ mod tests {
 
     fn read(uci_root: &Path, name: &str) -> String {
         std::fs::read_to_string(uci_root.join(name)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn adoption_restores_the_dns_view_for_retained_vpn_servers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        stage_package(root);
+        let uci_root = root.join("etc/config");
+        std::fs::create_dir_all(&uci_root).unwrap();
+        std::fs::write(uci_root.join("network"), include_str!("testdata/network")).unwrap();
+        std::fs::write(
+            uci_root.join("startwrt"),
+            "config install 'install'\n\
+             \toption mode 'apk'\n\
+             config vpn_server 'wg_lan'\n\
+             \toption interface 'wg_lan'\n\
+             \toption profile_interface 'lan'\n\
+             \toption label 'Home VPN'\n\
+             \toption listen_port '51820'\n\
+             \toption endpoint 'vpn.example.com'\n",
+        )
+        .unwrap();
+        assert!(awaits_adoption(root).await.unwrap());
+
+        let staged = root.join(includes::STAGED.trim_start_matches('/'));
+        let live = root.join(includes::LIVE.trim_start_matches('/'));
+        let static_include = "table-pre/13-startwrt-dns-update-divert.nft";
+        std::fs::create_dir_all(staged.join("table-pre")).unwrap();
+        std::fs::write(staged.join(static_include), "").unwrap();
+        includes::plan(&staged, &live, &mut AdoptReport::default())
+            .unwrap()
+            .apply()
+            .unwrap();
+
+        let mut report = AdoptReport::default();
+        let pending = includes::plan(&staged, &live, &mut report).unwrap();
+        assert!(!report.reload.firewall);
+        prepare_firewall(root, &uci_root, pending, &mut report.reload)
+            .await
+            .unwrap();
+        assert!(report.reload.firewall);
+        assert!(awaits_adoption(root).await.unwrap());
+        let view = read(&live, "table-pre/14-startwrt-vpn-dns-view.nft");
+        assert!(view.lines().any(|line| {
+            line.contains("iifname \"wg_lan\"") && line.ends_with("dnat ip to 192.168.1.1:53")
+        }));
     }
 
     fn has_section(config: &str, ty: &str, name: &str) -> bool {
