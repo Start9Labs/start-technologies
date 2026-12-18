@@ -43,5 +43,5 @@ mock and error surfacing: `AGENTS.md`. For the skill's patterns:
 - Icons are an inline registry (`loader: { ".svg": "text" }` + `app.icons.ts`,
   `tuiIconsProvider(ICONS)`) to keep the embedded bundle small. Keep the set complete, including
   icons Taiga components draw internally.
-- The four same-path `''` routes (wizard, setup, app, login) discriminate by `canMatch` alone.
+- The five same-path `''` routes (wizard, setup, adopt, app, login) discriminate by `canMatch` alone.
 - Dialogs attach contextual help with `hostDirectives: [ModalHelp]`.
