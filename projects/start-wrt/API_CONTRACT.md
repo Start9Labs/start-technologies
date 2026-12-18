@@ -2725,7 +2725,10 @@ not a different product). An access point is thin: it routes nothing and holds n
 router has not pushed. It hangs off a tagged trunk from the main router and is managed over one
 WireGuard management tunnel. The trunk is the managed-switch trunk (`ethernet.set` with
 `trunk: true`, §6), so an access point can sit on it directly or behind a managed switch. Adoption
-and the tunnel run over the trunk's untagged backhaul VLAN.
+and the tunnel run over the trunk's untagged backhaul VLAN. On firmware and managed-package
+upgrades, existing delegated ports gain the backhaul without changing their tagged profile VLANs.
+The migration leaves ports that already have an untagged VLAN alone. Unrelated OpenWrt network
+and firewall sections with the reserved backhaul names are not overwritten.
 
 Not yet supported, planned as later additions: renaming an adopted access point (its name is
 fixed at adoption; `access-point.set-ports` and the registry key off it), and trunk ports on an

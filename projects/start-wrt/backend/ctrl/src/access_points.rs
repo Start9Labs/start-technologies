@@ -681,13 +681,10 @@ pub async fn set_ports(
         .map(|p| parse_port_assignment(p))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|m| Error::new(eyre!("{m}"), ErrorKind::InvalidRequest))?;
-    let tags: std::collections::BTreeSet<u16> = {
+    let tags = {
         let arena = uciedit::Arena::new();
         let cfgs = uciedit::parse_all(ctx.uci_root(), &arena, &["startwrt"]).await?;
-        crate::profiles::list_config(ctx.clone(), &cfgs)?
-            .into_iter()
-            .map(|p| p.vlan_tag)
-            .collect()
+        crate::profiles::profile_vlans(&cfgs)?
     };
     for (port, vlan) in &ports {
         if let Some(v) = vlan {

@@ -14,9 +14,9 @@ use std::collections::BTreeSet;
 
 use uciedit::openwrt::{
     FirewallForwarding, FirewallRule, FirewallTarget, FirewallZone, InterfaceProto,
-    NetworkBridgeVlan, NetworkInterface,
+    NetworkBridgeVlan, NetworkInterface, NetworkVlanPortTagging,
 };
-use uciedit::Configs;
+use uciedit::{parse_all, Arena, Config, Configs};
 
 use crate::prelude::*;
 use crate::trunk::member;
@@ -30,19 +30,65 @@ pub const CANDIDATE_RULE: &str = "Allow-Adoption";
 pub const CANDIDATE_RULE_SECTION: &str = "allow_adoption";
 const ADOPTION_RULE: &str = "Allow-Adoption-Backhaul";
 const ADOPTION_RULE_SECTION: &str = "allow_adoption_backhaul";
+const MAIN_OWNER: &str = "_startwrt_main_backhaul";
 
 pub fn backhaul_device(bridge: &str, vlan: u16) -> String {
     format!("{bridge}.{vlan}")
 }
 
-/// The device of a named interface, while one is configured.
-pub fn interface_device(cfgs: &Configs, name: &str) -> Option<String> {
-    cfgs["network"]
+fn interface_index(network: &Config<'_>, name: &str) -> Option<usize> {
+    network
         .sections
         .iter()
-        .find(|s| s.ty() == "interface" && s.name().as_deref() == Some(name))
-        .and_then(|s| s.get::<NetworkInterface>().ok())
-        .map(|i| i.device)
+        .position(|s| s.ty() == "interface" && s.name().as_deref() == Some(name))
+}
+
+fn interface(cfgs: &Configs, name: &str) -> Option<NetworkInterface> {
+    let network = &cfgs["network"];
+    network.sections[interface_index(network, name)?].get().ok()
+}
+
+/// The device of a named interface, while one is configured.
+pub fn interface_device(cfgs: &Configs, name: &str) -> Option<String> {
+    interface(cfgs, name).map(|i| i.device)
+}
+
+fn has_main_adoption_rule(firewall: &Config<'_>) -> bool {
+    firewall.sections.iter().any(|s| {
+        s.name().as_deref() == Some(ADOPTION_RULE_SECTION)
+            && s.get::<FirewallRule>()
+                .is_ok_and(|r| r.name == ADOPTION_RULE && r.src == BACKHAUL_ZONE)
+    })
+}
+
+fn owns_main_backhaul(cfgs: &Configs) -> bool {
+    let network = &cfgs["network"];
+    interface_index(network, BACKHAUL_INTERFACE).is_some_and(|i| {
+        network.sections[i].option(MAIN_OWNER).as_deref() == Some("1")
+    }) || has_main_adoption_rule(&cfgs["firewall"])
+}
+
+fn mark_main_interface(cfgs: &mut Configs) -> bool {
+    let network = &mut cfgs["network"];
+    let index = interface_index(network, BACKHAUL_INTERFACE).expect("main backhaul interface");
+    network.sections[index].set_option(MAIN_OWNER, "1")
+}
+
+/// The device of StartWRT's main backhaul, not an unrelated interface named `backhaul`.
+pub(crate) fn main_device(cfgs: &Configs) -> Option<String> {
+    if !has_main_adoption_rule(&cfgs["firewall"]) {
+        return None;
+    }
+    let iface = interface(cfgs, BACKHAUL_INTERFACE)?;
+    (iface.proto == InterfaceProto::NONE).then_some(iface.device)
+}
+
+pub(crate) async fn read_main_device() -> Option<String> {
+    let arena = Arena::new();
+    let cfgs = parse_all("/etc/config", &arena, &["network", "firewall"])
+        .await
+        .ok()?;
+    main_device(&cfgs)
 }
 
 /// The VLAN a named interface sits on, on the bridge.
@@ -226,11 +272,16 @@ pub fn ensure_udp_rule(
     Ok(())
 }
 
-/// Neighbour discovery and echo over the backhaul; a link-local peer is
-/// unreachable without it.
+fn icmpv6_rule_names(zone: &str) -> (String, String) {
+    (
+        format!("allow_icmpv6_{zone}"),
+        format!("Allow-ICMPv6-{zone}"),
+    )
+}
+
+/// Admits neighbour discovery and echo from the backhaul.
 pub fn ensure_icmpv6_rule(cfgs: &mut Configs, zone: &str) -> Result<(), Error> {
-    let section = format!("allow_icmpv6_{zone}");
-    let name = format!("Allow-ICMPv6-{zone}");
+    let (section, name) = icmpv6_rule_names(zone);
     if cfgs["firewall"]
         .sections
         .iter()
@@ -266,16 +317,49 @@ pub fn ensure_icmpv6_rule(cfgs: &mut Configs, zone: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// The main router's backhaul: present on its VLAN while any trunk port
-/// exists, gone otherwise. A present backhaul admits every provisioned
-/// management tunnel's listen port.
+fn check_main_backhaul_names(cfgs: &Configs) -> Result<(), Error> {
+    let (icmp_section, icmp_rule) = icmpv6_rule_names(BACKHAUL_ZONE);
+    let reserved_sections = [BACKHAUL_ZONE, ADOPTION_RULE_SECTION, icmp_section.as_str()];
+    let occupied = cfgs["network"]
+        .sections
+        .iter()
+        .any(|s| s.name().as_deref() == Some(BACKHAUL_INTERFACE))
+        || cfgs["firewall"].sections.iter().any(|s| {
+            s.name()
+                .is_some_and(|n| reserved_sections.contains(&n.as_ref()))
+                || match s.ty().as_ref() {
+                    "zone" => s.option("name").as_deref() == Some(BACKHAUL_ZONE),
+                    "rule" => s.option("name").is_some_and(|n| {
+                        n == ADOPTION_RULE || n.as_ref() == icmp_rule.as_str()
+                    }),
+                    _ => false,
+                }
+        });
+    if occupied {
+        return Err(Error::new(
+            eyre!("a network or firewall section already uses a reserved backhaul name"),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    Ok(())
+}
+
+/// Keeps the main backhaul only while delegate ports need it.
+/// The interface marker survives partial removal; earlier builds have only the rule.
 pub fn sync_main_backhaul(
     cfgs: &mut Configs,
     bridge: &str,
     vlan: Option<u16>,
 ) -> Result<(), Error> {
+    if !owns_main_backhaul(cfgs) {
+        if vlan.is_none() {
+            return Ok(());
+        }
+        check_main_backhaul_names(cfgs)?;
+    }
     if let Some(vlan) = vlan {
         ensure_backhaul_interface(cfgs, bridge, vlan)?;
+        mark_main_interface(cfgs);
         ensure_zone(
             cfgs,
             BACKHAUL_ZONE,
@@ -298,36 +382,40 @@ pub fn sync_main_backhaul(
     Ok(())
 }
 
-/// Gives trunk ports configured without a backhaul one. Returns whether
-/// anything changed.
-pub fn add_to_trunks(cfgs: &mut Configs) -> Result<bool, Error> {
-    let Some(bridge) = crate::ethernet::find_lan_bridge(cfgs)?.map(|d| d.name) else {
+/// Adds the backhaul to existing delegates without taking over a native VLAN.
+pub(crate) fn add_to_trunks(cfgs: &mut Configs) -> Result<bool, Error> {
+    if main_device(cfgs).is_some() {
+        return Ok(mark_main_interface(cfgs));
+    }
+    let Some(bridge) = crate::ethernet::find_lan_bridge(cfgs)? else {
         return Ok(false);
     };
-    if recorded_vlan(cfgs, &bridge).is_some() {
-        return Ok(false);
-    }
-    let tags: BTreeSet<u16> = cfgs["network"]
+    let tags = crate::profiles::profile_vlans(cfgs)?;
+    let mut trunks = crate::trunk::trunk_ports(cfgs, &bridge.name, &tags)?;
+    trunks.retain(|port| bridge.ports.contains(port) && crate::ethernet::is_wired_port(port));
+    for vlan in cfgs["network"]
         .sections
         .iter()
         .filter_map(|s| s.get::<NetworkBridgeVlan>().ok())
-        .filter(|v| v.device == bridge)
-        .map(|v| v.vlan)
-        .collect();
-    let trunks = crate::trunk::trunk_ports(cfgs, &bridge, &tags)?;
+        .filter(|v| v.device == bridge.name)
+    {
+        for p in vlan.ports {
+            if p.tagging != Some(NetworkVlanPortTagging::TAGGED) {
+                trunks.remove(&p.port);
+            }
+        }
+    }
     if trunks.is_empty() {
         return Ok(false);
     }
-    let vlan = free_vlan(cfgs, &bridge, &BTreeSet::new(), None);
-    cfgs["network"].append(&backhaul_bridge_vlan(&bridge, vlan, &trunks), None)?;
-    sync_main_backhaul(cfgs, &bridge, Some(vlan))?;
+    let vlan = free_vlan(cfgs, &bridge.name, &tags, None);
+    sync_main_backhaul(cfgs, &bridge.name, Some(vlan))?;
+    cfgs["network"].append(&backhaul_bridge_vlan(&bridge.name, vlan, &trunks), None)?;
     Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
-    use uciedit::{parse_all, Arena};
-
     use super::*;
 
     const NETWORK: &str = "\
@@ -363,42 +451,96 @@ config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '4094'\n\tlist ports
     }
 
     #[tokio::test]
-    async fn a_trunk_without_a_backhaul_gains_one_once() {
+    async fn only_saved_delegates_without_a_native_vlan_gain_a_backhaul() {
         let dir = tempfile::tempdir().unwrap();
         tokio::fs::write(
             dir.path().join("network"),
             "\
-config device\n\toption name 'br-lan'\n\toption type 'bridge'\n\tlist ports 'eth0'\n\tlist ports 'eth2'\n\n\
-config interface 'lan'\n\toption device 'br-lan.1'\n\toption proto 'static'\n\n\
-config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '1'\n\tlist ports 'eth0:u*'\n\tlist ports 'eth2:t'\n\n\
-config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '101'\n\tlist ports 'eth2:t'\n",
+config device
+\toption name 'br-lan'
+\toption type 'bridge'
+\tlist ports 'eth0'
+\tlist ports 'eth2'
+\tlist ports 'eth3'
+\tlist ports 'eth4'
+
+config interface 'lan'
+\toption device 'br-lan.1'
+\toption proto 'static'
+
+config bridge-vlan
+\toption device 'br-lan'
+\toption vlan '1'
+\tlist ports 'eth0:u*'
+\tlist ports 'eth2:t'
+\tlist ports 'eth3:t'
+
+config bridge-vlan
+\toption device 'br-lan'
+\toption vlan '4094'
+\tlist ports 'eth3:u*'
+\tlist ports 'eth4:t'
+",
         )
         .await
         .unwrap();
-        tokio::fs::write(dir.path().join("firewall"), "")
+        tokio::fs::write(dir.path().join("firewall"), "").await.unwrap();
+        tokio::fs::write(
+            dir.path().join("startwrt"),
+            "config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '1'\n",
+        )
+        .await
+        .unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["network", "firewall", "startwrt"])
             .await
             .unwrap();
+        assert!(add_to_trunks(&mut cfgs).unwrap());
+        assert_eq!(recorded_vlan(&cfgs, "br-lan"), Some(4093));
+        let ports = |vlan| {
+            cfgs["network"]
+                .sections
+                .iter()
+                .filter_map(|s| s.get::<NetworkBridgeVlan>().ok())
+                .find(|v| v.vlan == vlan)
+                .unwrap()
+                .ports
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ports(1), ["eth0:u*", "eth2:t", "eth3:t"]);
+        assert_eq!(ports(4093), ["eth2:u*"]);
+        assert_eq!(ports(4094), ["eth3:u*", "eth4:t"]);
+        assert!(!add_to_trunks(&mut cfgs).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_same_named_stock_network_is_not_a_startwrt_backhaul() {
+        let dir = tempfile::tempdir().unwrap();
+        tokio::fs::write(
+            dir.path().join("network"),
+            "config interface 'backhaul'\n\toption proto 'none'\n\toption device 'br-lan.7'\n",
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(
+            dir.path().join("firewall"),
+            "config zone 'backhaul'\n\toption name 'backhaul'\n\tlist network 'backhaul'\n",
+        )
+        .await
+        .unwrap();
         let arena = Arena::new();
         let mut cfgs = parse_all(dir.path(), &arena, &["network", "firewall"])
             .await
             .unwrap();
-        assert!(add_to_trunks(&mut cfgs).unwrap());
-        assert_eq!(recorded_vlan(&cfgs, "br-lan"), Some(4094));
-        let backhaul = cfgs["network"]
-            .sections
-            .iter()
-            .filter_map(|s| s.get::<NetworkBridgeVlan>().ok())
-            .find(|v| v.vlan == 4094)
-            .unwrap();
-        assert_eq!(
-            backhaul
-                .ports
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>(),
-            [member("eth2", false).to_string()]
-        );
-        assert!(!add_to_trunks(&mut cfgs).unwrap());
+        let network = cfgs["network"].dump_str();
+        let firewall = cfgs["firewall"].dump_str();
+        assert_eq!(main_device(&cfgs), None);
+        sync_main_backhaul(&mut cfgs, "br-lan", None).unwrap();
+        assert!(sync_main_backhaul(&mut cfgs, "br-lan", Some(4094)).is_err());
+        assert_eq!(cfgs["network"].dump_str(), network);
+        assert_eq!(cfgs["firewall"].dump_str(), firewall);
     }
 
     #[tokio::test]
@@ -498,6 +640,8 @@ config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '101'\n\tlist ports 
                 .is_ok_and(|r| r.name == "Allow-ICMPv6-backhaul" && r.icmp_type.len() == 9)
         }));
 
+        remove_zone(&mut cfgs, BACKHAUL_ZONE);
+        assert_eq!(main_device(&cfgs), None);
         sync_main_backhaul(&mut cfgs, "br-lan", None).unwrap();
         assert!(cfgs["network"]
             .sections

@@ -205,7 +205,7 @@ fn lan_bridge_vlans(cfgs: &Configs) -> Result<Vec<NetworkBridgeVlan>, Error> {
     Ok(vlans)
 }
 
-fn is_wired_port(name: &str) -> bool {
+pub(crate) fn is_wired_port(name: &str) -> bool {
     !name.starts_with("wlan") && !name.starts_with("phy")
 }
 

@@ -11,7 +11,6 @@ use ipnet::Ipv4Net;
 use serde::{Deserialize, Serialize};
 use tokio::net::UdpSocket;
 use tokio::sync::oneshot;
-use uciedit::openwrt::NetworkInterface;
 use uciedit::{dump_all, parse_all, Arena, Configs};
 
 use super::proof::{b64, Adopter, AttemptGuard, Reject, Secret, TunnelSpec};
@@ -45,27 +44,6 @@ struct MainLink {
 
 static MAIN_LINK: OnceLock<Arc<MainLink>> = OnceLock::new();
 
-/// The main router announces on its backhaul alone: a router on a profile
-/// port is a client, not a candidate.
-fn backhaul_interface() -> Option<String> {
-    let arena = Arena::new();
-    let file = std::fs::File::open("/etc/config/network").ok()?;
-    let network = uciedit::Config::parse_io(&arena, file).ok()?;
-    let device = network
-        .sections
-        .iter()
-        .find(|s| {
-            s.ty() == "interface"
-                && s.name().as_deref() == Some(crate::backhaul::BACKHAUL_INTERFACE)
-        })
-        .and_then(|s| s.get::<NetworkInterface>().ok())?
-        .device;
-    std::path::Path::new("/sys/class/net")
-        .join(&device)
-        .exists()
-        .then_some(device)
-}
-
 pub(super) async fn run() -> Result<(), Error> {
     let link = Arc::new(MainLink {
         socket: bind().await?,
@@ -84,7 +62,7 @@ pub(super) async fn run() -> Result<(), Error> {
     loop {
         tokio::select! {
             _ = tick.tick() => {
-                let iface = backhaul_interface();
+                let iface = crate::backhaul::read_main_device().await;
                 backhaul = iface.as_deref().and_then(if_index);
                 if let (Some(iface), Some(idx)) = (iface, backhaul) {
                     let dst = SocketAddrV6::new(ALL_NODES, PORT, 0, idx);

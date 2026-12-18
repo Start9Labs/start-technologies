@@ -73,7 +73,7 @@ async fn gather() -> Result<Inputs, Error> {
     let blackout = crate::wifi::inside_window(std::path::Path::new("/etc/config")).await?;
     Ok(Inputs {
         wifi,
-        profiles: crate::profiles::list_config(ctx, &cfgs)?,
+        profiles: crate::profiles::list_config(&cfgs)?,
         blackout,
         ra_grants: lan_guard::ra_allow_grants(&cfgs).into_iter().collect(),
         login: admin_login(

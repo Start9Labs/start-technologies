@@ -1283,18 +1283,18 @@ fn delete_config(
 pub async fn list<C: CtrlContext>(ctx: C) -> Result<Vec<ProfileId>, Error> {
     let arena = Arena::new();
     let cfgs = parse_all(ctx.uci_root(), &arena, &["startwrt"]).await?;
-    list_config(ctx, &cfgs)
+    list_config(&cfgs)
 }
 
 /// The VLAN tags of every profile on record.
-fn profile_vlans(ctx: &impl CtrlContext, cfgs: &Configs) -> Result<BTreeSet<u16>, Error> {
-    Ok(list_config(ctx.clone(), cfgs)?
+pub(crate) fn profile_vlans(cfgs: &Configs) -> Result<BTreeSet<u16>, Error> {
+    Ok(list_config(cfgs)?
         .into_iter()
         .map(|id| id.vlan_tag)
         .collect())
 }
 
-pub(crate) fn list_config(_ctx: impl CtrlContext, cfgs: &Configs) -> Result<Vec<ProfileId>, Error> {
+pub(crate) fn list_config(cfgs: &Configs) -> Result<Vec<ProfileId>, Error> {
     let mut found = Vec::new();
     for section in &cfgs["startwrt"].sections {
         let Ok(UciProfile {
@@ -1542,7 +1542,7 @@ pub async fn set<C: CtrlContext>(
             _ => false,
         };
         let restart_ifaces: Vec<String> = if block_changed {
-            let pi: std::collections::HashSet<String> = list_config(ctx.clone(), &cfgs)?
+            let pi: std::collections::HashSet<String> = list_config(&cfgs)?
                 .into_iter()
                 .filter(|p| p.interface != crate::lan::LAN_INTERFACE)
                 .map(|p| p.interface)
@@ -1827,7 +1827,7 @@ fn set_config<C: CtrlContext>(
                 .unwrap_or(false)
         });
         if !has_bridge_vlan {
-            let ports = crate::trunk::trunk_ports(cfgs, bridge_name, &profile_vlans(&ctx, cfgs)?)?
+            let ports = crate::trunk::trunk_ports(cfgs, bridge_name, &profile_vlans(cfgs)?)?
                 .iter()
                 .map(|port| crate::trunk::member(port, true))
                 .collect();
@@ -2054,9 +2054,7 @@ fn create_config(
     }
     // A profile whose VLAN has no bridge-vlan section — Admin on a bridge
     // without VLAN filtering — still owns its tag.
-    for id in list_config(ctx.clone(), cfgs)? {
-        existing_tags.insert(id.vlan_tag);
-    }
+    existing_tags.extend(profile_vlans(cfgs)?);
     let found_bridge = find_lan_bridge(cfgs)?
         .map(|dev| dev.name)
         .ok_or_else(|| Error::new(eyre!("missing LAN bridge"), ErrorKind::MissingLanBridge))?;
@@ -2111,7 +2109,7 @@ fn create_config(
             })
             .next()
             .unwrap_or_default();
-        let trunks = crate::trunk::trunk_ports(cfgs, &found_bridge, &profile_vlans(&ctx, cfgs)?)?;
+        let trunks = crate::trunk::trunk_ports(cfgs, &found_bridge, &profile_vlans(cfgs)?)?;
         cfgs["network"].append(
             &NetworkBridgeVlan {
                 device: found_bridge.clone(),
@@ -2138,7 +2136,7 @@ fn create_config(
         // Transition to VLAN filtering: ensure VLAN 1 exists for existing bridge ports
         ensure_vlan_filtering(cfgs, &found_bridge)?;
         // Create the bridge-vlan so br-lan.<vlan> can exist; only trunks are members
-        let ports = crate::trunk::trunk_ports(cfgs, &found_bridge, &profile_vlans(&ctx, cfgs)?)?
+        let ports = crate::trunk::trunk_ports(cfgs, &found_bridge, &profile_vlans(cfgs)?)?
             .iter()
             .map(|port| crate::trunk::member(port, true))
             .collect();
@@ -2243,7 +2241,7 @@ fn rewrite_firewall(
     wants_access: &[ProfileId],
     remake_zone: bool,
 ) -> Result<(), Error> {
-    let profile_interfaces: BTreeSet<_> = list_config(ctx.clone(), cfgs)?
+    let profile_interfaces: BTreeSet<_> = list_config(cfgs)?
         .into_iter()
         .map(|id| id.interface)
         .collect();
@@ -3281,8 +3279,8 @@ pub struct Lookup {
 }
 
 impl Lookup {
-    pub fn parse<C: CtrlContext>(ctx: C, cfgs: &Configs) -> Result<Self, Error> {
-        let list = list_config(ctx, cfgs)?;
+    pub fn parse<C: CtrlContext>(_ctx: C, cfgs: &Configs) -> Result<Self, Error> {
+        let list = list_config(cfgs)?;
         let system = list.iter().find(|p| p.interface == "lan").cloned();
         Ok(Self {
             list,
@@ -9825,7 +9823,7 @@ config profile guest
         )
         .unwrap();
 
-        let profiles: BTreeSet<_> = list_config(ctx.clone(), &cfgs)
+        let profiles: BTreeSet<_> = list_config(&cfgs)
             .unwrap()
             .into_iter()
             .map(|id| id.interface)

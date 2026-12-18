@@ -287,7 +287,7 @@ pub async fn ipv4_set<C: CtrlContext>(
 
         // If the network block changed, update all profile interfaces and routing rules
         let profile_interfaces: HashSet<String> = if block_changed {
-            let pi: HashSet<String> = profiles::list_config(ctx.clone(), &cfgs)?
+            let pi: HashSet<String> = profiles::list_config(&cfgs)?
                 .into_iter()
                 .map(|p| p.interface)
                 .collect();

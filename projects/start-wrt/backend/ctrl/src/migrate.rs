@@ -1,10 +1,8 @@
 //! One-time upgrade migrations, run at boot before `network` starts.
 //!
-//! A package install runs on a live router those that declare
-//! `on_package_installs`, and marks the rest applied: in the daemon ahead of
-//! its reconcilers, since the package's scripts start it outside the boot
-//! order, and inside `adopt.apply` after the assertions, with a reload of
-//! network, firewall, dnsmasq and odhcpd when any applied.
+//! Live package installs run the migrations for their install mode before
+//! the daemon reconciles, or after assertions in `adopt.apply`. The other
+//! entries are recorded as applied without running.
 //!
 //! `/etc/startwrt/migrations` records how many entries of [`MIGRATIONS`] this
 //! router's configuration has been through. sysupgrade, the setup wizard's
@@ -20,6 +18,7 @@ use tokio::io::AsyncWriteExt;
 use uciedit::openwrt::{Dhcp, DhcpHost, InterfaceProto, NetworkInterface, Odhcpd};
 use uciedit::{dump_all, parse_all, Arena, TypedSection};
 
+use crate::invoke::Invoke;
 use crate::prelude::*;
 use crate::wan::WAN_INTERFACE;
 use crate::ServerContext;
@@ -61,6 +60,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::StoreVpnClientMtus,
     Migration::RouteVpnChainsByParent,
     Migration::ScopeIpv6Names,
+    Migration::ReplayBeforeTrunkBackhaul,
     Migration::AddTrunkBackhaul,
 ];
 
@@ -117,7 +117,9 @@ enum Migration {
     /// Earlier images had odhcpd write its DHCPv6 names where every profile's
     /// dnsmasq instance reads them.
     ScopeIpv6Names,
-    /// Earlier releases carried managed-switch trunks with no backhaul.
+    /// The old image-only backhaul slot; earlier bench counts can skip prerequisites.
+    ReplayBeforeTrunkBackhaul,
+    /// Package installs may already have recorded the old slot without running it.
     AddTrunkBackhaul,
 }
 
@@ -153,14 +155,14 @@ impl Migration {
             Migration::StoreVpnClientMtus => store_vpn_client_mtus(root).await,
             Migration::RouteVpnChainsByParent => route_vpn_chains_by_parent(root).await,
             Migration::ScopeIpv6Names => scope_ipv6_names(root).await,
-            Migration::AddTrunkBackhaul => add_trunk_backhaul(root).await,
+            Migration::ReplayBeforeTrunkBackhaul => replay_before_trunk_backhaul(root).await,
+            Migration::AddTrunkBackhaul => install_trunk_backhaul(root).await,
         }
     }
 
-    /// A package install changes only the settings StartWRT owns there; it
-    /// marks a migration of any other setting applied without running it.
-    fn on_package_installs(self) -> bool {
+    fn applies_to(self, package: bool) -> bool {
         match self {
+            Migration::AddTrunkBackhaul => true,
             Migration::RemoveEtcNftablesRules
             | Migration::StripUnreferencedWanZoneVpns
             | Migration::PppoeWanIpv6
@@ -184,7 +186,7 @@ impl Migration {
             | Migration::StoreVpnClientMtus
             | Migration::RouteVpnChainsByParent
             | Migration::ScopeIpv6Names
-            | Migration::AddTrunkBackhaul => false,
+            | Migration::ReplayBeforeTrunkBackhaul => !package,
         }
     }
 
@@ -238,6 +240,7 @@ impl Migration {
             Migration::ScopeIpv6Names => {
                 "serve each device's IPv6 name only to profiles that can reach it"
             }
+            Migration::ReplayBeforeTrunkBackhaul => "preserve profile, tunnel and DNS settings",
             Migration::AddTrunkBackhaul => {
                 "let access points connect through ports delegated to a managed switch"
             }
@@ -337,7 +340,7 @@ async fn apply_pending(root: &Path, progress: &mut Progress) -> Result<(), Error
     };
     let package = crate::adopt::package_install_under(root);
     while let Some(&migration) = MIGRATIONS.get(done) {
-        let runs = !package || migration.on_package_installs();
+        let runs = migration.applies_to(package);
         if runs {
             if let Err(e) = migration.apply(root).await {
                 progress.failed = Some(migration);
@@ -770,15 +773,42 @@ fn unreleased_before(migration: Migration) -> &'static [Migration] {
     &MIGRATIONS[RELEASED.min(at)..at]
 }
 
-async fn add_trunk_backhaul(root: &Path) -> Result<(), Error> {
-    // A saved count that covers this entry can leave an earlier one unrun.
-    for migration in unreleased_before(Migration::AddTrunkBackhaul) {
+async fn replay_before_trunk_backhaul(root: &Path) -> Result<(), Error> {
+    for migration in unreleased_before(Migration::ReplayBeforeTrunkBackhaul) {
         Box::pin(migration.apply(root)).await?;
     }
+    Ok(())
+}
+
+async fn install_trunk_backhaul(root: &Path) -> Result<(), Error> {
+    let uci = uci_root(root);
     let arena = Arena::new();
-    let mut cfgs = parse_all(uci_root(root), &arena, &["network", "firewall"]).await?;
-    if crate::backhaul::add_to_trunks(&mut cfgs)? {
-        dump_all(uci_root(root), cfgs).await?;
+    let mut cfgs = parse_all(&uci, &arena, &["network", "firewall", "startwrt"]).await?;
+    let changed = crate::backhaul::add_to_trunks(&mut cfgs)?;
+    let configured = crate::backhaul::main_device(&cfgs).is_some();
+    if changed {
+        cfgs.remove("startwrt");
+        dump_all(&uci, cfgs).await?;
+    }
+    if configured && root == Path::new("/") {
+        reload_live_backhaul().await?;
+    }
+    Ok(())
+}
+
+/// A pending migration rechecks live effects even if it already wrote UCI.
+async fn reload_live_backhaul() -> Result<(), Error> {
+    use tokio::process::Command;
+
+    let objects = Command::new("ubus")
+        .arg("list")
+        .invoke(ErrorKind::Network.into())
+        .await?;
+    if !String::from_utf8_lossy(&objects).lines().any(|o| o == "network") {
+        return Ok(());
+    }
+    for init in ["/etc/init.d/network", "/etc/init.d/firewall"] {
+        crate::run_quiet_checked(Command::new(init).arg("reload"), ErrorKind::Network).await?;
     }
     Ok(())
 }
@@ -1129,26 +1159,81 @@ config forwarding
         format!("{index}\n")
     }
 
+    const SAVED_TRUNK: &str = "\
+config device
+\toption name 'br-lan'
+\toption type 'bridge'
+\tlist ports 'eth0'
+
+config interface 'lan'
+\toption device 'br-lan.99'
+\toption proto 'static'
+
+config bridge-vlan
+\toption device 'br-lan'
+\toption vlan '99'
+\tlist ports 'eth0:t'
+
+config bridge-vlan
+\toption device 'br-lan'
+\toption vlan '101'
+\tlist ports 'eth0:t'
+";
+
+    async fn assert_backhaul_installed(dir: &tempfile::TempDir) {
+        assert_eq!(record(dir), current());
+        let arena = Arena::new();
+        let cfgs = parse_all(uci_root(dir.path()), &arena, &["network", "firewall"])
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::backhaul::main_device(&cfgs).as_deref(),
+            Some("br-lan.4094")
+        );
+    }
+
     #[tokio::test]
     async fn every_earlier_migration_done_still_gives_a_trunk_its_backhaul() {
         let dir = router(Some(&pending(Migration::AddTrunkBackhaul)), true);
-        write(
-            &dir,
-            "etc/config/network",
-            "\
-config device\n\toption name 'br-lan'\n\toption type 'bridge'\n\tlist ports 'eth0'\n\n\
-config interface 'lan'\n\toption device 'br-lan.1'\n\toption proto 'static'\n\n\
-config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '1'\n\tlist ports 'eth0:t'\n\n\
-config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '101'\n\tlist ports 'eth0:t'\n",
-        );
+        write(&dir, "etc/config/network", SAVED_TRUNK);
+        write(&dir, "etc/config/startwrt", LEGACY_PROFILES);
         write(&dir, "etc/config/firewall", "");
         run(dir.path()).await.unwrap();
-        assert_eq!(record(&dir), current());
-        let arena = Arena::new();
-        let cfgs = parse_all(uci_root(dir.path()), &arena, &["network"])
-            .await
-            .unwrap();
-        assert_eq!(crate::backhaul::recorded_vlan(&cfgs, "br-lan"), Some(4094));
+        assert_backhaul_installed(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn a_managed_package_gives_its_saved_trunk_a_backhaul_without_image_replay() {
+        for count in [
+            Migration::ReplayBeforeTrunkBackhaul,
+            Migration::AddTrunkBackhaul,
+        ] {
+            let prior = pending(count);
+            let dir = router(Some(&prior), true);
+            crate::adopt::stage_package(dir.path());
+            write(&dir, "etc/config/network", SAVED_TRUNK);
+            write(&dir, "etc/config/firewall", "");
+            let package = format!(
+                "{LEGACY_PROFILES}\nconfig install 'install'\n\toption mode 'apk'\n"
+            );
+            write(&dir, "etc/config/startwrt", &package);
+            run(dir.path()).await.unwrap();
+            assert_eq!(record(&dir), prior);
+            assert_eq!(read(&dir, "etc/config/network"), SAVED_TRUNK);
+            assert_eq!(read(&dir, "etc/config/firewall"), "");
+
+            let package = format!("{package}\toption adopted '1'\n");
+            write(&dir, "etc/config/startwrt", &package);
+            run(dir.path()).await.unwrap();
+            assert_backhaul_installed(&dir).await;
+            let network = read(&dir, "etc/config/network");
+            let firewall = read(&dir, "etc/config/firewall");
+            assert!(!network.contains(DNS_LISTENER_INTERFACE));
+            assert_eq!(read(&dir, "etc/config/startwrt"), package);
+            run(dir.path()).await.unwrap();
+            assert_eq!(read(&dir, "etc/config/network"), network);
+            assert_eq!(read(&dir, "etc/config/firewall"), firewall);
+        }
     }
 
     #[tokio::test]
@@ -1241,11 +1326,11 @@ config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '101'\n\tlist ports 
 
     #[test]
     fn the_backhaul_replays_exactly_the_unreleased_entries_ahead_of_it() {
-        let replayed = unreleased_before(Migration::AddTrunkBackhaul);
+        let replayed = unreleased_before(Migration::ReplayBeforeTrunkBackhaul);
         assert_eq!(replayed.first(), Some(&MIGRATIONS[RELEASED]));
         assert_eq!(
             MIGRATIONS[RELEASED + replayed.len()],
-            Migration::AddTrunkBackhaul
+            Migration::ReplayBeforeTrunkBackhaul
         );
         assert!(!replayed.contains(&Migration::RankWanBehindProfiles));
     }
@@ -1319,7 +1404,7 @@ config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '101'\n\tlist ports 
         run(dir.path()).await.unwrap();
         assert_eq!(record(&dir), current());
         assert_eq!(wan_ipv6(&dir), None);
-        assert!(MIGRATIONS.iter().all(|m| !m.on_package_installs()));
+        assert!(!read(&dir, "etc/config/network").contains(DNS_LISTENER_INTERFACE));
     }
 
     #[tokio::test]
@@ -1347,7 +1432,7 @@ config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '101'\n\tlist ports 
 
         let package_migrations = MIGRATIONS[2..]
             .iter()
-            .filter(|m| m.on_package_installs())
+            .filter(|m| m.applies_to(true))
             .count();
         assert_eq!(on_adopt(dir.path()).await.unwrap(), package_migrations);
         assert_eq!(record(&dir), current());

@@ -242,21 +242,6 @@ pub fn rescope_endpoint(endpoint: &str, device: &str) -> Option<String> {
     (scope != device).then(|| format!("[{ip}%{device}]:{port}"))
 }
 
-fn backhaul_device() -> Option<String> {
-    let arena = uciedit::Arena::new();
-    let file = std::fs::File::open("/etc/config/network").ok()?;
-    let network = uciedit::Config::parse_io(&arena, file).ok()?;
-    network
-        .sections
-        .iter()
-        .find(|s| {
-            s.ty() == "interface"
-                && s.name().as_deref() == Some(crate::backhaul::BACKHAUL_INTERFACE)
-        })
-        .and_then(|s| s.get::<uciedit::openwrt::NetworkInterface>().ok())
-        .map(|i| i.device)
-}
-
 #[derive(Default)]
 struct MainSide {
     monitors: BTreeMap<String, Monitor>,
@@ -268,7 +253,7 @@ impl MainSide {
     async fn tick(&mut self) {
         let now = Instant::now();
         let now_unix = unix_now();
-        let backhaul = backhaul_device();
+        let backhaul = crate::backhaul::read_main_device().await;
         let _guard = access_points::REGISTRY_LOCK.lock().await;
         let mut registry = access_points::load_registry();
         self.monitors
