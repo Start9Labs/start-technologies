@@ -75,6 +75,7 @@ src/app/
 │
 └── routes/
     ├── setup/                # Initial password setup
+    ├── adopt/                # Guest-mode opt-in for package installs (review → apply)
     ├── setup-wizard/         # First-time device setup (flash from microSD)
     ├── wan/                  # WAN config (ipv4, ipv6, mac, dns, ddns)
     ├── published-ports/      # Port forwarding — BEST example of table + dialog pattern
@@ -92,12 +93,15 @@ The `markdown` pipe and `pauseFor` come from `@start9labs/shared` — they are n
 
 ## Routing
 
-Four auth-based guards determine which view loads:
+Five auth-based guards determine which view loads:
 
 1. **Setup wizard** — `AuthService.setupMode()` is true (booted from removable media)
 2. **Initial password** — `AuthService.initialized()` is false (no admin password set)
-3. **Authenticated** — `AuthService.authenticated()` is true → full app with nav/aside
-4. **Login** — fallback when not authenticated
+3. **Adopt** — authenticated and `AuthService.guest()` (a package install not yet adopted) → the opt-in screen, for every path
+4. **Authenticated** — `AuthService.authenticated()` is true and not guest → full app with nav/aside
+5. **Login** — fallback when not authenticated
+
+`setupMode` and `guest` come from the no-auth `setup.status` call `AuthService` makes at startup. When that call fails, `AuthService` retries it until the router answers and takes `guest` alone from the late answer.
 
 Authenticated routes are children of the `App` shell component (CSS Grid with header, nav, main, aside), itself mounted inside the router. All routes are lazy-loaded via `loadComponent` / `loadChildren`.
 
@@ -154,7 +158,8 @@ skill. `routes/published-ports/` is the project-local example of a table/dialog 
 - **Contract:** the generated `bindings.ts` types every RPC method; `ApiService` (abstract) defines the methods the UI calls. `LiveApiService` calls `RpcService`; `MockApiService` owns dev fixtures and local typed stream items without opening network sockets.
 - **Auth:** login enrolls a non-extractable WebCrypto key (`AuthKeyService` from `@start9labs/shared`) and `RpcService` binds it through the shared encrypted session. Authenticated firmware build metadata feeds the stale-UI detector; connection/update recovery aborts a stalled session before the next bounded probe. RPC error code 34 clears the key and logs out. Anonymous possession grants no roles and writes no normal-product identity history; enrolled-device calls attach the shared verified-peer observer.
 - **Flash:** `setup-wizard/service.ts` owns command-progress signals and observation cancellation. It uses the generated `setup.flash` stream through the existing socket owner. Successful typed termination confirms provisioning; progress counters and socket closure do not. Disposal cancels observation, never accepted server work. The mock supplies local typed events/terminal; network loss reuses `ConnectionService`, without replay.
-- **Mocks:** Toggle via `config.json` → `useMocks`. Dev server runs without a real router.
+- **Adopt:** `routes/adopt` previews with `adopt.status` and confirms that preview's `plan` with `adopt.apply`, which refuses a plan that no longer matches the router. A refused apply reloads the preview. A transport failure leaves the outcome unknown, so the screen polls `setup.status` until `guest` is false, which the daemon reports once its post-adopt reconcilers have run; a router still in guest mode, or still unreachable, a minute after Confirm did not finish, and the preview reloads, unless a readdress is reconnecting. Meanwhile `ConnectionService.reportUnreachable` shows the unreachable state and recovers in place. When the apply moves the LAN address, the screen keeps showing the new address and waits for the client to rejoin; plain HTTP reachability does not complete adoption. A preview that finds the router out of guest mode opens the app.
+- **Mocks:** Toggle via `config.json` → `useMocks`. Dev server runs without a real router. The mock models a firmware image; `localStorage.setItem('mock:adopt', 'guest')` makes it a package install in guest mode, and `'readdress'` one whose adoption moves the LAN address.
 
 ## i18n
 
