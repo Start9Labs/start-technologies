@@ -1,4 +1,4 @@
-import { Component, computed, inject, signal } from '@angular/core'
+import { Component, computed, DestroyRef, inject, signal } from '@angular/core'
 import { Router, RouterLink } from '@angular/router'
 import { TuiResponsiveDialogService } from '@taiga-ui/addon-mobile'
 import { TuiTable } from '@taiga-ui/addon-table'
@@ -182,6 +182,7 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 export default class InboundTable {
   private readonly api = inject(ApiService)
   private readonly router = inject(Router)
+  private readonly destroyRef = inject(DestroyRef)
   protected readonly dialogs = inject(TuiResponsiveDialogService)
   protected readonly service = inject(InboundService)
   private readonly i18n = inject(i18nPipe)
@@ -248,8 +249,15 @@ export default class InboundTable {
   }
 
   private async addFirstClient(profile: string, listenPort: number) {
-    const server = await this.waitForServer(listenPort)
+    const server = await this.service.waitForServer(
+      profile,
+      listenPort,
+      this.destroyRef,
+    )
+    if (!server || this.destroyRef.destroyed) return
+
     const usedIps = await this.service.usedIps(server)
+    if (this.destroyRef.destroyed) return
 
     this.dialogs
       .open<VpnServerPeer>(ADD_CLIENT, {
@@ -278,22 +286,6 @@ export default class InboundTable {
             .subscribe()
         }
       })
-  }
-
-  private waitForServer(listenPort: number): Promise<VpnServer> {
-    return new Promise(resolve => {
-      const check = () => {
-        const server = this.service
-          .data()
-          ?.find(s => s.listen_port === listenPort)
-        if (server) {
-          resolve(server)
-        } else {
-          setTimeout(check, 200)
-        }
-      }
-      check()
-    })
   }
 
   edit(data?: VpnServer) {
@@ -326,7 +318,7 @@ export default class InboundTable {
           endpoint: response.endpoint,
         })
 
-        if (saved && !isEdit) {
+        if (saved && !isEdit && !this.destroyRef.destroyed) {
           this.addFirstClient(response.profile, response.listen_port)
         }
       })
