@@ -1122,6 +1122,57 @@ pub async fn run_prepare() -> Result<(), Error> {
     run_init_script(init, "restart").await
 }
 
+pub(crate) async fn run_release_dns() -> Result<(), Error> {
+    if !is_package_install() {
+        return Err(Error::new(
+            eyre!("only a StartWRT package install releases DNS"),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    let uci_root = Path::new("/etc/config");
+    if !read_install(uci_root).await?.adopted
+        && !Path::new(STATE_DIR)
+            .join(STOCK_CONFIG_DIR)
+            .join(STOCK_ADOPTED)
+            .is_file()
+    {
+        return Ok(());
+    }
+    if release_dns_configuration(uci_root).await? {
+        run_init_script(Path::new("/etc/init.d/network"), "reload").await?;
+    }
+    Ok(())
+}
+
+/// Returns whether netifd must reload to restore WAN DNS, even on replay.
+async fn release_dns_configuration(uci_root: &Path) -> Result<bool, Error> {
+    let mut retries = 4;
+    loop {
+        let arena = Arena::new();
+        let mut cfgs =
+            uciedit::parse_all(uci_root, &arena, &["dhcp", "network", "startwrt"]).await?;
+        let custom = crate::dns::system_dns_settings(&cfgs).is_some();
+        let dhcp_changed = crate::profiles::remove_smartdns_forwarding(&mut cfgs);
+        let network_changed =
+            custom && crate::wan::restore_suppressed_wan_dns(&mut cfgs["network"])?;
+        if !dhcp_changed && !network_changed {
+            return Ok(custom);
+        }
+        cfgs.remove("startwrt");
+        if !dhcp_changed {
+            cfgs.remove("dhcp");
+        }
+        if !network_changed {
+            cfgs.remove("network");
+        }
+        match uciedit::dump_all(uci_root, cfgs).await {
+            Err(uciedit::Error::Conflict { .. }) if retries > 0 => retries -= 1,
+            Err(err) => return Err(err.into()),
+            Ok(()) => return Ok(custom),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, visit_rs::VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct AdoptStatusRes {
@@ -1248,6 +1299,76 @@ fn daemon_can_bind(addr: std::net::SocketAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn package_removal_detaches_smartdns_and_restores_wan_upstreams() {
+        use uciedit::openwrt::{NetworkInterface, ProfileDnsmasq};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let settings = "\
+config system_dns 'system_dns'
+\tlist servers '{\"address\":\"9.9.9.9\",\"ssl\":false}'
+";
+        std::fs::write(root.join("startwrt"), settings).unwrap();
+        std::fs::write(
+            root.join("dhcp"),
+            "config dnsmasq
+\toption noresolv '1'
+\tlist server '127.0.0.1#5300'
+\tlist server '/corp.example/192.0.2.53'
+
+config dnsmasq 'dns_lan'
+\toption noresolv '1'
+\tlist server '127.0.0.1#5300'
+\tlist server '/use-application-dns.net/'
+
+config dnsmasq 'dns_vpn'
+\toption noresolv '1'
+\tlist server '192.0.2.54@wg_client'
+",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("network"),
+            "config interface 'wan'
+\toption proto 'static'
+\toption gateway '192.0.2.1'
+\toption peerdns '0'
+
+config interface 'wan6'
+\toption proto 'dhcpv6'
+\toption peerdns '0'
+",
+        )
+        .unwrap();
+
+        assert!(release_dns_configuration(root).await.unwrap());
+        let contents = ["startwrt", "dhcp", "network"].map(|name| read(root, name));
+        assert!(release_dns_configuration(root).await.unwrap());
+        assert_eq!(contents, ["startwrt", "dhcp", "network"].map(|name| read(root, name)));
+        assert_eq!(contents[0], settings);
+
+        let arena = Arena::new();
+        let cfgs = uciedit::parse_all(root, &arena, &["dhcp", "network"])
+            .await
+            .unwrap();
+        let dhcp = &cfgs["dhcp"].sections;
+        let main = dhcp[0].get::<ProfileDnsmasq>().unwrap();
+        assert_eq!(main.server, ["/corp.example/192.0.2.53"]);
+        assert_eq!(main.noresolv, None);
+        let admin = dhcp[1].get::<ProfileDnsmasq>().unwrap();
+        assert_eq!(admin.server, ["/use-application-dns.net/"]);
+        assert_eq!(admin.noresolv, None);
+        let vpn = dhcp[2].get::<ProfileDnsmasq>().unwrap();
+        assert_eq!(vpn.server, ["192.0.2.54@wg_client"]);
+        assert_eq!(vpn.noresolv.as_deref(), Some("1"));
+
+        let wan = cfgs["network"].sections[0].get::<NetworkInterface>().unwrap();
+        let wan6 = cfgs["network"].sections[1].get::<NetworkInterface>().unwrap();
+        assert_eq!(wan.dns, ["192.0.2.1"]);
+        assert_eq!(wan6.peerdns.as_deref(), Some("1"));
+    }
 
     #[tokio::test]
     async fn a_restore_keeps_this_routers_snapshot() {

@@ -498,50 +498,62 @@ fn profile_dns(cfgs: &Configs, profile: &Profile) -> dns::ProfileDns {
     dns::profile_dns(cfgs, &profile.outbound, &profile.dns_override)
 }
 
+fn is_profile_dnsmasq(section: &Section<'_>) -> bool {
+    section.ty() == "dnsmasq"
+        && section
+            .name()
+            .is_some_and(|name| name.starts_with(PROFILE_DNSMASQ_PREFIX))
+}
+
+pub(crate) fn is_main_dnsmasq(section: &Section<'_>) -> bool {
+    section.ty() == "dnsmasq" && !is_profile_dnsmasq(section)
+}
+
 fn main_dnsmasq<'c, 'a>(cfgs: &'c mut Configs<'a>) -> Option<&'c mut Section<'a>> {
-    cfgs["dhcp"].sections.iter_mut().find(|section| {
-        section.ty() == "dnsmasq" && !section.name().is_some_and(|n| n.starts_with("dns_"))
+    cfgs["dhcp"]
+        .sections
+        .iter_mut()
+        .find(|section| is_main_dnsmasq(section))
+}
+
+/// Releases `noresolv` together with a managed upstream.
+fn remove_smartdns_servers(section: &mut Section<'_>, owns: impl Fn(&str) -> bool) -> bool {
+    let changed = section.map_list("server", |server| (!owns(server)).then(|| server.to_owned()));
+    if changed {
+        section.remove_option("noresolv");
+    }
+    changed
+}
+
+fn remove_router_dns_forwarding(cfgs: &mut Configs) -> bool {
+    let upstream = dns::system_dnsmasq_upstream();
+    main_dnsmasq(cfgs).is_some_and(|section| {
+        remove_smartdns_servers(section, |server| server == upstream.as_str())
     })
 }
 
-/// Clears `noresolv` only together with the upstream it set.
 fn rewrite_router_dns_forwarding(cfgs: &mut Configs) {
-    let custom = !dns::get_system_dns_servers(cfgs).is_empty();
-    let upstream = dns::system_dnsmasq_upstream();
-    let Some(section) = main_dnsmasq(cfgs) else {
-        return;
-    };
-    let is_upstream = |line: &Line| {
-        matches!(line, Line::List { list, item, .. }
-            if list.as_str() == "server" && item.as_str() == upstream.as_str())
-    };
-    let is_noresolv =
-        |line: &Line| matches!(line, Line::Option { option, .. } if option.as_str() == "noresolv");
-    let forwards = section.lines.iter().any(|line| is_upstream(line));
-    let arena = section.arena;
-    if custom {
-        if !forwards {
-            section.lines.push(Line::List {
-                list: Token::from_str("server", arena),
-                item: Token::from_string(upstream.clone(), arena),
-                comment: LineComment::None,
-            });
-        }
-        let noresolv = section.lines.iter().any(|line| {
-            matches!(line, Line::Option { option, value, .. }
-                if option.as_str() == "noresolv" && value.as_str() == "1")
-        });
-        if !noresolv {
-            section.lines.retain(|line| !is_noresolv(line));
-            section
-                .lines
-                .push(Line::option_from_display("noresolv", "1", arena));
-        }
-    } else if forwards {
-        section
-            .lines
-            .retain(|line| !is_upstream(line) && !is_noresolv(line));
+    if dns::get_system_dns_servers(cfgs).is_empty() {
+        remove_router_dns_forwarding(cfgs);
+    } else if let Some(section) = main_dnsmasq(cfgs) {
+        section.push_list("server", dns::system_dnsmasq_upstream());
+        section.set_option("noresolv", "1");
     }
+}
+
+/// Releases the router and profiles from StartWRT's SmartDNS service.
+pub(crate) fn remove_smartdns_forwarding(cfgs: &mut Configs) -> bool {
+    let mut changed = remove_router_dns_forwarding(cfgs);
+    for section in cfgs["dhcp"]
+        .sections
+        .iter_mut()
+        .filter(|section| is_profile_dnsmasq(section))
+    {
+        changed |= remove_smartdns_servers(section, |server| {
+            server.starts_with(dns::SMARTDNS_UPSTREAM_PREFIX)
+        });
+    }
+    changed
 }
 
 /// Rewrite DNS forwarding (dnsmasq sections) for the router and ALL profiles.
@@ -792,8 +804,10 @@ fn reconcile_owned<'a, T: TypedSection<'a>>(
     Ok(())
 }
 
+const PROFILE_DNSMASQ_PREFIX: &str = "dns_";
+
 pub(crate) fn dnsmasq_section_name(interface: &str) -> String {
-    format!("dns_{interface}")
+    format!("{PROFILE_DNSMASQ_PREFIX}{interface}")
 }
 
 pub(crate) fn dnsmasq_leasefile(interface: &str) -> String {
@@ -817,10 +831,9 @@ pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> R
     }
 
     let servers: Vec<String> = match profile_dns(cfgs, profile) {
-        dns::ProfileDns::Group { .. } => vec![format!(
-            "127.0.0.1#{}",
-            dns::smartdns_port_for_vlan(profile.id.vlan_tag)
-        )],
+        dns::ProfileDns::Group { .. } => vec![dns::smartdns_upstream(dns::smartdns_port_for_vlan(
+            profile.id.vlan_tag,
+        ))],
         dns::ProfileDns::Vpn { servers, via } => servers
             .into_iter()
             .map(|ip| format!("{ip}@{via}"))

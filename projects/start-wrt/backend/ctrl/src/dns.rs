@@ -2,6 +2,7 @@ use std::net::IpAddr;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use uciedit::openwrt::UciSystemDns;
 use uciedit::{parse_all, Arena, Configs};
 
 use crate::adopt::OWNED_SMARTDNS_INIT;
@@ -19,8 +20,9 @@ pub struct DnsServer {
 }
 rpc_toolkit::reflect_ts!(DnsServer);
 
-/// SmartDNS bind port constants.
 pub const SMARTDNS_SYSTEM_PORT: u16 = 5300;
+pub(crate) const SMARTDNS_UPSTREAM_PREFIX: &str = "127.0.0.1#";
+pub(crate) const SYSTEM_DNS_SECTION: &str = "system_dns";
 pub const SMARTDNS_CONF_PATH: &str = "/etc/smartdns/smartdns.conf";
 /// Opens every configuration [`generate_smartdns_conf`] writes; the package's
 /// scripts match it too.
@@ -53,7 +55,11 @@ pub fn smartdns_port_for_vlan(vlan_tag: u16) -> u16 {
 
 /// The dnsmasq `server` entry that forwards to the system SmartDNS group.
 pub fn system_dnsmasq_upstream() -> String {
-    format!("127.0.0.1#{SMARTDNS_SYSTEM_PORT}")
+    smartdns_upstream(SMARTDNS_SYSTEM_PORT)
+}
+
+pub(crate) fn smartdns_upstream(port: u16) -> String {
+    format!("{SMARTDNS_UPSTREAM_PREFIX}{port}")
 }
 
 /// A SmartDNS server group with its bind address and upstream servers.
@@ -224,18 +230,19 @@ pub fn serialize_dns_server_list(servers: &[DnsServer]) -> Vec<String> {
         .collect()
 }
 
+pub(crate) fn system_dns_settings(cfgs: &Configs) -> Option<UciSystemDns> {
+    cfgs["startwrt"].sections.iter().find_map(|section| {
+        (section.name().as_deref() == Some(SYSTEM_DNS_SECTION))
+            .then(|| section.get::<UciSystemDns>().ok())
+            .flatten()
+    })
+}
+
 /// Read system DNS servers from the `system_dns` section in `/etc/config/startwrt`.
 pub fn get_system_dns_servers(cfgs: &Configs) -> Vec<DnsServer> {
-    use uciedit::openwrt::UciSystemDns;
-
-    for section in &cfgs["startwrt"].sections {
-        if let Ok(sys_dns) = section.get::<UciSystemDns>() {
-            if section.name().as_deref() == Some("system_dns") {
-                return parse_dns_server_list(&sys_dns.servers);
-            }
-        }
-    }
-    Vec::new()
+    system_dns_settings(cfgs)
+        .map(|settings| parse_dns_server_list(&settings.servers))
+        .unwrap_or_default()
 }
 
 /// Collect all SmartDNS groups (system + per-profile) from the current config.
