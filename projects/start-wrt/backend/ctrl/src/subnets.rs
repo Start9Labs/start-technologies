@@ -529,7 +529,9 @@ mod tests {
         text.push_str(
             "\nconfig interface 'ap_garage_1'\n\toption proto 'wireguard'\n\
              \toption private_key 'k'\n\toption listen_port '51900'\n\
-             \tlist addresses '10.42.1.1/24'\n",
+             \tlist addresses '10.42.1.1/24'\n\
+             \nconfig wireguard_ap_garage_1 'ap_garage_1_peer'\n\
+             \toption description 'access point garage-1'\n",
         );
         std::fs::write(&network, text).unwrap();
         let ctx = TestContext(dir.path().into(), Vec::new());

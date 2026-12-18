@@ -475,7 +475,8 @@ pub async fn adopt(ctx: ServerContext, p: AdoptParams) -> Result<AdoptResponse, 
     let existing = registry.iter().find(|s| s.name == p.name);
     let (listen_port, main_existing, occupied) = {
         let arena = Arena::new();
-        let cfgs = parse_all("/etc/config", &arena, &["network", "startwrt"]).await?;
+        let cfgs = parse_all("/etc/config", &arena, &["network", "firewall", "startwrt"]).await?;
+        crate::mgmt_tunnel::check_main_end_names(&cfgs, &p.name)?;
         let current = existing.and_then(|_| existing_main_end(&cfgs, &p.name));
         let port = current
             .as_ref()

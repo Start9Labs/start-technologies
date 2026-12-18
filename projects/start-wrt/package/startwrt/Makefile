@@ -148,6 +148,8 @@ finish_managed_install() {
 	exit $$?
 }
 if [ -f "$$firmware" ]; then
+	# OpenWrt leaves newly installed init scripts disabled on upgrades.
+	/etc/init.d/startwrt-access-point enable || exit $$?
 	/etc/init.d/startwrt restart || exit $$?
 	finish_managed_install
 fi
