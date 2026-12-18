@@ -518,7 +518,9 @@ fn main_dnsmasq<'c, 'a>(cfgs: &'c mut Configs<'a>) -> Option<&'c mut Section<'a>
 
 /// Releases `noresolv` together with a managed upstream.
 fn remove_smartdns_servers(section: &mut Section<'_>, owns: impl Fn(&str) -> bool) -> bool {
-    let changed = section.map_list("server", |server| (!owns(server)).then(|| server.to_owned()));
+    let changed = section.map_list("server", |server| {
+        (!owns(server)).then(|| server.to_owned())
+    });
     if changed {
         section.remove_option("noresolv");
     }

@@ -1346,7 +1346,10 @@ config interface 'wan6'
         assert!(release_dns_configuration(root).await.unwrap());
         let contents = ["startwrt", "dhcp", "network"].map(|name| read(root, name));
         assert!(release_dns_configuration(root).await.unwrap());
-        assert_eq!(contents, ["startwrt", "dhcp", "network"].map(|name| read(root, name)));
+        assert_eq!(
+            contents,
+            ["startwrt", "dhcp", "network"].map(|name| read(root, name))
+        );
         assert_eq!(contents[0], settings);
 
         let arena = Arena::new();
@@ -1364,8 +1367,12 @@ config interface 'wan6'
         assert_eq!(vpn.server, ["192.0.2.54@wg_client"]);
         assert_eq!(vpn.noresolv.as_deref(), Some("1"));
 
-        let wan = cfgs["network"].sections[0].get::<NetworkInterface>().unwrap();
-        let wan6 = cfgs["network"].sections[1].get::<NetworkInterface>().unwrap();
+        let wan = cfgs["network"].sections[0]
+            .get::<NetworkInterface>()
+            .unwrap();
+        let wan6 = cfgs["network"].sections[1]
+            .get::<NetworkInterface>()
+            .unwrap();
         assert_eq!(wan.dns, ["192.0.2.1"]);
         assert_eq!(wan6.peerdns.as_deref(), Some("1"));
     }
