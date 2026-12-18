@@ -270,6 +270,8 @@ When LAN access is set to "Whitelist", enabling this also grants access to any p
 
 Choose how traffic from this profile reaches the internet. Select "Direct" for normal internet access, or "VPN" to route all of the profile's traffic through one of your VPN clients.
 
+With "VPN" selected, **Exempt the following subnets from being routed through the VPN** lets devices on this profile reach private networks through the WAN instead of the tunnel, such as the upstream router, a modem or a server on the upstream network. When the WAN is on a private IPv4 network, that network is listed first. **Add subnet** adds another network, such as one behind the upstream router, and you can narrow a listed network, for example to the single address 192.168.8.1/32. Only private IPv4 networks (10.0.0.0/8, 172.16.0.0/12 and 192.168.0.0/16) can be exempted, and IPv6 unique local networks (fc00::/7) when the profile has IPv6. Traffic to an exempted network leaves outside the tunnel, so the VPN's kill switch doesn't cover it.
+
 ### WAN Access
 
 Whether devices in this profile have internet access. Use "Whitelist" or "Blacklist" to restrict access to specific IP addresses or CIDR ranges, or "None" to block the internet entirely.

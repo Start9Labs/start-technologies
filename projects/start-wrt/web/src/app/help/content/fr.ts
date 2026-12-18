@@ -270,6 +270,8 @@ Lorsque l’accès LAN est réglé sur « Liste blanche », activer cette option
 
 Choisissez comment le trafic de ce profil atteint Internet. Sélectionnez « Direct » pour un accès Internet normal, ou « VPN » pour acheminer tout le trafic du profil par l’un de vos clients VPN.
 
+Avec « VPN » sélectionné, **Exclure les sous-réseaux suivants de l’acheminement par le VPN** permet aux appareils de ce profil d’atteindre des réseaux privés par le WAN plutôt que par le tunnel, comme le routeur en amont, un modem ou un serveur du réseau en amont. Quand le WAN se trouve sur un réseau IPv4 privé, ce réseau figure en tête de la liste. **Ajouter un sous-réseau** ajoute un autre réseau, comme un réseau derrière le routeur en amont, et vous pouvez restreindre un réseau de la liste, par exemple à l’adresse unique 192.168.8.1/32. Seuls les réseaux IPv4 privés (10.0.0.0/8, 172.16.0.0/12 et 192.168.0.0/16) peuvent être exclus, ainsi que les réseaux IPv6 locaux uniques (fc00::/7) quand le profil a l’IPv6. Le trafic vers un réseau exclu sort hors du tunnel, si bien que le kill switch du VPN ne le couvre pas.
+
 ### Accès WAN
 
 Indique si les appareils de ce profil ont accès à Internet. Utilisez « Liste blanche » ou « Liste noire » pour restreindre l’accès à des adresses IP ou des plages CIDR spécifiques, ou « Aucun » pour bloquer entièrement Internet.

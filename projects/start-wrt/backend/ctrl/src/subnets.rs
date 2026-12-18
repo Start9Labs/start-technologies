@@ -321,6 +321,7 @@ mod tests {
                     dns_source: String::new(),
                     access_to_new_profiles: false,
                     owns_lan: false,
+                    upstream_exemptions: Vec::new(),
                 }),
             )
             .await
@@ -354,6 +355,7 @@ mod tests {
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
+            upstream_exemptions: Vec::new(),
         }
     }
 

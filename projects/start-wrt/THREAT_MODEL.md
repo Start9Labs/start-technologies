@@ -26,6 +26,7 @@ What StartWRT defends against. The positions shared by every product, and the me
 
 ## Out of scope
 
+- **Traffic to a network that the owner exempts from a VPN.** A VPN-routed profile reaches the private networks that the owner exempts through the WAN, outside the tunnel and its kill switch.
 - **A device reaching an allowed admin surface.** Every profile can reach the web UI, RPC and SSH; [Remote Access](docs/src/settings.md#remote-access) can admit WAN-side clients to those surfaces. Administrator authentication still applies.
 - **Devices on the same profile impersonating each other.** A device can spoof another device on its own profile in several ways, including through PCP's same-segment limitations ([ARCHITECTURE.md](ARCHITECTURE.md)) and ARP or neighbour-discovery spoofing. This is a known, accepted flaw. Untrusted devices belong on their own profile.
 

@@ -629,4 +629,8 @@ export default {
   679: 'Router nie dokończył wprowadzania zmian. Sprawdź je ponownie, a następnie potwierdź.',
   680: 'Nie wykryto radia Wi-Fi',
   716: 'Ta podsieć jest już używana przez nadrzędną sieć WAN',
+  717: 'Wyłącz następujące podsieci z kierowania przez VPN',
+  718: 'Dodaj podsieć',
+  719: 'Wpisz prywatną sieć IPv4, np. 192.168.8.0/24',
+  720: 'Wpisz prywatną sieć IPv4 lub unikalną lokalną sieć IPv6, np. fd00::/64',
 } satisfies i18n

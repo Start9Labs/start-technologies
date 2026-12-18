@@ -629,4 +629,8 @@ export default {
   679: 'Le routeur n’a pas fini d’appliquer les modifications. Vérifiez-les à nouveau, puis confirmez.',
   680: 'Aucune radio Wi-Fi détectée',
   716: 'Ce sous-réseau est déjà utilisé par le réseau WAN en amont',
+  717: 'Exclure les sous-réseaux suivants de l’acheminement par le VPN',
+  718: 'Ajouter un sous-réseau',
+  719: 'Saisissez un réseau IPv4 privé, comme 192.168.8.0/24',
+  720: 'Saisissez un réseau IPv4 privé ou un réseau IPv6 local unique, comme fd00::/64',
 } satisfies i18n
