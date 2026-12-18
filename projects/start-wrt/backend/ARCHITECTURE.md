@@ -117,7 +117,7 @@ published-ports         # Port forwarding rules
 
 ssh-keys                # SSH public key management
 
-access-point            # Thin access points (API_CONTRACT §19)
+access-point            # Thin access points (API_CONTRACT §20)
   ├─ get-role / set-role / status
   ├─ list / unpair / set-ports / update
   └─ adoption
@@ -170,7 +170,7 @@ Creates `WifiStation` (password entries) and `WifiVlan` (VLAN mapping) sections 
 
 ### ethernet.rs — Ethernet Port Assignment
 
-Maps physical ports to profiles via bridge VLAN assignments on the LAN bridge (`br-lan`). Also manages WAN port designation (which port is the uplink). Reads/writes `NetworkBridgeVlan` and `NetworkVlanPort` in the `network` UCI config. USB ports reach the bridge through `usb_ports.rs`, and a request that omits a recorded USB port keeps its profile. An Ethernet port can instead be a trunk, tagged in every profile's VLAN for a managed switch or an access point downstream; while any trunk exists, `backhaul.rs` keeps the access-point backhaul untagged on every trunk.
+Maps physical ports to profiles via bridge VLAN assignments on the LAN bridge (`br-lan`). Also manages WAN port designation (which port is the uplink). Reads/writes `NetworkBridgeVlan` and `NetworkVlanPort` in the `network` UCI config. USB ports reach the bridge through `usb_ports.rs`, and a request that omits a recorded USB port keeps its profile. An Ethernet port can instead be a trunk, tagged in every profile's VLAN for a managed switch or an access point downstream. `backhaul.rs` adds the access-point backhaul untagged and preserves existing native VLANs during migration.
 
 ### trunk.rs — Trunk Ports
 
@@ -178,7 +178,7 @@ Recognises a trunk (a port tagged in a profile VLAN and untagged in none; VLANs 
 
 ### Thin access points
 
-A main router adopts other StartWRT routers as access points over a trunk (`API_CONTRACT.md` §19). The role is a setting (`/etc/startwrt/role.json`); one binary serves both roles.
+A main router adopts other StartWRT routers as access points over a trunk (`API_CONTRACT.md` §20). The role is a setting (`/etc/startwrt/role.json`); one binary serves both roles.
 
 | Module              | Purpose                                                                                                                                                                                     |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -193,7 +193,7 @@ A main router adopts other StartWRT routers as access points over a trunk (`API_
 | `fleet_update.rs`   | Updates access points to the main router's version, one at a time                                                                                                                           |
 | `bridge_filters.rs` | The access point's variant of the DHCP guard (needs `kmod-nft-bridge`)                                                                                                                      |
 
-`migrate.rs`'s `AddTrunkBackhaul` gives a trunk saved by a release without access points its backhaul at boot.
+`migrate.rs`'s `AddTrunkBackhaul` adds the backhaul to saved trunks on firmware and managed-package upgrades. On firmware, the package keeps the access point's `startwrt-access-point` boot hook enabled before netifd.
 
 ### vpn_server.rs / vpn_client.rs — VPN Management
 

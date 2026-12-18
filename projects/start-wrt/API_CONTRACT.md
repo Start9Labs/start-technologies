@@ -2728,7 +2728,8 @@ WireGuard management tunnel. The trunk is the managed-switch trunk (`ethernet.se
 and the tunnel run over the trunk's untagged backhaul VLAN. On firmware and managed-package
 upgrades, existing delegated ports gain the backhaul without changing their tagged profile VLANs.
 The migration leaves ports that already have an untagged VLAN alone. Unrelated OpenWrt network
-and firewall sections with the reserved backhaul names are not overwritten.
+and firewall sections with the reserved backhaul names are not overwritten. Only a provisioned
+access point's tunnel gets a listen rule on the backhaul.
 
 Not yet supported, planned as later additions: renaming an adopted access point (its name is
 fixed at adoption; `access-point.set-ports` and the registry key off it), and trunk ports on an
@@ -3079,9 +3080,11 @@ struct AdoptResponse { name: String, accessPointKey: String, interface: String }
 // WAN and LAN addressing, and dials the main router through the backhaul VLAN while listening on
 // UDP 51899 for the main router's own handshakes, with its default route, resolver and time source
 // inside the tunnel. A released access point is adopted again the same way, on its backhaul.
-// Errors: InvalidRequest (a name outside the rule), Duplicate (the name's access point is in
-// contact, or the candidate's key is already adopted), IncorrectPassword ("Wrong adoption code. 4
-// attempts left.", or "Wrong sticker Wi-Fi password. …"), RateLimited (5 failures -> 60 s cooldown,
+// Errors: InvalidRequest (a name outside the rule or a conflicting firewall section),
+// InterfaceNameConflict (the tunnel name is already in use by another network), Duplicate (the
+// name's access point is in contact or the candidate's key is already adopted),
+// IncorrectPassword ("Wrong adoption code. 4 attempts left.", or "Wrong sticker Wi-Fi password. …"),
+// RateLimited (5 failures -> 60 s cooldown,
 // on either side; the fifth failure's message also says the secret was wrong), Timeout (no answer in 5 s).
 ```
 

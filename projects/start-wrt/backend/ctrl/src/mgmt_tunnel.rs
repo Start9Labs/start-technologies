@@ -11,10 +11,11 @@
 //! clock, whose own handshakes the main router's replay check drops, is reached
 //! from the main router's side.
 
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 
 use ipnet::Ipv4Net;
-use uciedit::openwrt::{FirewallTarget, Timeserver};
+use uciedit::openwrt::{FirewallRule, FirewallTarget, FirewallZone, Timeserver};
 use uciedit::{Arena, Configs, Line, LineComment, Section, Token, TypedSection};
 
 use crate::backhaul::{ensure_udp_rule, ensure_zone, remove_zone, BACKHAUL_ZONE};
@@ -36,6 +37,8 @@ pub const KEEPALIVE: &str = "25";
 pub(crate) const PREFIX_LEN: u8 = 24;
 
 const AP_INTERFACE_PREFIX: &str = "ap_";
+const AP_PEER_OWNER: &str = "_startwrt_access_point";
+const AP_PEER_DESCRIPTION: &str = "access point ";
 
 /// The main router's interface for one access point's tunnel, and the stem of
 /// every UCI identifier derived from it. For a name
@@ -54,15 +57,44 @@ pub struct ProvisionedMainEnd {
     pub listen_port: Option<u16>,
 }
 
-/// Every management tunnel the main router's network config holds.
-pub fn main_ends(cfgs: &Configs) -> Vec<ProvisionedMainEnd> {
+fn peer_type(interface: &str) -> String {
+    format!("wireguard_{interface}")
+}
+
+fn peer_section_name(interface: &str) -> String {
+    format!("{interface}_peer")
+}
+
+/// Earlier images identify the generated peer by its name and description.
+fn main_peer_interface(peer: &Section<'_>) -> Option<String> {
+    let owner = peer.option(AP_PEER_OWNER);
+    let description = peer.option("description");
+    let name = owner
+        .as_deref()
+        .or_else(|| description.as_deref()?.strip_prefix(AP_PEER_DESCRIPTION))?;
+    let interface = ap_interface_name(name);
+    (peer.ty() == peer_type(&interface)
+        && peer.name().as_deref() == Some(peer_section_name(&interface).as_str()))
+    .then_some(interface)
+}
+
+fn main_peer_interfaces(cfgs: &Configs) -> BTreeSet<String> {
     cfgs["network"]
         .sections
         .iter()
-        .filter(|s| s.ty() == "interface")
+        .filter_map(main_peer_interface)
+        .collect()
+}
+
+/// Every provisioned access point tunnel; the interface prefix alone grants no ownership.
+pub fn main_ends(cfgs: &Configs) -> Vec<ProvisionedMainEnd> {
+    let owned = main_peer_interfaces(cfgs);
+    cfgs["network"]
+        .sections
+        .iter()
         .filter_map(|s| {
             let interface = s.name()?.to_string();
-            if !interface.starts_with(AP_INTERFACE_PREFIX) {
+            if !owned.contains(&interface) {
                 return None;
             }
             let wg = s.get::<WgInterface>().ok().filter(|w| w.is_wireguard())?;
@@ -100,11 +132,34 @@ fn ensure_listen_rule(cfgs: &mut Configs, interface: &str, port: u16) -> Result<
     )
 }
 
-/// Admits every provisioned main end's listen port from the backhaul. The
-/// backhaul zone's rules go with the zone; a returning backhaul calls this.
+fn main_listen_rule(section: &Section<'_>, id: &str, name: &str) -> bool {
+    section.name().as_deref() == Some(id)
+        && section
+            .get::<FirewallRule>()
+            .is_ok_and(|rule| rule.name == name && rule.src == BACKHAUL_ZONE)
+}
+
+fn check_main_listen_rule(cfgs: &Configs, interface: &str) -> Result<(), Error> {
+    let id = wireguard_rule_section_name(interface);
+    let name = wireguard_rule_name(interface);
+    if cfgs["firewall"].sections.iter().any(|s| {
+        (s.name().as_deref() == Some(id.as_str())
+            || s.ty() == "rule" && s.option("name").as_deref() == Some(name.as_str()))
+            && !main_listen_rule(s, &id, &name)
+    }) {
+        return Err(Error::new(
+            eyre!("a firewall rule already uses the reserved name '{name}'"),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    Ok(())
+}
+
+/// Admits only provisioned main ends when the backhaul returns.
 pub fn restore_listen_rules(cfgs: &mut Configs) -> Result<(), Error> {
     for end in main_ends(cfgs) {
         if let Some(port) = end.listen_port {
+            check_main_listen_rule(cfgs, &end.interface)?;
             ensure_listen_rule(cfgs, &end.interface, port)?;
         }
     }
@@ -158,7 +213,7 @@ fn set_interface(
 struct Peer<'p> {
     public_key: &'p str,
     preshared_key: &'p str,
-    description: String,
+    access_point: Option<&'p str>,
     allowed_ip: String,
     endpoint: Option<(&'p str, u16)>,
 }
@@ -170,9 +225,9 @@ fn set_peer<'a>(
     interface: &str,
     peer: &Peer,
 ) -> Result<(), Error> {
-    let peer_type: &str = arena.alloc(format!("wireguard_{interface}"));
+    let peer_type: &str = arena.alloc(peer_type(interface));
     cfgs["network"].sections.retain(|s| s.ty() != peer_type);
-    let peer_name: &str = arena.alloc(format!("{interface}_peer"));
+    let peer_name: &str = arena.alloc(peer_section_name(interface));
     let mut lines = vec![Line::Section {
         ty: Token::from_str(peer_type, arena),
         name: Some(Token::from_str(peer_name, arena)),
@@ -187,7 +242,14 @@ fn set_peer<'a>(
         });
     };
     option("public_key", peer.public_key.to_string());
-    option("description", peer.description.clone());
+    let description = match peer.access_point {
+        Some(name) => {
+            option(AP_PEER_OWNER, name.to_string());
+            format!("{AP_PEER_DESCRIPTION}{name}")
+        }
+        None => "main router".to_string(),
+    };
+    option("description", description);
     option("preshared_key", peer.preshared_key.to_string());
     option("persistent_keepalive", KEEPALIVE.to_string());
     option("route_allowed_ips", "1".to_string());
@@ -215,6 +277,71 @@ pub struct MainEnd<'p> {
     pub main_private_key: &'p str,
 }
 
+fn check_main_zone(cfgs: &Configs, owned: &BTreeSet<String>) -> Result<(), Error> {
+    let firewall = &cfgs["firewall"].sections;
+    for section in firewall {
+        let collision = match section.get::<FirewallZone>() {
+            Ok(zone) if zone.name == AP_ZONE => {
+                section.name().as_deref() != Some(AP_ZONE)
+                    || zone.input != FirewallTarget::ACCEPT
+                    || zone.output != FirewallTarget::ACCEPT
+                    || zone.forward != FirewallTarget::REJECT
+                    || section.lines.iter().any(|line| match line {
+                        Line::Option { option, .. } => !matches!(
+                            option.as_str().as_ref(),
+                            "name" | "input" | "output" | "forward"
+                        ),
+                        Line::List { list, .. } => list.as_str() != "network",
+                        _ => false,
+                    })
+                    || zone.network.iter().any(|interface| {
+                        // The firewall file can be committed before the peer file.
+                        let id = wireguard_rule_section_name(interface);
+                        let name = wireguard_rule_name(interface);
+                        !owned.contains(interface)
+                            && !firewall.iter().any(|s| main_listen_rule(s, &id, &name))
+                    })
+            }
+            _ => {
+                section.name().as_deref() == Some(AP_ZONE)
+                    || section.option("src").as_deref() == Some(AP_ZONE)
+                    || section.option("dest").as_deref() == Some(AP_ZONE)
+            }
+        };
+        if collision {
+            return Err(Error::new(
+                eyre!("the firewall already uses the reserved zone '{AP_ZONE}'"),
+                ErrorKind::InvalidRequest,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// An access point may replace its own tunnel, not another network's UCI sections.
+pub(crate) fn check_main_end_names(cfgs: &Configs, access_point: &str) -> Result<(), Error> {
+    let interface = ap_interface_name(access_point);
+    let ty = peer_type(&interface);
+    let peer = peer_section_name(&interface);
+    let owned = main_peer_interfaces(cfgs);
+    let replacing = owned.contains(&interface);
+    if cfgs["network"].sections.iter().any(|s| {
+        let name = s.name();
+        if name.as_deref() == Some(interface.as_str()) {
+            !replacing || !s.get::<WgInterface>().is_ok_and(|wg| wg.is_wireguard())
+        } else {
+            !replacing && (name.as_deref() == Some(peer.as_str()) || s.ty() == ty)
+        }
+    }) {
+        return Err(Error::new(
+            eyre!("the network already uses '{interface}'; choose a different access point name"),
+            ErrorKind::InterfaceNameConflict,
+        ));
+    }
+    check_main_listen_rule(cfgs, &interface)?;
+    check_main_zone(cfgs, &owned)
+}
+
 /// The main router's end: listens on the backhaul, learns the access point's
 /// endpoint from its first handshake.
 pub fn provision_main_end<'a>(
@@ -222,6 +349,7 @@ pub fn provision_main_end<'a>(
     arena: &'a Arena,
     end: &MainEnd,
 ) -> Result<(), Error> {
+    check_main_end_names(cfgs, end.access_point)?;
     let interface = ap_interface_name(end.access_point);
     set_interface(
         cfgs,
@@ -239,7 +367,7 @@ pub fn provision_main_end<'a>(
         &Peer {
             public_key: end.access_point_public_key,
             preshared_key: end.preshared_key,
-            description: format!("access point {}", end.access_point),
+            access_point: Some(end.access_point),
             allowed_ip: host_cidr(end.access_point_addr),
             endpoint: None,
         },
@@ -251,17 +379,27 @@ pub fn provision_main_end<'a>(
 /// Removes the main router's end of one access point's tunnel.
 pub fn remove_main_end(cfgs: &mut Configs, access_point: &str) -> Result<(), Error> {
     let interface = ap_interface_name(access_point);
-    let peer_type = format!("wireguard_{interface}");
+    if !main_peer_interfaces(cfgs).contains(&interface) {
+        return Ok(());
+    }
+    let ty = peer_type(&interface);
     cfgs["network"].sections.retain(|s| {
-        s.ty() != peer_type
+        s.ty() != ty
             && !(s.ty() == "interface" && s.name().as_deref() == Some(interface.as_str()))
     });
-    remove_wireguard_firewall_rule(cfgs, &interface)?;
+    let rule_id = wireguard_rule_section_name(&interface);
+    let rule_name = wireguard_rule_name(&interface);
+    cfgs["firewall"]
+        .sections
+        .retain(|s| !main_listen_rule(s, &rule_id, &rule_name));
     for section in &mut cfgs["firewall"].sections {
-        let Ok(mut zone) = section.get::<uciedit::openwrt::FirewallZone>() else {
+        let Ok(mut zone) = section.get::<FirewallZone>() else {
             continue;
         };
-        if zone.name == AP_ZONE && zone.network.iter().any(|n| *n == interface) {
+        if section.name().as_deref() == Some(AP_ZONE)
+            && zone.name == AP_ZONE
+            && zone.network.contains(&interface)
+        {
             zone.network.retain(|n| *n != interface);
             section.set(&zone)?;
         }
@@ -305,7 +443,7 @@ pub fn provision_ap_end<'a>(
         &Peer {
             public_key: end.main_public_key,
             preshared_key: end.preshared_key,
-            description: "main router".to_string(),
+            access_point: None,
             allowed_ip: match end.main_addr {
                 IpAddr::V4(_) => "0.0.0.0/0".to_string(),
                 IpAddr::V6(_) => "::/0".to_string(),
@@ -329,7 +467,7 @@ struct PeerEndpoint {
 /// Scopes the access point's link-local endpoint for the main router to the
 /// backhaul device.
 pub fn rescope_ap_endpoint(cfgs: &mut Configs, device: &str) -> Result<(), Error> {
-    let peer_type = format!("wireguard_{MAIN_INTERFACE}");
+    let peer_type = peer_type(MAIN_INTERFACE);
     for section in &mut cfgs["network"].sections {
         if section.ty() != peer_type {
             continue;
@@ -354,7 +492,7 @@ pub fn rescope_ap_endpoint(cfgs: &mut Configs, device: &str) -> Result<(), Error
 /// Removes the access point's end: the tunnel, its zone and listen rule, and
 /// the main router as its time source. The base layout stays.
 pub fn remove_ap_end(cfgs: &mut Configs) -> Result<(), Error> {
-    let peer_type = format!("wireguard_{MAIN_INTERFACE}");
+    let peer_type = peer_type(MAIN_INTERFACE);
     cfgs["network"].sections.retain(|s| {
         s.ty() != peer_type
             && !(s.ty() == "interface" && s.name().as_deref() == Some(MAIN_INTERFACE))
@@ -456,12 +594,136 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_backhaul_and_adoption_leave_a_same_named_stock_vpn_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path()).await;
+        tokio::fs::write(
+            dir.path().join("network"),
+            "\
+config interface 'ap_s1'
+\toption proto 'wireguard'
+\toption private_key 'stock'
+\toption listen_port '51000'
+\tlist addresses '172.16.1.1/24'
+
+config wireguard_ap_s1 'ap_s1_peer'
+\toption public_key 'stock-peer'
+\toption description 'Office VPN'
+\tlist allowed_ips '172.16.1.2/32'
+",
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(
+            dir.path().join("firewall"),
+            "\
+config rule 'allow_wireguard_ap_s1'
+\toption name 'Allow-WireGuard-ap_s1'
+\toption src 'wan'
+\toption dest_port '51000'
+\tlist proto 'udp'
+\toption target 'ACCEPT'
+",
+        )
+        .await
+        .unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, ALL).await.unwrap();
+        assert!(main_ends(&cfgs).is_empty());
+        crate::backhaul::sync_main_backhaul(&mut cfgs, "br-lan", Some(4094)).unwrap();
+        let rule = cfgs["firewall"]
+            .sections
+            .iter()
+            .find_map(|s| {
+                s.get::<FirewallRule>()
+                    .ok()
+                    .filter(|r| r.name == "Allow-WireGuard-ap_s1")
+            })
+            .unwrap();
+        assert_eq!(
+            (rule.src.as_str(), rule.dest_port.as_deref()),
+            ("wan", Some("51000"))
+        );
+        let before = [cfgs["network"].dump_str(), cfgs["firewall"].dump_str()];
+        let err = provision_main_end(&mut cfgs, &arena, &main_end()).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InterfaceNameConflict);
+        remove_main_end(&mut cfgs, "s1").unwrap();
+        assert_eq!(
+            [cfgs["network"].dump_str(), cfgs["firewall"].dump_str()],
+            before
+        );
+    }
+
+    #[tokio::test]
+    async fn adoption_refuses_a_listen_rule_name_owned_by_another_zone() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path()).await;
+        tokio::fs::write(
+            dir.path().join("firewall"),
+            "\
+config rule
+\toption name 'Allow-WireGuard-ap_s1'
+\toption src 'wan'
+\toption dest_port '51000'
+\tlist proto 'udp'
+\toption target 'ACCEPT'
+",
+        )
+        .await
+        .unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, ALL).await.unwrap();
+        let before = cfgs["firewall"].dump_str();
+        let err = provision_main_end(&mut cfgs, &arena, &main_end()).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert_eq!(cfgs["firewall"].dump_str(), before);
+        assert!(cfgs["network"].sections.is_empty());
+    }
+
+    #[tokio::test]
+    async fn adoption_leaves_an_unrelated_management_zone_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path()).await;
+        tokio::fs::write(
+            dir.path().join("firewall"),
+            "\
+config zone 'ap_mgmt'
+\toption name 'ap_mgmt'
+\toption input 'REJECT'
+\toption output 'ACCEPT'
+\toption forward 'REJECT'
+\tlist network 'stock_vpn'
+",
+        )
+        .await
+        .unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, ALL).await.unwrap();
+        let before = [cfgs["network"].dump_str(), cfgs["firewall"].dump_str()];
+        let err = provision_main_end(&mut cfgs, &arena, &main_end()).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert_eq!(
+            [cfgs["network"].dump_str(), cfgs["firewall"].dump_str()],
+            before
+        );
+    }
+
+    #[tokio::test]
     async fn main_end_is_idempotent_and_removable() {
         let dir = tempfile::tempdir().unwrap();
         fixture(dir.path()).await;
         let arena = Arena::new();
         let mut cfgs = parse_all(dir.path(), &arena, ALL).await.unwrap();
         provision_main_end(&mut cfgs, &arena, &main_end()).unwrap();
+        let peer = cfgs["network"]
+            .sections
+            .iter_mut()
+            .find(|s| s.ty() == "wireguard_ap_s1")
+            .unwrap();
+        assert!(peer.remove_option(AP_PEER_OWNER));
+        assert_eq!(main_ends(&cfgs).len(), 1);
+        provision_main_end(&mut cfgs, &arena, &main_end()).unwrap();
+        cfgs["network"].sections.clear();
         provision_main_end(&mut cfgs, &arena, &main_end()).unwrap();
         ensure_main_ntp_server(&mut cfgs).unwrap();
         let ts = timeserver(&cfgs);
