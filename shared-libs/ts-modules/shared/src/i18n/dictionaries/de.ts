@@ -1117,4 +1117,5 @@ export default {
   1326: 'Der Server hat einen wiederverwendeten Verbindungs-Handshake abgelehnt; versuchen Sie es erneut',
   1327: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
   1328: 'Warten',
+  1329: 'BIOS',
 } satisfies i18n

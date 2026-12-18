@@ -40,7 +40,7 @@ pub(crate) async fn fixture() -> (tempfile::TempDir, RegistryContext, Signer, Si
     let (_, info) = crate::registry::package::index::tests::version_info_signed_by(1);
     let mut version = to_value(&info).unwrap();
     version["title"] = json!("Secret");
-    version["sourceVersion"] = json!("*");
+    version["canMigrateFrom"] = json!("*");
     version["dependencyMetadata"] = json!({
         "dependency": {"title": null, "description": null, "optional": false, "icon": path}
     });
@@ -720,4 +720,47 @@ async fn watches_multiplex_with_ordinary_calls_and_revoke_private_packages() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn adding_a_package_to_an_undefined_category_is_refused() {
+    let (_temp, ctx, ..) = fixture().await;
+    let public: crate::PackageId = "public".parse().unwrap();
+    let add = |id: &str| {
+        package::category::add_package(
+            ctx.clone(),
+            package::category::AddPackageToCategoryParams {
+                id: id.into(),
+                package: public.clone(),
+            },
+        )
+    };
+    let refused = add("bitcoind").await.unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::InvalidRequest);
+    package::category::add_category(
+        ctx.clone(),
+        package::category::AddCategoryParams {
+            id: "bitcoin".into(),
+            name: from_value(json!("Bitcoin")).unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+    add("bitcoin").await.unwrap();
+    let categories = ctx
+        .db
+        .peek()
+        .await
+        .into_index()
+        .into_package()
+        .into_packages()
+        .into_idx(&public)
+        .unwrap()
+        .into_categories()
+        .de()
+        .unwrap();
+    assert_eq!(
+        categories.into_iter().collect::<Vec<_>>(),
+        vec![InternedString::from("bitcoin")]
+    );
 }

@@ -1178,15 +1178,6 @@ pub(crate) fn warn_guard<T>(result: Result<T, Error>) {
     }
 }
 
-/// Boot heal: the include lives outside `/etc` and is not kept by sysupgrade.
-pub async fn heal_vpn_peer_guard(uci_root: impl AsRef<Path>) -> Result<(), Error> {
-    if sync_vpn_peer_guard(uci_root).await? {
-        tracing::info!("lan-guard: inbound VPN peer set rewritten; reloading firewall");
-        crate::published_ports::reload_firewall();
-    }
-    Ok(())
-}
-
 /// fw4 loads it inside its table.
 const VPN_DNS_VIEW_PATH: &str = "/usr/share/nftables.d/table-pre/14-startwrt-vpn-dns-view.nft";
 

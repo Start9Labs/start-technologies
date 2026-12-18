@@ -7,7 +7,7 @@ use confined_fs::Dir;
 
 use super::filesystem::syscall::{DetachedMount, open_beneath, open_tree_clone_fd, unmount_fd};
 use super::filesystem::{FileSystem, MountType};
-use super::guard::{GenericMountGuard, TmpMountGuard};
+use super::guard::{GenericMountGuard, MountLease, TmpMountGuard, finish_retirement};
 use crate::prelude::*;
 use crate::util::io::blocking_fs;
 
@@ -21,6 +21,7 @@ pub struct ConfinedMount {
     parent: Dir,
     name: OsString,
     path: PathBuf,
+    lease: Option<MountLease>,
 }
 
 impl ConfinedMount {
@@ -31,10 +32,23 @@ impl ConfinedMount {
         rel: &Path,
         mount_type: MountType,
     ) -> Result<Self, Error> {
-        let source = open_beneath(source, Path::new(""))?;
+        Self::attach_retaining(source, root, rel, mount_type, None).await
+    }
+
+    /// Keeps the lease through attachment and managed detachment, including cancellation.
+    pub(crate) async fn attach_retaining(
+        source: &Path,
+        root: &Dir,
+        rel: &Path,
+        mount_type: MountType,
+        lease: Option<MountLease>,
+    ) -> Result<Self, Error> {
+        // The pinned source closes before the lease releases.
+        let source = (open_beneath(source, Path::new(""))?, lease);
         let root = root.try_clone()?;
         let rel = rel.to_owned();
         tokio::task::spawn_blocking(move || {
+            let source = source;
             let name = rel.file_name().or_not_found(rel.display())?.to_owned();
             let parent = root.create_dir_all(rel.parent().unwrap_or(Path::new("")))?;
             match parent.create_dir(&name) {
@@ -42,7 +56,7 @@ impl ConfinedMount {
                 result => result?,
             }
             let target = parent.open_dir(&name)?;
-            let detached = DetachedMount::from_fd(open_tree_clone_fd(source.as_fd(), true)?);
+            let detached = DetachedMount::from_fd(open_tree_clone_fd(source.0.as_fd(), true)?);
             detached.set_private()?;
             if mount_type == MountType::ReadOnly {
                 detached.set_readonly(true)?;
@@ -58,6 +72,7 @@ impl ConfinedMount {
                 parent,
                 name,
                 path,
+                lease: source.1,
             })
         })
         .await
@@ -79,11 +94,12 @@ impl ConfinedMount {
 
     /// Detaches the mount and optionally removes an emptied mountpoint.
     pub async fn unmount(mut self, delete_mountpoint: bool) -> Result<(), Error> {
-        let Some(mount) = self.mount.take() else {
+        let Some(mount) = self.mount.as_ref() else {
             return Ok(());
         };
         unmount_fd(mount.as_fd())?;
-        drop(mount);
+        drop(self.mount.take());
+        drop(self.lease.take());
         if delete_mountpoint {
             let parent = self.parent.try_clone()?;
             let name = self.name.clone();
@@ -107,7 +123,9 @@ impl ConfinedMount {
 impl Drop for ConfinedMount {
     fn drop(&mut self) {
         if let Some(mount) = self.mount.take() {
-            unmount_fd(mount.as_fd()).log_err();
+            let detached = unmount_fd(mount.as_fd());
+            drop(mount);
+            finish_retirement(detached, self.lease.take());
         }
     }
 }

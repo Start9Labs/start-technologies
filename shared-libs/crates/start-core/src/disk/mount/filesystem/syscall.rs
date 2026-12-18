@@ -6,6 +6,7 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use libc::{
@@ -378,8 +379,160 @@ fn mount_setattr(fd: BorrowedFd, attr: &MountAttr) -> Result<(), Error> {
     check(r, "mount_setattr")
 }
 
-/// A detached mount fd (from `open_tree`/`open_tree_attr`). Not visible at any
-/// path until [`DetachedMount::attach`]; dropping the fd discards it.
+const SECBIT_NO_SETUID_FIXUP: libc::c_int = 1 << 2;
+
+fn prctl(
+    option: libc::c_int,
+    argument: libc::c_ulong,
+    name: &'static str,
+) -> Result<libc::c_int, Error> {
+    let zero = 0 as libc::c_ulong;
+    let result = unsafe { libc::prctl(option, argument, zero, zero, zero) };
+    check(result as i64, name)?;
+    Ok(result)
+}
+
+fn dumpability() -> Result<libc::c_int, Error> {
+    prctl(libc::PR_GET_DUMPABLE, 0, "PR_GET_DUMPABLE")
+}
+
+fn set_dumpability(mode: libc::c_ulong) -> Result<(), Error> {
+    prctl(libc::PR_SET_DUMPABLE, mode, "PR_SET_DUMPABLE").map(drop)
+}
+
+fn with_dumpability_restore<T>(run_worker: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    struct Workers {
+        active: usize,
+        original: libc::c_int,
+    }
+    static WORKERS: Mutex<Workers> = Mutex::new(Workers {
+        active: 0,
+        original: 0,
+    });
+
+    {
+        let mut workers = WORKERS.lock().unwrap();
+        if workers.active == 0 {
+            workers.original = dumpability()?;
+        }
+        workers.active += 1;
+    }
+    let result = run_worker();
+    let restore = (|| {
+        let mut workers = WORKERS.lock().unwrap();
+        workers.active -= 1;
+        if workers.active == 0 && dumpability()? != workers.original {
+            // Only the kernel can set mode 2.
+            set_dumpability((workers.original == 1) as libc::c_ulong)?;
+        }
+        Ok::<_, Error>(())
+    })();
+    if result.is_err() {
+        restore.log_err();
+    } else {
+        restore?;
+    }
+    result
+}
+
+/// Runs with the given filesystem IDs and unchanged effective capabilities on a fresh thread.
+/// Restores ordinary dumpability after the last overlapping worker exits.
+pub(crate) fn with_fs_ids<T: Send + 'static>(
+    uid: u32,
+    gid: u32,
+    operation: impl FnOnce() -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    let worker = move || {
+        let bits = prctl(libc::PR_GET_SECUREBITS, 0, "PR_GET_SECUREBITS")?;
+        prctl(
+            libc::PR_SET_SECUREBITS,
+            (bits | SECBIT_NO_SETUID_FIXUP) as libc::c_ulong,
+            "PR_SET_SECUREBITS",
+        )?;
+        unsafe {
+            libc::setfsgid(gid);
+            libc::setfsuid(uid);
+        }
+        // An all-ones ID queries the current value without changing it.
+        if unsafe { libc::setfsgid(u32::MAX) } as u32 != gid
+            || unsafe { libc::setfsuid(u32::MAX) } as u32 != uid
+        {
+            return Err(Error::new(
+                eyre!("failed to set filesystem IDs to {uid}:{gid}"),
+                ErrorKind::Filesystem,
+            ));
+        }
+        operation()
+    };
+    with_dumpability_restore(|| {
+        std::thread::Builder::new()
+            .spawn(worker)
+            .with_kind(ErrorKind::Filesystem)?
+            .join()
+            .map_err(|_| Error::new(eyre!("filesystem ID thread panicked"), ErrorKind::Unknown))?
+    })
+}
+
+/// Creates a detached overlay with pinned lower layers ordered top to bottom.
+/// The mount retains the creating thread's filesystem credentials.
+pub(crate) fn create_overlay(
+    lower: &[OwnedFd],
+    upper: BorrowedFd,
+    work: BorrowedFd,
+) -> Result<DetachedMount, Error> {
+    let fs = fd_from_raw(
+        unsafe { libc::syscall(libc::SYS_fsopen, c"overlay".as_ptr(), libc::FSOPEN_CLOEXEC) }
+            as i64,
+        "fsopen overlay",
+    )?;
+    let set_layer = |key: &CStr, directory: BorrowedFd<'_>| {
+        check(
+            unsafe {
+                libc::syscall(
+                    libc::SYS_fsconfig,
+                    fs.as_raw_fd(),
+                    libc::FSCONFIG_SET_FD as libc::c_uint,
+                    key.as_ptr(),
+                    std::ptr::null::<libc::c_void>(),
+                    directory.as_raw_fd(),
+                )
+            } as i64,
+            "fsconfig overlay layer",
+        )
+    };
+    for directory in lower {
+        set_layer(c"lowerdir+", directory.as_fd())?;
+    }
+    set_layer(c"upperdir", upper)?;
+    set_layer(c"workdir", work)?;
+    check(
+        unsafe {
+            libc::syscall(
+                libc::SYS_fsconfig,
+                fs.as_raw_fd(),
+                libc::FSCONFIG_CMD_CREATE as libc::c_uint,
+                std::ptr::null::<libc::c_char>(),
+                std::ptr::null::<libc::c_void>(),
+                0,
+            )
+        } as i64,
+        "fsconfig create overlay",
+    )?;
+    let mount = fd_from_raw(
+        unsafe {
+            libc::syscall(
+                libc::SYS_fsmount,
+                fs.as_raw_fd(),
+                libc::FSMOUNT_CLOEXEC,
+                libc::MOUNT_ATTR_RELATIME as libc::c_uint,
+            )
+        } as i64,
+        "fsmount overlay",
+    )?;
+    Ok(DetachedMount::from_fd(mount))
+}
+
+/// A detached mount descriptor. Dropping it before attaching discards the mount.
 #[derive(Debug)]
 pub struct DetachedMount {
     fd: OwnedFd,
@@ -602,4 +755,63 @@ pub fn unshare_userns_main() -> std::io::Result<()> {
     let mut buf = [0u8; 1];
     let _ = std::io::stdin().read(&mut buf);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    #[test]
+    fn dumpability_is_restored_only_after_the_last_fs_id_worker() {
+        let marker = "STARTOS_TEST_FS_ID_DUMPABILITY";
+        if std::env::var_os(marker).is_none() {
+            let test = concat!(
+                module_path!(),
+                "::dumpability_is_restored_only_after_the_last_fs_id_worker"
+            );
+            let test = test.split_once("::").unwrap().1;
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test])
+                .env(marker, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}{stderr}"
+            );
+            return;
+        }
+
+        set_dumpability(1).unwrap();
+        let (entered, wait_entered) = mpsc::channel();
+        let (release, wait_release) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            with_dumpability_restore(|| {
+                set_dumpability(0)?;
+                entered.send(()).unwrap();
+                wait_release.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(())
+            })
+        });
+        wait_entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        with_dumpability_restore(|| Ok(())).unwrap();
+        let during = dumpability().unwrap();
+        release.send(()).unwrap();
+        worker.join().unwrap().unwrap();
+        assert_eq!(during, 0);
+        assert_eq!(dumpability().unwrap(), 1);
+
+        set_dumpability(0).unwrap();
+        let error = with_dumpability_restore(|| {
+            set_dumpability(1)?;
+            Err::<(), _>(Error::new(eyre!("worker failed"), ErrorKind::Filesystem))
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("worker failed"));
+        assert_eq!(dumpability().unwrap(), 0);
+    }
 }

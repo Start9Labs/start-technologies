@@ -549,7 +549,7 @@ const appSub = sdk.SubContainer.of(
   effects,
   { imageId: 'my-app' },
   sdk.Mounts.of().mountVolume({
-    volumeId: 'my-data',
+    volume: sdk.volumes['my-data'],
     subpath: 'config.toml',
     mountpoint: '/etc/my-app/config.toml',
     readonly: false,

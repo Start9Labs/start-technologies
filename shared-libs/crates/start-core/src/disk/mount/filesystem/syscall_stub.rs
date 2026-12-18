@@ -48,6 +48,22 @@ pub fn open_beneath(_base: &Path, _relative: &Path) -> Result<OwnedFd, Error> {
     unsupported()
 }
 
+pub(crate) fn with_fs_ids<T: Send + 'static>(
+    _uid: u32,
+    _gid: u32,
+    _operation: impl FnOnce() -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    unsupported()
+}
+
+pub(crate) fn create_overlay(
+    _lower: &[OwnedFd],
+    _upper: BorrowedFd,
+    _work: BorrowedFd,
+) -> Result<DetachedMount, Error> {
+    unsupported()
+}
+
 pub(crate) fn open_beneath_dir(_root: BorrowedFd, _relative: &Path) -> Result<OwnedFd, Error> {
     unsupported()
 }

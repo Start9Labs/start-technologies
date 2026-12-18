@@ -56,8 +56,8 @@ subcontainer: sdk.SubContainer.of(
   effects,
   { imageId: 'qbittorrent' },
   sdk.Mounts.of()
-    .mountVolume({ volumeId: 'main', subpath: 'config',    mountpoint: '/config',    readonly: false })
-    .mountVolume({ volumeId: 'main', subpath: 'downloads', mountpoint: '/downloads', readonly: false }),
+    .mountVolume({ volume: sdk.volumes.main, subpath: 'config',    mountpoint: '/config',    readonly: false })
+    .mountVolume({ volume: sdk.volumes.main, subpath: 'downloads', mountpoint: '/downloads', readonly: false }),
   'qbittorrent-sub',
 ),
 ```

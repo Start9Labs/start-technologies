@@ -12,7 +12,7 @@ This page updates the BIOS of the Server One (2023) only. **If you were told to 
 ## BIOS Update Steps
 
 > [!WARNING]
-> Check the installed BIOS version before flashing: in StartOS, [connect via SSH](ssh.md) and run `sudo dmidecode -s bios-version`, which prints a version like `ATJSLCPX.0043.2023.1004.1549`. If it is already the version you are about to flash, or newer, skip the flash. Never flash an older version.
+> [Check the installed BIOS version](accessing-the-bios.md#find-your-bios-version) before flashing. The version looks like `ATJSLCPX.0043.2023.1004.1549`. If it is already the version you are about to flash, or newer, skip the flash. Never flash an older version.
 
 1. From the [ASUS NUC11ATKC2 support page](https://www.asus.com/supportonly/nuc11atkc2/helpdesk_bios/), download the latest **BIOS Update Version … for NUC11ATx series**.
 

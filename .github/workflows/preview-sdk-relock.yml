@@ -1,0 +1,89 @@
+name: Relock the SDK on package preview branches
+
+# A package's `preview` and `preview/<base>` branches pin an @start9labs/start-sdk
+# version without an integrity hash while npm does not serve it. Once npm serves
+# it, this commits the lock of the published tarball, so a preview PR merges
+# after publication with no hand relock. Dispatch it after publishing to skip
+# the wait for the nightly run.
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-sdk-relock
+  cancel-in-progress: false
+
+jobs:
+  relock:
+    name: Relock ${{ matrix.owner }} (${{ matrix.forge }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - forge: github
+            owner: Start9Labs
+          - forge: github
+            owner: Start9-Community
+          - forge: forgejo
+            server: https://git.start9labs.com
+            owner: Start9
+    # The package bot's credentials are environment secrets whose deployment
+    # policy admits only `master`. Keep that policy in step with the triggers.
+    environment: package-relock
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.17.0'
+
+      # The App is installed on every repository of the owner, so the token
+      # that can write is limited to the package repositories listed here.
+      - uses: actions/create-github-app-token@v2
+        if: matrix.forge == 'github'
+        id: list-token
+        with:
+          app-id: ${{ secrets.PACKAGE_BOT_APP_ID }}
+          private-key: ${{ secrets.PACKAGE_BOT_PRIVATE_KEY }}
+          owner: ${{ matrix.owner }}
+          permission-metadata: read
+
+      - name: List package repositories
+        if: matrix.forge == 'github'
+        id: repositories
+        env:
+          GH_TOKEN: ${{ steps.list-token.outputs.token }}
+          OWNER: ${{ matrix.owner }}
+        run: |
+          repositories=$(node .github/scripts/package-repositories.mjs --owner "$OWNER")
+          echo "repositories=$repositories" >> "$GITHUB_OUTPUT"
+
+      # An empty repository list would mint a token for every repository.
+      - uses: actions/create-github-app-token@v2
+        if: matrix.forge == 'github' && steps.repositories.outputs.repositories != ''
+        id: app-token
+        with:
+          app-id: ${{ secrets.PACKAGE_BOT_APP_ID }}
+          private-key: ${{ secrets.PACKAGE_BOT_PRIVATE_KEY }}
+          owner: ${{ matrix.owner }}
+          repositories: ${{ steps.repositories.outputs.repositories }}
+          permission-contents: write
+
+      - name: Relock preview branches
+        if: matrix.forge == 'forgejo' || steps.app-token.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          FORGEJO_TOKEN: ${{ matrix.forge == 'forgejo' && secrets.FORGEJO_PACKAGE_BOT_TOKEN || '' }}
+          FORGE: ${{ matrix.forge }}
+          SERVER: ${{ matrix.server }}
+          OWNER: ${{ matrix.owner }}
+        run: >-
+          node .github/scripts/relock-previews.mjs --forge "$FORGE"
+          ${SERVER:+--server "$SERVER"} --owner "$OWNER"

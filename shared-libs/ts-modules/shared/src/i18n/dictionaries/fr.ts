@@ -1117,4 +1117,5 @@ export default {
   1326: 'Le serveur a refusé une négociation de connexion réutilisée ; réessayez',
   1327: "L'horloge de cet appareil ne correspond plus à celle du serveur ; réessayez",
   1328: 'En attente',
+  1329: 'BIOS',
 } satisfies i18n
