@@ -134,6 +134,7 @@ async fn guest_mode() -> bool {
 pub async fn reconcile_after_adopt<C: CtrlContext + Clone>(ctx: &C) {
     reconcile_at_boot(ctx).await;
     start_profile_services();
+    start_access_point_services();
 }
 
 /// Exists before the HTTPS listener, which takes its Remote Access hand-off once.
@@ -154,6 +155,19 @@ fn start_profile_services() {
     if crate::dns_inject::DNS_INJECT.set(di.clone()).is_ok() {
         tokio::spawn(crate::dns_inject::run(di));
     }
+}
+
+/// Adoption, liveness, the tunnel API and the fleet queue serve the access point feature.
+fn start_access_point_services() {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    crate::adoption::start();
+    crate::liveness::start();
+    crate::control::start();
+    // Must follow check_pending_update_marker.
+    crate::fleet_update::resume();
 }
 
 /// Every boot-path step that writes config belongs here.
@@ -479,12 +493,8 @@ async fn inner_main() -> Result<(), Error> {
             start_profile_services();
         }
     }
-    if !setup_mode {
-        crate::adoption::start();
-        crate::liveness::start();
-        crate::control::start();
-        // Must follow check_pending_update_marker.
-        crate::fleet_update::resume();
+    if !setup_mode && !crate::adopt::is_guest() {
+        start_access_point_services();
     }
 
     if !setup_mode {

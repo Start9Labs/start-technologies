@@ -1,7 +1,7 @@
 //! Access point adoption over the backhaul.
 //!
 //! A main router announces itself on the backhaul VLAN of its trunk ports with
-//! an IPv6 link-local multicast. A candidate — a fresh router with no password
+//! an IPv6 link-local multicast. A candidate — a firmware image with no password
 //! yet, or an access point no main router has adopted — answers with its
 //! identity on its WAN port, or on its backhaul VLAN once it has been an access
 //! point, which puts it on the main router's candidate list. The admin then
@@ -68,19 +68,36 @@ struct Present {
 
 /// Starts the side of adoption this router's role calls for. A main router
 /// announces and listens for candidates; an access point waits to be adopted
-/// for as long as it is in the role, and so does a router with no password
-/// yet: a fresh or reset router that hears a main router on its uplink joins it
-/// instead of becoming one. Once such a router gets a password it stops waiting
-/// and starts announcing.
+/// for as long as it is in the role, and so does a firmware image with no
+/// password yet: a fresh or reset router that hears a main router on its uplink
+/// joins it instead of becoming one. Once such a router gets a password it
+/// stops waiting and starts announcing.
 pub fn start() {
-    let role = access_points::load_role();
-    match role.role {
-        RouterRole::Main if has_no_password() => candidate::start(),
-        RouterRole::Main => spawn(|| async {
+    match side(
+        access_points::load_role().role,
+        crate::adopt::is_image_install(),
+        has_no_password(),
+    ) {
+        Side::Candidate => candidate::start(),
+        Side::Main => spawn(|| async {
             candidate::remove_candidate_firewall_rule().await;
             run_main().await;
         }),
-        RouterRole::AccessPoint => candidate::start(),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Side {
+    Main,
+    Candidate,
+}
+
+/// A package install is a candidate only in the access point role.
+fn side(role: RouterRole, image_install: bool, no_password: bool) -> Side {
+    match role {
+        RouterRole::AccessPoint => Side::Candidate,
+        RouterRole::Main if image_install && no_password => Side::Candidate,
+        RouterRole::Main => Side::Main,
     }
 }
 
@@ -119,13 +136,19 @@ pub(crate) fn has_no_password() -> bool {
 
 /// Whether this router may be adopted: an access point no main router holds,
 /// one whose main router has been out of contact long enough to darken it,
-/// or a main router that has no password. An access point removed while out
+/// or a firmware image that has no password. An access point removed while out
 /// of contact never hears that it was, so it stays adoptable while dark.
 fn adoptable() -> bool {
     let role = access_points::load_role();
     match role.role {
         RouterRole::AccessPoint => !role.is_adopted() || !crate::liveness::ap_status().0,
-        RouterRole::Main => has_no_password(),
+        RouterRole::Main => {
+            side(
+                role.role,
+                crate::adopt::is_image_install(),
+                has_no_password(),
+            ) == Side::Candidate
+        }
     }
 }
 
@@ -207,6 +230,16 @@ fn parse_ip(s: &str) -> Result<std::net::IpAddr, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_package_install_waits_to_be_adopted_only_in_the_access_point_role() {
+        assert_eq!(side(RouterRole::Main, false, true), Side::Main);
+        assert_eq!(side(RouterRole::Main, false, false), Side::Main);
+        assert_eq!(side(RouterRole::AccessPoint, false, false), Side::Candidate);
+        assert_eq!(side(RouterRole::Main, true, true), Side::Candidate);
+        assert_eq!(side(RouterRole::Main, true, false), Side::Main);
+        assert_eq!(side(RouterRole::AccessPoint, true, false), Side::Candidate);
+    }
 
     #[test]
     fn only_the_adoption_port_of_a_link_local_peer_on_the_served_interface_counts() {

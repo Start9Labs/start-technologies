@@ -2829,12 +2829,14 @@ point's RPC server or web interface. Admins can jump through the main router
 main router's password verifier and authorized public keys. An AP disables password and key login
 until it receives the login; completed release or re-adoption clears the former router's login.
 
-**Fresh and reset routers.** A router with no password yet runs the candidate listener on its WAN
+**Fresh and reset routers.** A firmware image with no password yet runs the candidate listener on its WAN
 port, opening UDP 8719 from link-local addresses there, so one that hears a main router joins it
 instead of becoming one; its setup page says so and shows the adoption code
 (`access-point.adoption.code`, answered without a session while uninitialized). Once the router
 has a password it stops listening, removes that rule and announces as a main router instead; a
-main router with a password removes a leftover rule when the daemon starts.
+main router with a password removes a leftover rule when the daemon starts. A package install
+runs the candidate listener only in the access point role, and in guest mode (§ 19) starts none of
+the access point services.
 Re-adopting a name whose entry is still in the registry and out of contact takes over that saved
 configuration's port assignments; removing the entry (`access-point.unpair`) revokes it. An access point becomes a main
 router again only through a factory reset: its configs have no WAN, no addresses and no DHCP.

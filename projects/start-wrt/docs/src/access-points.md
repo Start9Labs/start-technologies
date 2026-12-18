@@ -1,6 +1,6 @@
 # Access Points
 
-One or more StartWRT routers can extend your network as access points: each broadcasts the same Wi-Fi network with the same passwords, and its Ethernet ports carry the profiles you choose for them. Every setting it runs comes from your main router, and its devices get their addresses, DNS and rules from the main router exactly as if they were connected to it directly.
+One or more StartWRT routers can extend your network as access points: each broadcasts the same Wi-Fi network with the same passwords, and its Ethernet ports carry the profiles you choose for them. Every setting it runs comes from your main router, and its devices get their addresses, DNS and rules from the main router exactly as if they were connected to it directly. Access points run a StartWRT firmware image; the main router can also run StartWRT as a [package on OpenWrt](installing-openwrt.md).
 
 ## How It Works
 
@@ -37,7 +37,7 @@ If an access point stays out of contact, check its power and the cable to the ma
 
 An access point running older firmware than the main router keeps working and shows **Update available**. One too old to carry the main router's settings shows **Update required** and stays dark until it is updated. The main router records the reported update requirement in Activity. Click **Update** on its row, or **Update all**. The main router fetches each access point's firmware from its own update source and checks its signature. After sending an update, it waits for that access point to serve again before starting the next.
 
-When you update the main router from `System > Settings`, the option **Also update access points afterwards, one at a time** does the same once the main router is back on its new version.
+When you update a main router running a StartWRT firmware image from `System > Settings`, the option **Also update access points afterwards, one at a time** does the same once the main router is back on its new version. On a main router running StartWRT as a package, [update the package](installing-openwrt.md#updating) first, then update its access points here.
 
 ## Loops
 
