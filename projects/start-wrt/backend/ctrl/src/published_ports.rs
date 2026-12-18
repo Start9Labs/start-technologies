@@ -2159,49 +2159,6 @@ pub(crate) fn sync_hairpin(
     Ok(changed)
 }
 
-/// Each published host, with the zones the hairpin projection lets reach it
-/// at its public address.
-pub(crate) fn hairpin_grants(firewall: &uciedit::Config<'_>) -> BTreeMap<IpAddr, BTreeSet<String>> {
-    let mut grants: BTreeMap<IpAddr, BTreeSet<String>> = BTreeMap::new();
-    for section in &firewall.sections {
-        if let Ok(Some(redirect)) = section.get_typed::<FirewallRedirect>() {
-            if redirect._pp_id.is_none() && redirect._apf_label.is_none() {
-                continue;
-            }
-            let Some(host) = redirect.dest_ip.as_deref().and_then(|a| a.parse().ok()) else {
-                continue;
-            };
-            let zones = grants.entry(host).or_default();
-            if redirect.reflection == Some(false) {
-                continue;
-            }
-            if redirect.reflection_zone.is_empty() {
-                zones.extend(redirect.dest);
-            } else {
-                zones.extend(redirect.reflection_zone);
-            }
-        } else if let Ok(Some(rule)) = section.get_typed::<FirewallRule>() {
-            if !is_pp_v6_rule(&rule) {
-                continue;
-            }
-            let Some(host) = rule
-                .dest_ip
-                .as_deref()
-                .and_then(|a| a.parse::<Ipv6Addr>().ok())
-            else {
-                continue;
-            };
-            let zone = if rule._pp_hairpin.is_some() {
-                Some(rule.src)
-            } else {
-                rule.dest
-            };
-            grants.entry(IpAddr::V6(host)).or_default().extend(zone);
-        }
-    }
-    grants
-}
-
 /// IPv6 has no DNAT to reflect, so each unrestricted `pp_*_v6` WAN rule is
 /// copied once per hairpin zone (its own excluded — same-zone traffic never
 /// crosses the router) with only `src` changed. The copies are rebuilt
@@ -4317,76 +4274,6 @@ config rule
                 "lan_blr".into(),
                 "lan_off".into()
             ],
-        );
-    }
-
-    #[test]
-    fn hairpin_grants_follow_the_projection() {
-        let content = "\
-config redirect 'pp_a'
-\toption name 'pp_a'
-\toption _pp_id 'a'
-\toption src 'wan'
-\toption dest 'lan'
-\toption dest_ip '192.168.1.30'
-\toption target 'DNAT'
-\tlist reflection_zone 'lan'
-\tlist reflection_zone 'lan_kids'
-
-config redirect 'pp_b'
-\toption name 'pp_b'
-\toption _pp_id 'b'
-\toption src 'wan'
-\toption dest 'lan'
-\toption dest_ip '192.168.1.31'
-\toption target 'DNAT'
-
-config redirect 'apf_c'
-\toption name 'apf_c'
-\toption _apf_label 'UPnP'
-\toption src 'wan'
-\toption dest 'lan'
-\toption dest_ip '192.168.1.32'
-\toption target 'DNAT'
-\toption reflection '0'
-
-config redirect 'foreign'
-\toption name 'foreign'
-\toption src 'wan'
-\toption dest 'lan'
-\toption dest_ip '192.168.1.33'
-\toption target 'DNAT'
-
-config rule 'pp_a_v6'
-\toption name 'pp_a_v6'
-\toption _pp_id 'a'
-\toption family 'ipv6'
-\toption src 'wan'
-\toption dest 'lan'
-\toption dest_ip '2001:db8::30'
-\toption target 'ACCEPT'
-
-config rule 'pp_a_v6_lan_kids'
-\toption name 'pp_a_v6_lan_kids'
-\toption _pp_id 'a'
-\toption _pp_hairpin '1'
-\toption family 'ipv6'
-\toption src 'lan_kids'
-\toption dest 'lan'
-\toption dest_ip '2001:db8::30'
-\toption target 'ACCEPT'
-";
-        let arena = Arena::new();
-        let cfg = uciedit::Config::parse_str(&arena, content).unwrap();
-        let zones = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
-        assert_eq!(
-            hairpin_grants(&cfg),
-            BTreeMap::from([
-                ("192.168.1.30".parse().unwrap(), zones(&["lan", "lan_kids"])),
-                ("192.168.1.31".parse().unwrap(), zones(&["lan"])),
-                ("192.168.1.32".parse().unwrap(), zones(&[])),
-                ("2001:db8::30".parse().unwrap(), zones(&["lan", "lan_kids"])),
-            ])
         );
     }
 
