@@ -298,31 +298,34 @@ impl<'a> Section<'a> {
         T::write(section, self)
     }
 
-    pub fn option(&self, name: &str) -> Option<Cow<'_, str>> {
-        self.lines.iter().find_map(|line| match line {
-            Line::Option { option, value, .. } if option.as_str() == name => Some(value.as_str()),
-            _ => None,
-        })
+    /// The scalar declaration that overrides earlier options and list items.
+    pub fn last_option(&self, name: &str) -> Option<(usize, Token<'a>)> {
+        self.lines
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, line)| match *line {
+                Line::Option { option, value, .. } if option.as_str() == name => Some((index, value)),
+                _ => None,
+            })
     }
 
-    /// Rewrites an existing option in place; returns whether anything changed.
+    pub fn option(&self, name: &str) -> Option<Cow<'_, str>> {
+        self.last_option(name).map(|(_, value)| value.as_str())
+    }
+
+    /// Rewrites the effective option in place; returns whether anything changed.
     pub fn set_option(&mut self, name: &str, value: impl fmt::Display) -> bool {
         let value = value.to_string();
-        for line in &mut self.lines {
-            if let Line::Option {
-                option,
-                value: slot,
-                ..
-            } = line
-            {
-                if option.as_str() == name {
-                    if slot.as_str() == value {
-                        return false;
-                    }
-                    *slot = Token::from_string(value, self.arena);
-                    return true;
-                }
+        if let Some((index, current)) = self.last_option(name) {
+            if current.as_str() == value {
+                return false;
             }
+            let Line::Option { value: slot, .. } = &mut self.lines[index] else {
+                unreachable!()
+            };
+            *slot = Token::from_string(value, self.arena);
+            return true;
         }
         let at = self.last_value_line().map_or(self.lines.len(), |i| i + 1);
         self.lines.insert(
@@ -336,22 +339,39 @@ impl<'a> Section<'a> {
         true
     }
 
-    /// Returns whether anything changed.
+    /// Removes the scalar and its shadowed values, retaining later list items.
     pub fn remove_option(&mut self, name: &str) -> bool {
-        let mut changed = false;
-        for line in &mut self.lines {
-            if let Line::Option { option, .. } = line {
-                if option.as_str() == name {
-                    *line = Line::Skip;
-                    changed = true;
-                }
-            }
-        }
-        changed
+        let Some((index, _)) = self.last_option(name) else {
+            return false;
+        };
+        self.discard_values_before(name, index + 1);
+        true
     }
 
+    /// Removes declarations overridden by the last scalar.
+    pub fn discard_shadowed_values(&mut self, name: &str) {
+        if let Some((index, _)) = self.last_option(name) {
+            self.discard_values_before(name, index);
+        }
+    }
+
+    fn discard_values_before(&mut self, name: &str, end: usize) {
+        for line in &mut self.lines[..end] {
+            if matches!(line, Line::Option { option, .. } | Line::List { list: option, .. }
+                if option.as_str() == name)
+            {
+                *line = Line::Skip;
+            }
+        }
+    }
+
+    fn list_start(&self, name: &str) -> usize {
+        self.last_option(name).map_or(0, |(index, _)| index + 1)
+    }
+
+    /// List items not overridden by a later scalar.
     pub fn list(&self, name: &str) -> Vec<Cow<'_, str>> {
-        self.lines
+        self.lines[self.list_start(name)..]
             .iter()
             .filter_map(|line| match line {
                 Line::List { list, item, .. } if list.as_str() == name => Some(item.as_str()),
@@ -360,9 +380,10 @@ impl<'a> Section<'a> {
             .collect()
     }
 
-    /// Every word of a value, whichever of `option` and `list` spells it.
+    /// Words from the effective scalar and subsequent list items.
     pub fn words(&self, name: &str) -> Vec<String> {
-        self.lines
+        let start = self.last_option(name).map_or(0, |(index, _)| index);
+        self.lines[start..]
             .iter()
             .flat_map(|line| match line {
                 Line::Option { option, value, .. } if option.as_str() == name => value
@@ -378,30 +399,20 @@ impl<'a> Section<'a> {
             .collect()
     }
 
-    /// Respells an `option` as one `list` item per word; returns whether anything changed.
+    /// Respells the effective scalar as list items without reviving shadowed values.
     pub fn option_to_list(&mut self, name: &str) -> bool {
-        let Some(at) = self.lines.iter().position(
-            |line| matches!(line, Line::Option { option, .. } if option.as_str() == name),
-        ) else {
+        let Some((at, value)) = self.last_option(name) else {
             return false;
         };
-        let Line::Option { value, .. } = &self.lines[at] else {
-            return false;
-        };
-        let words: Vec<String> = value
-            .as_str()
-            .split_whitespace()
-            .map(str::to_string)
-            .collect();
+        self.discard_values_before(name, at);
         let arena = self.arena;
-        let items: Vec<Line<'a>> = words
-            .into_iter()
-            .map(|word| Line::List {
-                list: Token::from_str(arena.alloc(name.to_string()).as_str(), arena),
-                item: Token::from_string(word, arena),
-                comment: LineComment::None,
-            })
-            .collect();
+        let list = Token::from_str(arena.alloc(name.to_string()).as_str(), arena);
+        let value = value.as_str();
+        let items = value.split_whitespace().map(|word| Line::List {
+            list,
+            item: Token::from_display(word, arena),
+            comment: LineComment::None,
+        });
         self.lines.splice(at..=at, items);
         true
     }
@@ -426,8 +437,9 @@ impl<'a> Section<'a> {
 
     /// `None` drops the item; returns whether anything changed.
     pub fn map_list(&mut self, name: &str, mut f: impl FnMut(&str) -> Option<String>) -> bool {
+        let start = self.list_start(name);
         let mut changed = false;
-        for line in &mut self.lines {
+        for line in &mut self.lines[start..] {
             let Line::List { list, item, .. } = line else {
                 continue;
             };

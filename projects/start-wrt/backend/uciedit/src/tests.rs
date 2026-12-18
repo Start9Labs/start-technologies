@@ -1410,10 +1410,28 @@ fn test_set_option_rewrites_in_place_and_keeps_comments() {
 }
 
 #[test]
+fn test_scalar_reads_and_edits_use_the_last_option() {
+    let arena = Arena::new();
+    let text = "config requiredfield\n\toption must_exist 'old'\n\
+                \toption must_exist 'live' # keep me\n";
+    let mut cfg = parse_one(&arena, text);
+    let section = &mut cfg.sections[0];
+
+    assert_eq!(section.option("must_exist").as_deref(), Some("live"));
+    assert_eq!(section.get::<RequiredField>().unwrap().must_exist, "live");
+    assert!(section.set_option("must_exist", "updated"));
+    assert!(!section.set_option("must_exist", "updated"));
+    assert_eq!(section.get::<RequiredField>().unwrap().must_exist, "updated");
+    assert!(cfg
+        .dump_str()
+        .contains("option must_exist 'updated' # keep me"));
+}
+
+#[test]
 fn test_remove_option_and_read_back() {
     let arena = Arena::new();
-    let text = "config uhttpd main\n\toption cert '/etc/x.crt'\n\toption key '/etc/x.key'\n\
-                \toption home '/www'\n";
+    let text = "config uhttpd main\n\tlist cert '/etc/old.crt'\n\
+                \toption cert '/etc/x.crt'\n\toption key '/etc/x.key'\n\toption home '/www'\n";
     let mut cfg = parse_one(&arena, text);
     let section = &mut cfg.sections[0];
 
@@ -1475,6 +1493,25 @@ fn test_words_reads_option_and_list_spellings() {
     assert_eq!(cfg.sections[0].words("network"), ["lan", "guest"]);
     assert_eq!(cfg.sections[1].words("network"), ["lan", "guest"]);
     assert!(cfg.sections[0].words("device").is_empty());
+}
+
+#[test]
+fn test_list_edits_do_not_revive_shadowed_values() {
+    let arena = Arena::new();
+    let text = "config options\n\tlist path '/retired'\n\toption path '/old'\n\
+                \toption path '/local /live'\n\tlist path '/extra'\n";
+    let mut cfg = parse_one(&arena, text);
+    let section = &mut cfg.sections[0];
+
+    assert_eq!(section.words("path"), ["/local", "/live", "/extra"]);
+    assert_eq!(section.list("path"), ["/extra"]);
+    assert!(section.map_list("path", |item| {
+        assert_eq!(item, "/extra");
+        Some("/kept".into())
+    }));
+    assert!(section.option_to_list("path"));
+    assert_eq!(section.list("path"), ["/local", "/live", "/kept"]);
+    assert_eq!(section.option("path"), None);
 }
 
 #[test]
