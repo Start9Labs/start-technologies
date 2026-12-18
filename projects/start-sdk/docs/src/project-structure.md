@@ -329,12 +329,12 @@ S3 and `PACKAGES_TOKEN` secrets described above directly from the repository or
 its owner. Gitea enforces job `permissions:` within the repository/owner token
 policy; allow the requested repository write and pull-request access for release
 and sync jobs. Neither `build.yml` nor `pr-retarget.yml` receives the signing
-key. The automatic token handles
-checkout, tag pushes, releases, and sync pull requests. Artifact upload/download,
-in-place release asset replacement, and `PACKAGES_TOKEN` uploads to the owner's
-generic package registry work as on Forgejo, as do private repositories'
-encrypted packages and the 2 GiB per-file release-asset ceiling. The Gitea
-instance's upload limits must also permit the release assets and packages.
+key. The automatic token handles checkout, tag pushes, releases, and sync pull
+requests. Artifact upload/download, in-place release asset replacement, and
+`PACKAGES_TOKEN` uploads to the owner's generic package registry work as on
+Forgejo, as do private repositories' encrypted packages and the 2 GiB per-file
+release-asset ceiling. The Gitea instance's upload limits must also permit the
+release assets and packages.
 
 Gitea restricts reusable-workflow imports to its own instance. These generated
 files therefore embed all shared jobs, including the nested tag-and-release
