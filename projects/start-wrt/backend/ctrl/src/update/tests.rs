@@ -418,11 +418,11 @@ async fn an_update_in_flight_refuses_another_until_it_fails() {
     let (registry, release, _server) = stalled_registry().await;
     let context = ServerContext::default();
 
-    let first = update_system(update_args(&context, &registry))
+    let first = start_image_update(update_args(&context, &registry))
         .await
         .unwrap();
     assert_eq!(first.target.as_deref(), Some("99.0.0"));
-    let refused = update_system(update_args(&context, &registry))
+    let refused = start_image_update(update_args(&context, &registry))
         .await
         .unwrap_err();
     assert_eq!(refused.kind, ErrorKind::InvalidRequest);
@@ -435,7 +435,7 @@ async fn an_update_in_flight_refuses_another_until_it_fails() {
     })
     .await
     .expect("a failed update must release the next one");
-    let retried = update_system(update_args(&context, &registry))
+    let retried = start_image_update(update_args(&context, &registry))
         .await
         .unwrap();
     assert_eq!(retried.target.as_deref(), Some("99.0.0"));
@@ -444,10 +444,10 @@ async fn an_update_in_flight_refuses_another_until_it_fails() {
 #[tokio::test]
 async fn a_request_that_fails_before_starting_leaves_updates_available() {
     let context = ServerContext::default();
-    let error = update_system(update_args(&context, "http://127.0.0.1:1"))
+    let error = start_image_update(update_args(&context, "not-a-url"))
         .await
         .unwrap_err();
-    assert_ne!(error.kind, ErrorKind::InvalidRequest);
+    assert!(error.to_string().contains("invalid registry URL"));
     assert!(context.system_update.clone().try_lock_owned().is_ok());
 }
 
