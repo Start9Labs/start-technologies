@@ -422,13 +422,8 @@ pub async fn ipv4_set<C: CtrlContext>(
                             iface.username = None;
                             iface.password = None;
                             iface.ipv6 = None;
-                            // If no custom DNS is configured, use the gateway as DNS
-                            // so dnsmasq has an upstream to forward to
                             if iface.peerdns.as_deref() != Some("0") {
-                                if let Some(gw) = &iface.gateway {
-                                    iface.dns = vec![gw.clone()];
-                                    iface.peerdns = Some("0".to_string());
-                                }
+                                use_gateway_dns(&mut iface);
                             }
                         }
                         WanIpv4Mode::Pppoe => {
@@ -906,7 +901,48 @@ pub async fn mac_set<C: CtrlContext>(
     }
 }
 
-// ── DNS handlers ────────────────────────────────────────────
+fn wan_dns_interfaces<'c, 'a>(
+    network: &'c mut uciedit::Config<'a>,
+) -> impl Iterator<Item = &'c mut uciedit::Section<'a>> {
+    network.sections.iter_mut().filter(|section| {
+        matches!(
+            section.name().as_deref(),
+            Some(WAN_INTERFACE | WAN6_INTERFACE)
+        )
+    })
+}
+
+fn use_gateway_dns(iface: &mut NetworkInterface) -> bool {
+    let Some(gateway) = &iface.gateway else {
+        return false;
+    };
+    iface.dns = vec![gateway.clone()];
+    iface.peerdns = Some("0".into());
+    true
+}
+
+fn use_isp_dns(iface: &mut NetworkInterface) {
+    if iface.proto == InterfaceProto::STATIC && use_gateway_dns(iface) {
+        return;
+    }
+    iface.peerdns = Some("1".into());
+    iface.dns.clear();
+}
+
+/// Restores default upstreams on WAN interfaces with DNS suppressed.
+pub(crate) fn restore_suppressed_wan_dns(network: &mut uciedit::Config<'_>) -> Result<bool, Error> {
+    let mut changed = false;
+    for section in wan_dns_interfaces(network) {
+        if let Some(mut iface) = section.get_typed::<NetworkInterface>()? {
+            if iface.peerdns.as_deref() == Some("0") && iface.dns.is_empty() {
+                use_isp_dns(&mut iface);
+                section.set(&iface)?;
+                changed = true;
+            }
+        }
+    }
+    Ok(changed)
+}
 
 #[instrument(skip_all)]
 pub async fn dns_get<C: CtrlContext>(ctx: C) -> Result<WanDnsResponse, Error> {
@@ -942,52 +978,33 @@ pub async fn dns_set<C: CtrlContext>(
         )
         .await?;
 
-        // Remove existing system_dns section
         cfgs["startwrt"]
             .sections
-            .retain(|s| s.name().as_deref() != Some("system_dns"));
+            .retain(|s| s.name().as_deref() != Some(dns::SYSTEM_DNS_SECTION));
 
-        match req.mode {
-            DnsMode::Custom => {
-                let servers = req.servers.clone().unwrap_or_default();
-                cfgs["startwrt"].append(
-                    &UciSystemDns {
-                        servers: dns::serialize_dns_server_list(&servers),
-                    },
-                    Some("system_dns"),
-                )?;
-
-                // Set peerdns=0 on WAN/WAN6 to prevent ISP DNS from appearing in resolvfile
-                for section in &mut cfgs["network"].sections {
-                    let name = section.name();
-                    let n = name.as_deref();
-                    if n == Some(WAN_INTERFACE) || n == Some(WAN6_INTERFACE) {
-                        if let Some(mut iface) = section.get_typed::<NetworkInterface>()? {
-                            iface.peerdns = Some("0".to_string());
-                            iface.dns = vec![];
-                            section.set(&iface)?;
-                        }
+        if req.mode == DnsMode::Custom {
+            cfgs["startwrt"].append(
+                &UciSystemDns {
+                    servers: dns::serialize_dns_server_list(
+                        req.servers.as_deref().unwrap_or_default(),
+                    ),
+                },
+                Some(dns::SYSTEM_DNS_SECTION),
+            )?;
+        }
+        for section in wan_dns_interfaces(&mut cfgs["network"]) {
+            if let Some(mut iface) = section.get_typed::<NetworkInterface>()? {
+                match req.mode {
+                    DnsMode::Custom => {
+                        iface.peerdns = Some("0".into());
+                        iface.dns.clear();
                     }
+                    DnsMode::Isp => use_isp_dns(&mut iface),
                 }
-            }
-            DnsMode::Isp => {
-                // Restore peerdns=1 on WAN/WAN6
-                for section in &mut cfgs["network"].sections {
-                    let name = section.name();
-                    let n = name.as_deref();
-                    if n == Some(WAN_INTERFACE) || n == Some(WAN6_INTERFACE) {
-                        if let Some(mut iface) = section.get_typed::<NetworkInterface>()? {
-                            iface.peerdns = Some("1".to_string());
-                            iface.dns = vec![];
-                            section.set(&iface)?;
-                        }
-                    }
-                }
+                section.set(&iface)?;
             }
         }
 
-        // Rewrite DNS forwarding (dnsmasq + firewall DNAT) for all profiles
-        // so they pick up the new system DNS setting.
         profiles::rewrite_all_dns_forwarding(&mut cfgs)?;
 
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
@@ -2063,6 +2080,67 @@ config service 'wan'
                 ssl: false
             }]
         );
+    }
+
+    #[tokio::test]
+    async fn isp_dns_after_custom_resolves_a_static_wan_through_its_gateway() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_network(dir.path());
+        setup_startwrt(dir.path());
+        let ctx = TestContext(dir.path().to_path_buf());
+
+        dns_set(
+            ctx.clone(),
+            DeserializeStdin(WanDnsSetRequest {
+                mode: DnsMode::Custom,
+                servers: Some(vec![DnsServer {
+                    address: "1.1.1.1".into(),
+                    ssl: false,
+                }]),
+            }),
+        )
+        .await
+        .unwrap();
+        ipv4_set(
+            ctx.clone(),
+            DeserializeStdin(WanIpv4SetRequest {
+                mode: WanIpv4Mode::Static,
+                address: Some("192.168.10.69".to_string()),
+                netmask: Some("255.255.255.0".to_string()),
+                gateway: Some("192.168.10.1".to_string()),
+                username: None,
+                password: None,
+                device: None,
+            }),
+        )
+        .await
+        .unwrap();
+        dns_set(
+            ctx.clone(),
+            DeserializeStdin(WanDnsSetRequest {
+                mode: DnsMode::Isp,
+                servers: None,
+            }),
+        )
+        .await
+        .unwrap();
+
+        let arena = Arena::new();
+        let cfgs = parse_all(ctx.uci_root(), &arena, &["network"])
+            .await
+            .unwrap();
+        let iface = |name: &str| {
+            cfgs["network"]
+                .sections
+                .iter()
+                .find(|s| s.name().as_deref() == Some(name))
+                .and_then(|s| s.get_typed::<NetworkInterface>().unwrap())
+                .unwrap()
+        };
+        assert_eq!(iface(WAN_INTERFACE).dns, ["192.168.10.1"]);
+        let wan6 = iface(WAN6_INTERFACE);
+        assert_eq!(wan6.peerdns.as_deref(), Some("1"));
+        assert!(wan6.dns.is_empty());
     }
 
     // ── IPv4 mode switching ──

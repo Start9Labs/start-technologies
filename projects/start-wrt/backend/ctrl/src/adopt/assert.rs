@@ -460,7 +460,7 @@ const IPV6_SEED: [(&str, &str); 3] = [
     ("ra_management", "1"),
 ];
 
-/// `profiles` edits the first dnsmasq instance; IPv6 posture is read from `dhcp.lan`.
+/// IPv6 posture is read from `dhcp.lan`.
 fn assert_dhcp<'a>(
     cfgs: &mut Configs<'a>,
     arena: &'a Arena,
@@ -474,8 +474,7 @@ fn assert_dhcp<'a>(
         .sections
         .iter()
         .enumerate()
-        .filter(|(_, s)| s.ty() == "dnsmasq" && !s.name().is_some_and(|n| n.starts_with("dns_")))
-        .map(|(i, _)| i)
+        .filter_map(|(i, s)| crate::profiles::is_main_dnsmasq(s).then_some(i))
         .collect();
     let main = match mains.as_slice() {
         [one] => *one,

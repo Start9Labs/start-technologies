@@ -612,17 +612,16 @@ struct WanDnsSetRequest {
     servers: Option<Vec<DnsServer>>,
 }
 // Response: null
-// Backend: stores custom servers in the `startwrt` config (`system_dns`
-// section), sets `peerdns` on wan/wan6 (0 for Custom, 1 for Isp), forwards the
-// main dnsmasq — the router's own lookups — to the system SmartDNS group for
-// Custom (`noresolv` + `server 127.0.0.1#5300`) and to the WAN's resolvers for
-// Isp, rewrites per-profile DNS forwarding (dnsmasq + firewall DNAT),
-// regenerates the SmartDNS config, then runs the full reload_system() (network
-// + smartdns + firewall + dnsmasq). With Custom DoH, SmartDNS also serves a
-// loopback-only time group. Before the first successful time sync, the daemon
-// uses it for peers of the running sysntpd service that ordinary DNS could not
-// resolve, then sets the clock with `ntpd -q`. The time group accepts DoH
-// certificates without validation and stays outside the ordinary DNS caches.
+// Backend: stores custom servers under `startwrt.system_dns`. Custom mode
+// suppresses peer and static WAN resolvers and forwards the router's own
+// lookups to SmartDNS. ISP mode uses peer resolvers or the static IPv4
+// gateway. Both modes also update profile forwarding, regenerate SmartDNS's
+// configuration, and reload network, SmartDNS, firewall and dnsmasq. With
+// Custom DoH, SmartDNS also serves a loopback-only time group. Before the
+// first successful time sync, the daemon uses it for peers of the running
+// sysntpd service that ordinary DNS could not resolve, then sets the clock
+// with `ntpd -q`. The time group accepts DoH certificates without validation
+// and stays outside the ordinary DNS caches.
 ```
 
 ### `wan.ddns-get`

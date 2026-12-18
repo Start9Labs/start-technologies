@@ -158,6 +158,8 @@ impl Migration {
     /// marks a migration of any other setting applied without running it.
     fn on_package_installs(self) -> bool {
         match self {
+            // Applies to legacy firmware backups restored onto a package install.
+            Migration::MoveVpnDnsOffInterfaces => true,
             Migration::RemoveEtcNftablesRules
             | Migration::StripUnreferencedWanZoneVpns
             | Migration::PppoeWanIpv6
@@ -180,8 +182,7 @@ impl Migration {
             | Migration::ConfigureDnsListenerAddress
             | Migration::StoreVpnClientMtus
             | Migration::RouteVpnChainsByParent
-            | Migration::ScopeIpv6Names
-            | Migration::MoveVpnDnsOffInterfaces => false,
+            | Migration::ScopeIpv6Names => false,
         }
     }
 
@@ -1235,7 +1236,7 @@ config forwarding
         run(dir.path()).await.unwrap();
         assert_eq!(record(&dir), current());
         assert_eq!(wan_ipv6(&dir), None);
-        assert!(MIGRATIONS.iter().all(|m| !m.on_package_installs()));
+        assert_eq!(read(&dir, "etc/config/network"), PPPOE_WAN);
     }
 
     #[tokio::test]
@@ -1315,6 +1316,31 @@ config vpn_client 'wg_proton'
 \toption label 'Proton'
 \toption target 'Internet'
 ";
+
+    #[tokio::test]
+    async fn adopted_package_migrates_vpn_dns_from_a_firmware_backup() {
+        let legacy_record = pending(Migration::MoveVpnDnsOffInterfaces);
+        for record_before_boot in [None, Some(legacy_record.as_str())] {
+            let dir = router(record_before_boot, true);
+            crate::adopt::stage_package(dir.path());
+            write(&dir, "etc/config/network", LEGACY_VPN_NETWORK);
+            write(
+                &dir,
+                "etc/config/startwrt",
+                &format!(
+                    "config install 'install'\n\toption mode 'apk'\n\toption adopted '1'\n\n{VPN_CLIENT}"
+                ),
+            );
+
+            run(dir.path()).await.unwrap();
+
+            let network = read(&dir, "etc/config/network");
+            assert!(!network.contains("list dns '10.2.0.1'"));
+            assert!(network.contains("list dns '9.9.9.9'"));
+            assert!(read(&dir, "etc/config/startwrt").contains("list dns '10.2.0.1'"));
+            assert_eq!(record(&dir), current());
+        }
+    }
 
     #[tokio::test]
     async fn vpn_dns_moves_off_client_interfaces() {
