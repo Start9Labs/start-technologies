@@ -5,6 +5,7 @@ on:
   # Never execute PR code in this privileged workflow.
   pull_request_target:
     branches: ['live-docs']
+    # `edited` checks a pull request retargeted onto live-docs.
     types: [opened, synchronize, reopened, edited]
 
 permissions:
