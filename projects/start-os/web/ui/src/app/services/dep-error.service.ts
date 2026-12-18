@@ -1,7 +1,6 @@
 import { inject, Injectable } from '@angular/core'
 import { Exver } from '@start9labs/shared'
-import { T } from '@start9labs/start-core'
-import deepEqual from 'fast-deep-equal'
+import { T, utils } from '@start9labs/start-core'
 import { PatchDB } from 'patch-db-client'
 import { Observable } from 'rxjs'
 import { distinctUntilChanged, map, shareReplay } from 'rxjs/operators'
@@ -76,14 +75,14 @@ export class DepErrorService {
             {} as AllDependencyErrors,
           ),
       ),
-      distinctUntilChanged(deepEqual),
+      distinctUntilChanged((a, b) => utils.deepEqual(a, b)),
       shareReplay(1),
     )
 
   getPkgDepErrors$(pkgId: string): Observable<PkgDependencyErrors> {
     return this.depErrors$.pipe(
-      map(depErrors => depErrors[pkgId]),
-      distinctUntilChanged(deepEqual),
+      map(depErrors => depErrors[pkgId] ?? {}),
+      distinctUntilChanged((a, b) => utils.deepEqual(a, b)),
     )
   }
 
