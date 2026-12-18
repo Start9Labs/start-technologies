@@ -267,10 +267,13 @@ fn read_body(fields: &[UciField], struc: Ident, ty: String, crat: Path) -> Token
 }
 
 fn write_body(fields: &[UciField], _struc: Ident, ty: String, crat: Path) -> TokenStream {
-    let discard_overridden = fields.iter().filter(|field| field.accept_list).map(|field| {
-        let name = &field.name;
-        quote! { section.discard_shadowed_values(#name); }
-    });
+    let discard_overridden = fields
+        .iter()
+        .filter(|field| field.accept_list)
+        .map(|field| {
+            let name = &field.name;
+            quote! { section.discard_shadowed_values(#name); }
+        });
     let decl = fields.iter().map(UciField::write_decl);
     let option_arm = fields.iter().map(UciField::write_option_arm);
     let list_arm = fields.iter().map(UciField::write_list_arm);

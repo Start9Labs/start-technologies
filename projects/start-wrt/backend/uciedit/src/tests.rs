@@ -1421,7 +1421,10 @@ fn test_scalar_reads_and_edits_use_the_last_option() {
     assert_eq!(section.get::<RequiredField>().unwrap().must_exist, "live");
     assert!(section.set_option("must_exist", "updated"));
     assert!(!section.set_option("must_exist", "updated"));
-    assert_eq!(section.get::<RequiredField>().unwrap().must_exist, "updated");
+    assert_eq!(
+        section.get::<RequiredField>().unwrap().must_exist,
+        "updated"
+    );
     assert!(cfg
         .dump_str()
         .contains("option must_exist 'updated' # keep me"));
@@ -1504,14 +1507,28 @@ fn test_list_edits_do_not_revive_shadowed_values() {
     let section = &mut cfg.sections[0];
 
     assert_eq!(section.words("path"), ["/local", "/live", "/extra"]);
-    assert_eq!(section.list("path"), ["/extra"]);
+    assert_eq!(section.list("path"), ["/local /live", "/extra"]);
+    let mut seen = Vec::new();
     assert!(section.map_list("path", |item| {
-        assert_eq!(item, "/extra");
-        Some("/kept".into())
+        seen.push(item.to_string());
+        (item == "/extra").then(|| "/kept".into())
     }));
-    assert!(section.option_to_list("path"));
-    assert_eq!(section.list("path"), ["/local", "/live", "/kept"]);
+    assert_eq!(seen, ["/local /live", "/extra"]);
+    assert_eq!(section.list("path"), ["/kept"]);
     assert_eq!(section.option("path"), None);
+}
+
+#[test]
+fn test_list_items_after_a_scalar_extend_it() {
+    let arena = Arena::new();
+    let text =
+        "config options\n\tlist path '/retired'\n\toption path '/live'\n\tlist path '/extra'\n";
+    let mut cfg = parse_one(&arena, text);
+    let section = &mut cfg.sections[0];
+
+    assert_eq!(section.list("path"), ["/live", "/extra"]);
+    assert!(section.option_to_list("path"));
+    assert_eq!(section.list("path"), ["/live", "/extra"]);
 }
 
 #[test]

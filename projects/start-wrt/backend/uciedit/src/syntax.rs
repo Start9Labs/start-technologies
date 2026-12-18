@@ -305,7 +305,9 @@ impl<'a> Section<'a> {
             .enumerate()
             .rev()
             .find_map(|(index, line)| match *line {
-                Line::Option { option, value, .. } if option.as_str() == name => Some((index, value)),
+                Line::Option { option, value, .. } if option.as_str() == name => {
+                    Some((index, value))
+                }
                 _ => None,
             })
     }
@@ -365,8 +367,20 @@ impl<'a> Section<'a> {
         }
     }
 
+    /// The first line of the effective value: the last scalar when list items
+    /// follow it, which libuci turns into the list's first item.
     fn list_start(&self, name: &str) -> usize {
-        self.last_option(name).map_or(0, |(index, _)| index + 1)
+        match self.last_option(name) {
+            Some((index, _)) if self.has_list_items_after(name, index) => index,
+            Some((index, _)) => index + 1,
+            None => 0,
+        }
+    }
+
+    fn has_list_items_after(&self, name: &str, index: usize) -> bool {
+        self.lines[index + 1..]
+            .iter()
+            .any(|line| matches!(line, Line::List { list, .. } if list.as_str() == name))
     }
 
     /// List items not overridden by a later scalar.
@@ -374,7 +388,12 @@ impl<'a> Section<'a> {
         self.lines[self.list_start(name)..]
             .iter()
             .filter_map(|line| match line {
-                Line::List { list, item, .. } if list.as_str() == name => Some(item.as_str()),
+                Line::List { list, item, .. }
+                | Line::Option {
+                    option: list,
+                    value: item,
+                    ..
+                } if list.as_str() == name => Some(item.as_str()),
                 _ => None,
             })
             .collect()
@@ -439,8 +458,16 @@ impl<'a> Section<'a> {
     pub fn map_list(&mut self, name: &str, mut f: impl FnMut(&str) -> Option<String>) -> bool {
         let start = self.list_start(name);
         let mut changed = false;
+        let mut dropped_scalar = false;
         for line in &mut self.lines[start..] {
-            let Line::List { list, item, .. } = line else {
+            let is_scalar = matches!(line, Line::Option { .. });
+            let (Line::List { list, item, .. }
+            | Line::Option {
+                option: list,
+                value: item,
+                ..
+            }) = line
+            else {
                 continue;
             };
             if list.as_str() != name {
@@ -456,8 +483,12 @@ impl<'a> Section<'a> {
                 None => {
                     *line = Line::Skip;
                     changed = true;
+                    dropped_scalar |= is_scalar;
                 }
             }
+        }
+        if dropped_scalar {
+            self.discard_values_before(name, start);
         }
         changed
     }
