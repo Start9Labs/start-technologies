@@ -1179,7 +1179,7 @@ pub(crate) fn warn_guard<T>(result: Result<T, Error>) {
 }
 
 /// fw4 loads it inside its table.
-const VPN_DNS_VIEW_PATH: &str = "/usr/share/nftables.d/table-pre/14-startwrt-vpn-dns-view.nft";
+const VPN_DNS_VIEW_PATH: &str = "usr/share/nftables.d/table-pre/14-startwrt-vpn-dns-view.nft";
 
 /// A peer's DNS to another router address reaches its own profile's gateway.
 /// The chain is declared without servers too: fw4 keeps one an include drops.
@@ -1221,20 +1221,23 @@ pub(crate) async fn sync_vpn_dns_view_at_boot(root: &Path) -> Result<(), Error> 
     if crate::adopt::awaits_adoption(root).await? {
         return Ok(());
     }
-    let include = root.join(VPN_DNS_VIEW_PATH.trim_start_matches('/'));
-    sync_vpn_dns_view_file(&root.join("etc/config"), &include).await?;
-    Ok(())
+    sync_vpn_dns_view(&root.join("etc/config"), root).await.map(drop)
 }
 
-async fn sync_vpn_dns_view_file(uci_root: &Path, path: &Path) -> Result<bool, Error> {
-    crate::published_ports::sync_nft_include(uci_root, path, &["network", "startwrt"], |cfgs| {
-        vpn_dns_view_ruleset(cfgs)
-    })
+/// Writes the inbound VPN DNS view for the next fw4 load. Returns whether it wrote.
+/// The caller must be managing or adopting the router.
+pub(crate) async fn sync_vpn_dns_view(uci_root: &Path, root: &Path) -> Result<bool, Error> {
+    crate::published_ports::sync_nft_include(
+        uci_root,
+        &root.join(VPN_DNS_VIEW_PATH),
+        &["network", "startwrt"],
+        vpn_dns_view_ruleset,
+    )
     .await
 }
 
 pub(crate) async fn sync_vpn_dns_view_logged(uci_root: impl AsRef<Path>) {
-    if let Err(e) = sync_vpn_dns_view_file(uci_root.as_ref(), Path::new(VPN_DNS_VIEW_PATH)).await {
+    if let Err(e) = sync_vpn_dns_view(uci_root.as_ref(), Path::new("/")).await {
         tracing::warn!("Failed to update the inbound VPN DNS view: {e}");
     }
 }
@@ -4203,23 +4206,23 @@ config dhcp 'guest'
     #[tokio::test]
     async fn dns_view_sends_peers_to_their_profiles_current_gateway() {
         let dir = tempfile::tempdir().unwrap();
-        setup_with_vpn_server(dir.path());
-        let include = dir.path().join("table-pre/vpn-dns-view.nft");
+        let root = dir.path();
+        let uci_root = root.join("etc/config");
+        std::fs::create_dir_all(&uci_root).unwrap();
+        setup_with_vpn_server(&uci_root);
+        let include = root.join(VPN_DNS_VIEW_PATH);
 
-        assert!(sync_vpn_dns_view_file(dir.path(), &include).await.unwrap());
-        assert!(!sync_vpn_dns_view_file(dir.path(), &include).await.unwrap());
+        assert!(sync_vpn_dns_view(&uci_root, root).await.unwrap());
+        assert!(!sync_vpn_dns_view(&uci_root, root).await.unwrap());
         assert_eq!(
             tokio::fs::read_to_string(&include).await.unwrap(),
             dns_view("192.168.101.1")
         );
 
-        let network = std::fs::read_to_string(dir.path().join("network")).unwrap();
-        std::fs::write(
-            dir.path().join("network"),
-            network.replace("'192.168.101.1'", "'192.168.102.1'"),
-        )
-        .unwrap();
-        assert!(sync_vpn_dns_view_file(dir.path(), &include).await.unwrap());
+        let network = uci_root.join("network");
+        let current = std::fs::read_to_string(&network).unwrap();
+        std::fs::write(&network, current.replace("'192.168.101.1'", "'192.168.102.1'")).unwrap();
+        assert!(sync_vpn_dns_view(&uci_root, root).await.unwrap());
         assert_eq!(
             tokio::fs::read_to_string(&include).await.unwrap(),
             dns_view("192.168.102.1")
@@ -4234,7 +4237,7 @@ config dhcp 'guest'
         std::fs::create_dir_all(&uci_root).unwrap();
         setup_with_vpn_server(&uci_root);
         crate::adopt::stage_package(root);
-        let include = root.join(VPN_DNS_VIEW_PATH.trim_start_matches('/'));
+        let include = root.join(VPN_DNS_VIEW_PATH);
 
         sync_vpn_dns_view_at_boot(root).await.unwrap();
         assert!(!include.parent().unwrap().exists(), "unadopted");
