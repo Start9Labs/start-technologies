@@ -616,7 +616,12 @@ struct WanDnsSetRequest {
 // suppresses peer and static WAN resolvers and forwards the router's own
 // lookups to SmartDNS. ISP mode uses peer resolvers or the static IPv4
 // gateway. Both modes also update profile forwarding, regenerate SmartDNS's
-// configuration, and reload network, SmartDNS, firewall and dnsmasq.
+// configuration, and reload network, SmartDNS, firewall and dnsmasq. With
+// Custom DoH, SmartDNS also serves a loopback-only time group. Before the
+// first successful time sync, the daemon uses it for peers of the running
+// sysntpd service that ordinary DNS could not resolve, then sets the clock
+// with `ntpd -q`. The time group accepts DoH certificates without validation
+// and stays outside the ordinary DNS caches.
 ```
 
 ### `wan.ddns-get`

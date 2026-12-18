@@ -279,6 +279,7 @@ async fn reconcile_at_boot<C: CtrlContext + Clone>(ctx: &C) {
     {
         tracing::error!("Failed to start USB port watcher: {e}");
     }
+    tokio::spawn(crate::clock_bootstrap::run());
 }
 
 /// Serves LuCI for every Host but `adopt::GUEST_HOST` in guest mode.
