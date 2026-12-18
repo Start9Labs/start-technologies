@@ -34,7 +34,8 @@ const EFFECTS: &[(&str, &str)] = &[
     (
         "ruleset-pre/10-startwrt-lan-dhcp-guard.nft",
         "blocks DHCP servers and IPv6 router advertisements from other devices on the LAN; a \
-         device can be allowed to advertise on its page",
+         device can be allowed to advertise on its page. The guard also blocks ARP claims between \
+         bridge ports for addresses used by inbound VPN clients still on a profile's LAN subnet",
     ),
     (
         "chain-pre/output_wan/10-startwrt-mdns-wan-drop.nft",
@@ -161,24 +162,29 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let staged = tmp.path().join("startwrt/nftables.d");
         let live = tmp.path().join("nftables.d");
-        write(&staged, "table-pre/10-startwrt-dnat-mark.nft");
-        write(
-            &staged,
+        let includes = [
+            "table-pre/10-startwrt-dnat-mark.nft",
             "chain-pre/output_wan/10-startwrt-mdns-wan-drop.nft",
-        );
+            "ruleset-pre/10-startwrt-lan-dhcp-guard.nft",
+        ];
+        for include in includes {
+            write(&staged, include);
+        }
         write(&live, "table-pre/user.nft");
 
         let mut preview = AdoptReport::default();
         let pending = plan(&staged, &live, &mut preview).unwrap();
-        assert_eq!(preview.changes.len(), 2);
+        assert_eq!(preview.changes.len(), includes.len());
+        assert!(preview.changes.iter().any(|change| {
+            change.file == "firewall"
+                && change.what.contains("ARP claims")
+                && change.what.contains("inbound VPN clients")
+        }));
         assert!(preview.reload.firewall);
         assert!(std::fs::read_link(live.join("table-pre/10-startwrt-dnat-mark.nft")).is_err());
 
         pending.apply().unwrap();
-        for include in [
-            "table-pre/10-startwrt-dnat-mark.nft",
-            "chain-pre/output_wan/10-startwrt-mdns-wan-drop.nft",
-        ] {
+        for include in includes {
             assert_eq!(
                 std::fs::read_link(live.join(include)).unwrap(),
                 staged.join(include)
