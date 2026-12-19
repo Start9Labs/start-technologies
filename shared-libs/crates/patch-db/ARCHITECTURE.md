@@ -249,7 +249,8 @@ is a sequence of CBOR values:
   log and lineage.
 - A file that needed recovery on open starts a new lineage and is compacted: a backup restored
   over the primary, an incomplete or corrupt tail, or a patch that fails to apply. So does a
-  format-1 or empty file. `PatchDb::lineage` names the history.
+  format-1 or empty file. A read I/O error aborts open without compacting the file.
+  `PatchDb::lineage` names the history.
 - On write, new patches are appended as CBOR
 - Every 4096 revisions, the file is compacted: a fresh header is written atomically via a `.bak` temp file
 - A `.failed` file logs patches that couldn't be applied (data recovery aid)
@@ -259,6 +260,6 @@ is a sequence of CBOR values:
 - `PatchDb` wraps `Arc<RwLock<Store>>` — multiple concurrent readers, exclusive writer
 - Typed subscriptions use `mpsc::unbounded_channel`; bounded JSON subscriptions share Tokio broadcast rings grouped by pointer and capacity. Writes never block on slow consumers.
 - JSON overflow closes that receiver permanently; a fresh atomic dump/subscription recovers state. Other receivers remain independent.
-- JSON subscribers receive a structurally shared snapshot whose `Value::shared_json` encodes once for every clone. Scoped revisions encode once per pointer and share that encoding across all capacities and listeners. Dropped JSON receivers unregister from their ring without waiting for a database change.
+- JSON subscribers receive a structurally shared snapshot. `Value::shared_json` encodes object snapshots once across clones. Scoped revisions encode once per pointer and share that encoding across all capacities and listeners. Dropped JSON receivers unregister from their ring without waiting for a database change.
 - `OPEN_STORES` static mutex prevents the same file from being opened twice in the same process
 - `FdLock` provides OS-level file locking for cross-process safety

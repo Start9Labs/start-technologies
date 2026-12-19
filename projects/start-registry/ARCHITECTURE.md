@@ -72,17 +72,16 @@ With `rpcstream`, the initial response is `{ epoch, id, value, revisions }`. `si
 from an earlier response of the same view and subtree replays what the subscriber lacks in
 `revisions`, with `value` null; otherwise the response is a dump with `revisions` null. Revision
 ids are the registry database's own, so they increase but may skip numbers. A view's epoch hashes
-the running binary, the database's lineage and the view. A view is built by replaying the
-database's retained window: the base PatchDB keeps from its last compaction and every revision
-since, up to 4096. Its mirror therefore resumes any cursor of that view from the base onward,
-across mirror rebuilds and registry restarts, while the binary and lineage stay the same. A new
-registry build, a cursor older than the base, and a database file that needed recovery on open,
-which starts a new lineage, all dump. Replay produces the same subtree a dump would, array
-positions included. Clients that read only `{ id, value }` are unaffected.
+the running binary, the database's lineage and the view. A public mirror replays the latest
+contiguous projectable part of the database's retained window from its last compaction. Its cursors
+in that window survive mirror rebuilds and registry restarts while the binary and lineage stay the
+same. A view selected by a reader's grants starts with a fresh snapshot. A new build, a cursor
+older than the replay window, and a database file that needed recovery on open also get a dump.
+Replay produces the same subtree a dump would. A cursor inside a shifted array gets a dump when
+replay needs the post-revision array state. Clients that read only `{ id, value }` are unaffected.
 
-Full dumps are not limited in number. Every subscriber of one revision and subtree shares one
-encoding of the dump, and an encrypted connection seals it record by record as the socket accepts
-data, so a dump in flight costs each connection about one record beyond the shared encoding.
+Full dumps are not limited in number. Subscribers of the same catalog object share its compact JSON
+encoding. An encrypted connection seals that encoding record by record as the socket accepts data.
 
 `GET /health` (`registry/health.rs`) reports open streamed subscriptions, including redeemed
 legacy continuations, live mirrors, dump and replay counts since start, the database's lineage and

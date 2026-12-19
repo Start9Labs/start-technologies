@@ -58,7 +58,7 @@ the last handle drops, without creating or accessing files.
 
 `dump_and_sub_json(pointer, capacity)` atomically returns a dump and a bounded revision stream. Pass a
 `NonZeroUsize` capacity measured in revisions; Tokio may round it up. The dump shares structure with
-the store, including the compact JSON `Value::shared_json` encodes once per revision and pointer.
+the store. Object snapshots also share the encoding from `Value::shared_json`.
 Revisions arrive as `Value`s whose compact JSON every subscriber at that pointer shares, including
 different capacities. Send them as `Value`s, or their `shared_json`, rather than serializing them
 again.
@@ -70,8 +70,8 @@ and watches keep their existing unbounded behavior.
 ### Resuming subscriptions
 
 `catch_up_and_sub(pointer, since)` returns the store's epoch, a `Catchup`, and a subscription. Given
-`Some((epoch, id))` from an earlier call to the same open store, and an `id` the retained history of
-1024 revisions still reaches, it replays the revisions after `id` scoped to `pointer`, followed by the
+`Some((epoch, id))` from an earlier call to the same open store, and an `id` within the retained
+4,096-revision window, it replays the revisions after `id` scoped to `pointer`, followed by the
 current revision id; otherwise it dumps. The epoch is random per open, so a cursor never resumes
 against another store or a reopened one. `PatchDb::in_memory_at(value, revision, epoch)` instead
 fixes the epoch and starting revision, and `put_at(pointer, value, id)` numbers each revision; a

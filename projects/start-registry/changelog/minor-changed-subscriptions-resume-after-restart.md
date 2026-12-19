@@ -2,5 +2,6 @@
 release-notes: true
 ---
 
-- StartOS servers reconnecting after a registry restart or a dropped connection catch up on recent changes instead of downloading the whole index again. Servers whose last update is older than the registry's retained history, or who connect for the first time after a registry upgrade, download it once.
-- A registry sends one shared copy of each full index to every server that needs it at once, instead of building a copy per server, so a wave of reconnecting servers uses far less memory.
+- StartOS servers watching the public index can catch up on recent changes after a registry restart or dropped connection instead of downloading the whole index again. Servers with older cursors or reconnecting after a registry upgrade download a fresh copy.
+- A registry shares the encoded full index across reconnecting servers, so a reconnect wave uses far less memory.
+- The registry upgrades its database on first start. Older registry releases cannot read the upgraded database.

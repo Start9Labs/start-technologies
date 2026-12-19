@@ -57,8 +57,8 @@ async fn next_write_replaces_a_backup_that_could_not_be_removed() {
     storage
         .refresh_primary(
             &serde_cbor::to_vec(&FORMAT_2).unwrap(),
-            &serde_cbor::to_vec(&HeaderRef {
-                lineage: &store.lineage.clone(),
+            &serde_cbor::to_vec(&Header {
+                lineage: store.lineage,
                 id: dump.id,
                 value: &dump.value,
             })
@@ -111,6 +111,32 @@ fn format_1(revision: u64, value: &Value, patches: &[DiffPatch]) -> Vec<u8> {
         file.extend(serde_cbor::to_vec(patch).unwrap());
     }
     file
+}
+
+#[test]
+fn a_log_read_error_is_not_a_recoverable_tail() {
+    struct UnreadableTail;
+    impl Read for UnreadableTail {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("log read failed"))
+        }
+    }
+
+    let mut file = serde_cbor::to_vec(&FORMAT_2).unwrap();
+    file.extend(
+        serde_cbor::to_vec(&Header {
+            lineage: Lineage::new(),
+            id: 7,
+            value: imbl_value::json!(1),
+        })
+        .unwrap(),
+    );
+    file.extend(serde_cbor::to_vec(&diff(&imbl_value::json!(1), &imbl_value::json!(2))).unwrap());
+    let prefix = &file[..file.len() - 1];
+    assert!(matches!(
+        Loaded::read(prefix.chain(UnreadableTail), Path::new("unused.db"), false),
+        Err(Error::CBOR(error)) if error.is_io()
+    ));
 }
 
 async fn starts_with_format_2(path: &str) -> bool {

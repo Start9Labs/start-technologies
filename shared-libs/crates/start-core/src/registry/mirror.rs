@@ -95,6 +95,18 @@ impl IndexView {
             .collect::<BTreeSet<_>>();
         Ok(visible == self.locales)
     }
+
+    async fn project(
+        &self,
+        root: &Value,
+        key: Option<&AnyVerifyingKey>,
+        icons: &Path,
+    ) -> Result<Option<Value>, Error> {
+        if !self.has_current_locales(root, key)? {
+            return Ok(None);
+        }
+        projected_root(root, key, self, icons).await.map(Some)
+    }
 }
 
 impl From<WireCompatibility> for IndexView {
@@ -107,12 +119,13 @@ impl From<WireCompatibility> for IndexView {
     }
 }
 
-/// Numbers its revisions with the main database's, under an epoch fixed by the running binary,
-/// the database lineage and the view, so a rebuilt mirror resumes its predecessor's cursors.
+/// Numbers its revisions with the main database's under a stable view epoch.
+/// Public mirrors resume their predecessors' cursors within the retained window.
 /// Localized mirrors retire when their visible locale inventory changes.
 pub struct IndexMirror {
     pub db: PatchDb,
     epoch: InternedString,
+    replays_history: bool,
     completion: watch::Receiver<Option<Arc<Error>>>,
     _sync: NonDetachingJoinHandle<()>,
 }
@@ -121,9 +134,14 @@ pub struct IndexMirror {
 fn binary_identity() -> &'static str {
     static IDENTITY: OnceLock<String> = OnceLock::new();
     IDENTITY.get_or_init(|| {
-        std::env::current_exe()
-            .and_then(std::fs::read)
-            .map(|exe| blake3::hash(&exe).to_hex().to_string())
+        let binary = if cfg!(target_os = "linux") {
+            std::fs::File::open("/proc/self/exe")
+        } else {
+            std::env::current_exe().and_then(std::fs::File::open)
+        };
+        binary
+            .and_then(|file| Ok(blake3::Hasher::new().update_reader(file)?.finalize()))
+            .map(|hash| hash.to_hex().to_string())
             .unwrap_or_else(|error| {
                 tracing::warn!(
                     "Cannot hash the registry binary; cursors will not survive a restart: {error}"
@@ -150,9 +168,7 @@ fn view_epoch(
 }
 
 impl IndexMirror {
-    /// Replays the main database's retained window, so the mirror resumes any cursor of its view
-    /// from the first state in the window it can project. The mirror is returned only once replay
-    /// completes.
+    /// A public mirror retains the latest contiguous projectable suffix of the source window.
     async fn spawn(
         main: &TypedPatchDb<RegistryDatabase>,
         key: Option<AnyVerifyingKey>,
@@ -162,7 +178,13 @@ impl IndexMirror {
     ) -> Result<Arc<Self>, Error> {
         let icons = icons_dir(datadir);
         let epoch = view_epoch(binary, &main.lineage().await, key.as_ref(), &view);
-        let (base, revisions, mut sub) = match main.window_and_sub().await {
+        let replays_history = key.is_none();
+        let window = if replays_history {
+            main.window_and_sub().await
+        } else {
+            None
+        };
+        let (base, revisions, mut sub) = match window {
             Some(window) => window,
             None => {
                 let (dump, sub) = main.dump_and_sub(JsonPointer::default()).await;
@@ -170,8 +192,7 @@ impl IndexMirror {
             }
         };
         let mut root = base.value;
-        let mut built: Option<PatchDb> = None;
-        let mut unprojected = None;
+        let mut built: Result<Option<PatchDb>, Error> = Ok(None);
         for (id, revision) in std::iter::once((base.id, None))
             .chain(revisions.into_iter().map(|rev| (rev.id, Some(rev))))
         {
@@ -179,36 +200,24 @@ impl IndexMirror {
                 patch_db::json_patch::patch(&mut root, &revision.patch)
                     .map_err(|e| Error::new(eyre!("{e}"), ErrorKind::Database))?;
             }
-            if !view.has_current_locales(&root, key.as_ref())? {
-                built = None;
-                unprojected = None;
-                continue;
-            }
-            match (
-                &built,
-                projected_root(&root, key.as_ref(), &view, &icons).await,
-            ) {
-                (_, Err(error)) => {
-                    built = None;
-                    unprojected = Some(error);
-                }
-                (None, Ok(visible)) => {
-                    built = Some(PatchDb::in_memory_at(visible, id, epoch.clone()));
-                    unprojected = None;
-                }
-                (Some(db), Ok(visible)) => {
+            built = match (built, view.project(&root, key.as_ref(), &icons).await) {
+                (Ok(Some(db)), Ok(Some(visible))) => {
                     db.put_at(&ROOT, &visible, id).await?;
+                    Ok(Some(db))
                 }
-            }
+                (_, Ok(Some(visible))) => {
+                    Ok(Some(PatchDb::in_memory_at(visible, id, epoch.clone())))
+                }
+                (_, Ok(None)) => Ok(None),
+                (_, Err(error)) => Err(error),
+            };
         }
-        let Some(db) = built else {
-            return Err(unprojected.unwrap_or_else(|| {
-                Error::new(
-                    eyre!("{}", rust_i18n::t!("error.cancelled")),
-                    ErrorKind::Cancelled,
-                )
-            }));
-        };
+        let db = built?.ok_or_else(|| {
+            Error::new(
+                eyre!("{}", rust_i18n::t!("error.cancelled")),
+                ErrorKind::Cancelled,
+            )
+        })?;
         let mirror = db.clone();
         let (completed, completion) = watch::channel(None);
         let sync = tokio::spawn(async move {
@@ -216,10 +225,9 @@ impl IndexMirror {
                 let res = async {
                     patch_db::json_patch::patch(&mut root, &rev.patch)
                         .map_err(|e| Error::new(eyre!("{e}"), ErrorKind::Database))?;
-                    if !view.has_current_locales(&root, key.as_ref())? {
+                    let Some(next) = view.project(&root, key.as_ref(), &icons).await? else {
                         return Ok(false);
-                    }
-                    let next = projected_root(&root, key.as_ref(), &view, &icons).await?;
+                    };
                     mirror.put_at(&ROOT, &next, rev.id).await?;
                     Ok::<_, Error>(true)
                 }
@@ -239,6 +247,7 @@ impl IndexMirror {
         Ok(Arc::new(Self {
             db,
             epoch,
+            replays_history,
             completion,
             _sync: sync.into(),
         }))
@@ -246,6 +255,11 @@ impl IndexMirror {
 
     pub fn epoch(&self) -> &InternedString {
         &self.epoch
+    }
+
+    /// Replay is restricted to views independent of a reader's grants.
+    pub(super) fn replays_history(&self) -> bool {
+        self.replays_history
     }
 
     pub async fn closed(&self) -> Result<(), Error> {
@@ -666,6 +680,64 @@ mod tests {
         }
         assert_eq!(value, fresh.value, "{}", saved.ptr);
         true
+    }
+
+    #[tokio::test]
+    async fn a_localized_view_resumes_from_its_first_valid_state() {
+        let datadir = tempfile::tempdir().unwrap();
+        let path = datadir.path().join("registry.db");
+        let main = reopen(&path).await;
+        assert_eq!(main.window().await, (0, 0));
+        main.put(&ROOT, &RegistryDatabase::init()).await.unwrap();
+        let ptr = "/index/description".parse::<JsonPointer>().unwrap();
+        main.put(&ptr, &json!({ "en_US": "First" })).await.unwrap();
+
+        let snapshot = main.peek().await;
+        let localized = IndexView::localized(
+            &snapshot,
+            &IndexLocales::of(snapshot.as_index()).unwrap(),
+            None,
+            WireCompatibility::default(),
+            "en_US",
+        )
+        .unwrap();
+        let first = IndexMirror::spawn(&main, None, localized.clone(), datadir.path(), "a")
+            .await
+            .unwrap();
+        let saved = save(&first, &ptr).await;
+        assert_eq!(saved.value, json!("First"));
+        drop(first);
+        main.put(&ptr, &json!({ "en_US": "Second" }))
+            .await
+            .unwrap();
+        drop(main);
+
+        let main = reopen(&path).await;
+        let restarted = IndexMirror::spawn(&main, None, localized, datadir.path(), "a")
+            .await
+            .unwrap();
+        assert!(resumes(&restarted, &saved).await);
+        assert_eq!(restarted.db.dump(&ptr).await.value, json!("Second"));
+    }
+
+    #[tokio::test]
+    async fn a_view_selected_by_reader_grants_starts_with_a_snapshot() {
+        let main = TypedPatchDb::<RegistryDatabase>::load_unchecked(PatchDb::in_memory());
+        let admin = Guid::new();
+        main.put(&ROOT, &root(false, &admin, &[&admin]))
+            .await
+            .unwrap();
+        let mirror = IndexMirror::spawn(
+            &main,
+            Some(key()),
+            IndexView::default(),
+            Path::new(""),
+            "a",
+        )
+        .await
+        .unwrap();
+        let saved = save(&mirror, &"/index".parse().unwrap()).await;
+        assert!(!resumes(&mirror, &saved).await);
     }
 
     #[tokio::test]

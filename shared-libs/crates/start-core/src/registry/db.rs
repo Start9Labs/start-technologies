@@ -158,11 +158,12 @@ fn subscription_pointer(pointer: Option<JsonPointer>) -> Result<JsonPointer, Err
 
 const SUBSCRIPTION_CAPACITY: NonZeroUsize = NonZeroUsize::new(32).unwrap();
 
-/// The dump's compact JSON is encoded once per revision and subtree, shared by every subscriber.
 async fn subscription(db: &PatchDb, pointer: JsonPointer) -> (Dump, JsonSubscriber) {
     let (dump, sub) = db.dump_and_sub_json(pointer, SUBSCRIPTION_CAPACITY).await;
-    let value = dump.value.clone();
-    let _ = tokio::task::spawn_blocking(move || value.shared_json()).await;
+    if dump.value.is_object() {
+        let value = dump.value.clone();
+        let _ = tokio::task::spawn_blocking(move || value.shared_json()).await;
+    }
     (dump, sub)
 }
 
@@ -171,6 +172,9 @@ async fn subscription_replay(
     pointer: &JsonPointer,
     since: &DbCursor,
 ) -> Option<(Catchup, JsonSubscriber)> {
+    if !mirror.replays_history() {
+        return None;
+    }
     let (id, revisions, sub) = mirror
         .db
         .replay_and_sub_json(pointer, (&since.epoch, since.id), SUBSCRIPTION_CAPACITY)

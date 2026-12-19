@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fs::OpenOptions;
-use std::io::{SeekFrom, Write};
+use std::io::{BufReader, Read, SeekFrom, Write};
 use std::marker::PhantomData;
 use std::num::NonZeroUsize;
 use std::os::unix::fs::OpenOptionsExt;
@@ -100,28 +100,88 @@ impl<'de> Deserialize<'de> for Lineage {
 ///
 /// `lineage` is a byte string and comes first: a format-1 reader, decoding this as its
 /// snapshot `Value`, fails on it before changing the file. Readers ignore unknown fields.
-#[derive(Deserialize)]
-struct Header {
+#[derive(Deserialize, Serialize)]
+struct Header<T> {
     lineage: Lineage,
     id: u64,
-    value: Value,
+    value: T,
 }
 
-#[derive(Serialize)]
-struct HeaderRef<'a> {
-    lineage: &'a Lineage,
-    id: u64,
-    value: &'a Value,
+struct Loaded {
+    persistent: Value,
+    revision: u64,
+    /// Absent when the file needs rewriting under a new lineage.
+    lineage: Option<Lineage>,
+    broadcast: Broadcast,
 }
 
-/// How a file read, and whether it must be rewritten before use.
-enum Loaded {
-    /// A complete format-2 file whose log stays in place.
-    Intact,
-    /// A format-1 or empty file, rewritten in format 2 under a new lineage.
-    Converted,
-    /// A file whose contents needed repair, rewritten under a new lineage.
-    Recovered,
+impl Loaded {
+    fn read(reader: impl Read, path: &Path, recovered: bool) -> Result<Self, Error> {
+        let mut stream =
+            serde_cbor::StreamDeserializer::new(serde_cbor::de::IoRead::new(reader));
+        let (mut revision, mut persistent, mut lineage, patches) = match stream.next().transpose()? {
+            Some(FORMAT_2) => {
+                let mut header = stream.change_output_type::<Header<Value>>();
+                let Header { lineage, id, value } = header
+                    .next()
+                    .transpose()?
+                    .ok_or(Error::UnsupportedFormat(FORMAT_2))?;
+                (
+                    id,
+                    value,
+                    (!recovered).then_some(lineage),
+                    header.change_output_type::<DiffPatch>(),
+                )
+            }
+            Some(tag) if tag >= FIRST_FORMAT_TAG => return Err(Error::UnsupportedFormat(tag)),
+            first => {
+                let mut snapshot = stream.change_output_type::<Value>();
+                let value = match first {
+                    Some(_) => snapshot.next().transpose()?.unwrap_or(Value::Null),
+                    None => Value::Null,
+                };
+                (first.unwrap_or(0), value, None, snapshot.change_output_type())
+            }
+        };
+        let mut broadcast = Broadcast::starting_at(revision).retaining_base(persistent.clone());
+        for patch in patches {
+            let patch = match patch {
+                Ok(patch) => patch,
+                Err(error) if error.is_io() => return Err(error.into()),
+                Err(_) => {
+                    lineage = None;
+                    break;
+                }
+            };
+            revision += 1;
+            if json_patch::patch(&mut persistent, &patch).is_err() {
+                #[cfg(feature = "tracing")]
+                tracing::error!("Error applying patch, skipping...");
+                writeln!(
+                    OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .mode(STORE_FILE_MODE)
+                        .open(path.with_extension("failed"))?,
+                    "{}",
+                    imbl_value::to_value(&patch).map_err(Error::JSON)?,
+                )?;
+                lineage = None;
+            }
+            if lineage.is_some() {
+                broadcast.record(&Arc::new(Revision { id: revision, patch }), &persistent);
+            }
+        }
+        if lineage.is_none() {
+            broadcast = Broadcast::starting_at(revision).retaining_base(persistent.clone());
+        }
+        Ok(Self {
+            persistent,
+            revision,
+            lineage,
+            broadcast,
+        })
+    }
 }
 
 lazy_static! {
@@ -197,13 +257,12 @@ impl Store {
                 path,
             )
         };
-        let (mut res, loaded) = tokio::task::spawn_blocking(move || {
+        let (mut res, rewrite) = tokio::task::spawn_blocking(move || {
             use std::io::Seek;
             let bak = path.with_extension("bak");
-            let mut loaded = Loaded::Intact;
-            if bak.exists() {
+            let recovered = bak.try_exists()?;
+            if recovered {
                 std::fs::rename(&bak, &path)?;
-                loaded = Loaded::Recovered;
             }
             let mut f = FdLock::lock(
                 OpenOptions::new()
@@ -216,69 +275,14 @@ impl Store {
                 fd_lock_rs::LockType::Exclusive,
                 false,
             )?;
-            let mut stream =
-                serde_cbor::StreamDeserializer::new(serde_cbor::de::IoRead::new(&mut *f));
-            let (mut revision, mut persistent, mut lineage) = match stream.next().transpose()? {
-                Some(FORMAT_2) => {
-                    let mut header = stream.change_output_type::<Header>();
-                    let Header { lineage, id, value } = header
-                        .next()
-                        .transpose()?
-                        .ok_or(Error::UnsupportedFormat(FORMAT_2))?;
-                    stream = header.change_output_type();
-                    (id, value, lineage)
-                }
-                Some(tag) if tag >= FIRST_FORMAT_TAG => return Err(Error::UnsupportedFormat(tag)),
-                first => {
-                    loaded = Loaded::Converted;
-                    let mut snapshot = stream.change_output_type::<Value>();
-                    let value = match first {
-                        Some(_) => snapshot.next().transpose()?.unwrap_or(Value::Null),
-                        None => Value::Null,
-                    };
-                    stream = snapshot.change_output_type();
-                    (first.unwrap_or(0), value, Lineage::new())
-                }
-            };
-            let mut broadcast = Broadcast::starting_at(revision).retaining_base(persistent.clone());
-            let mut patches = stream.change_output_type::<DiffPatch>();
-            loop {
-                let patch = match patches.next() {
-                    None => break,
-                    Some(Ok(patch)) => patch,
-                    Some(Err(_)) => {
-                        loaded = Loaded::Recovered;
-                        break;
-                    }
-                };
-                revision += 1;
-                if json_patch::patch(&mut persistent, &patch).is_err() {
-                    #[cfg(feature = "tracing")]
-                    tracing::error!("Error applying patch, skipping...");
-                    writeln!(
-                        OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .mode(STORE_FILE_MODE)
-                            .open(path.with_extension("failed"))?,
-                        "{}",
-                        imbl_value::to_value(&patch).map_err(Error::JSON)?,
-                    )?;
-                    loaded = Loaded::Recovered;
-                }
-                broadcast.record(
-                    &Arc::new(Revision {
-                        id: revision,
-                        patch,
-                    }),
-                    &persistent,
-                );
-            }
-            if !matches!(loaded, Loaded::Intact) {
-                lineage = Lineage::new();
-                broadcast = Broadcast::starting_at(revision).retaining_base(persistent.clone());
-            }
+            let Loaded {
+                persistent,
+                revision,
+                lineage,
+                broadcast,
+            } = Loaded::read(BufReader::new(&mut *f), &path, recovered)?;
             let append_cursor = Some(f.stream_position()?);
+            let rewrite = lineage.is_none();
 
             Ok::<_, Error>((
                 Store {
@@ -290,14 +294,14 @@ impl Store {
                     }),
                     persistent,
                     revision,
-                    lineage,
+                    lineage: lineage.unwrap_or_else(Lineage::new),
                     broadcast,
                 },
-                loaded,
+                rewrite,
             ))
         })
         .await??;
-        if !matches!(loaded, Loaded::Intact) {
+        if rewrite {
             let mut _committed = false;
             res.compress(&mut _committed).await?;
         }
@@ -423,9 +427,9 @@ impl Store {
         };
         let bak = storage.path.with_extension("bak");
         let bak_tmp = bak.with_extension("bak.tmp");
-        let revision_cbor = serde_cbor::to_vec(&FORMAT_2)?;
-        let data_cbor = serde_cbor::to_vec(&HeaderRef {
-            lineage: &self.lineage,
+        let format = serde_cbor::to_vec(&FORMAT_2)?;
+        let header = serde_cbor::to_vec(&Header {
+            lineage: self.lineage,
             id: self.revision,
             value: &self.persistent,
         })?;
@@ -437,15 +441,15 @@ impl Store {
             .mode(STORE_FILE_MODE)
             .open(&bak_tmp)
             .await?;
-        backup_file.write_all(&revision_cbor).await?;
-        backup_file.write_all(&data_cbor).await?;
+        backup_file.write_all(&format).await?;
+        backup_file.write_all(&header).await?;
         backup_file.flush().await?;
         backup_file.sync_all().await?;
         tokio::fs::rename(&bak_tmp, &bak).await?;
         *committed = true;
         storage.append_cursor = None;
         storage
-            .refresh_primary(&revision_cbor, &data_cbor, tokio::fs::remove_file(&bak))
+            .refresh_primary(&format, &header, tokio::fs::remove_file(&bak))
             .await
     }
     pub(crate) async fn apply(&mut self, patch: DiffPatch) -> Result<Option<Arc<Revision>>, Error> {
