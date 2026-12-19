@@ -23,7 +23,7 @@ pub use patch_db_macro::HasModel;
 pub use projection::{shifted_arrays, Projection, Reach, Selector};
 pub use store::{Lineage, MutateResult, PatchDb, Store, TypedPatchDb};
 pub use subscriber::{
-    DbWatch, JsonSubscriber, ProjectedSubscriber, Subscriber, TypedDbWatch, Update,
+    DbWatch, JsonReplay, JsonSubscriber, ProjectedSubscriber, Subscriber, TypedDbWatch, Update,
 };
 use tokio::sync::TryLockError;
 
