@@ -78,10 +78,10 @@ in that window survive mirror rebuilds and registry restarts while the binary an
 same. A view selected by a reader's grants starts with a fresh snapshot. A new build, a cursor
 older than the replay window, and a database file that needed recovery on open also get a dump.
 Replay produces the same subtree a dump would. A cursor inside a shifted array gets a dump when
-replay needs the post-revision array state. A replay larger than a fresh dump of the subtree, or
-than the 64 MiB initial response released clients accept, is sent as the dump instead. Replayed
-revisions share the encoding of their live delivery. Clients that read only `{ id, value }` are
-unaffected.
+replay needs the post-revision array state. A replay gets a dump if its JSON array is larger than
+the snapshot, its reply would exceed the 64 MiB limit of released clients, or its encodings cannot
+fit the mirror's replay cache. The replay cache shares encodings with live delivery. Clients that
+read only `{ id, value }` are unaffected.
 
 Full dumps are not limited in number. Subscribers of the same catalog object share its compact JSON
 encoding. An encrypted connection seals that encoding record by record as the socket accepts data.

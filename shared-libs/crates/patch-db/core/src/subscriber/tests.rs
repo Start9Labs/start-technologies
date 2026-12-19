@@ -246,8 +246,57 @@ async fn replay_reaches_back_to_the_last_dropped_revision() {
     assert!(matches!(below, crate::Catchup::Dump(_)));
 }
 
+#[tokio::test]
+async fn json_replay_fits_its_complete_array_budget() {
+    let epoch = imbl_value::InternedString::intern("view");
+    let db = PatchDb::in_memory_at(json!(0), 0, epoch.clone());
+    let ptr = ROOT.to_owned();
+    for n in 1..=2 {
+        db.put(&ptr, &n).await.unwrap();
+    }
+    let capacity = NonZeroUsize::MIN;
+    let since = (&*epoch, 0);
+    let (replay, _) = db
+        .replay_and_sub_json(&ptr, since, capacity, usize::MAX)
+        .await
+        .unwrap();
+    let len = serde_json::to_vec(&replay.revisions).unwrap().len();
+    assert_eq!(replay.encoded_len, len);
+    assert_eq!((replay.dump.id, replay.dump.value), (2, json!(2)));
+    assert!(db
+        .replay_and_sub_json(&ptr, since, capacity, len - 1)
+        .await
+        .is_none());
+    assert!(db.replay_and_sub_json(&ptr, since, capacity, len).await.is_some());
+}
+
 #[test]
-fn the_retained_base_advances_with_the_window() {
+fn only_sendable_changes_spend_the_replay_cache_budget() {
+    let mut broadcast = super::Broadcast::new();
+    let before = json!({ "name": "registry", "count": 0 });
+    let after = json!({ "name": "registry", "count": 1 });
+    let revision = std::sync::Arc::new(crate::Revision {
+        id: 1,
+        patch: crate::diff(&before, &after),
+    });
+    broadcast.record(&revision, &after);
+    let space = broadcast.json_history_remaining;
+
+    let name = "/name".parse().unwrap();
+    let (replay, _) = broadcast.replay_json(&name, 0, 1, 2).unwrap();
+    assert!(replay.is_empty());
+    let ptr = ROOT.to_owned();
+    assert!(broadcast.replay_json(&ptr, 0, 1, 2).is_none());
+    assert!(broadcast.history[0].json.is_empty());
+    assert_eq!(broadcast.json_history_remaining, space);
+
+    let (replay, _) = broadcast.replay_json(&ptr, 0, 1, usize::MAX).unwrap();
+    assert_eq!(replay.len(), 1);
+    assert!(broadcast.json_history_remaining < space);
+}
+
+#[test]
+fn advancing_the_window_advances_the_base_and_releases_encodings() {
     let mut broadcast = super::Broadcast::starting_at(0).retaining_base(json!({ "n": 0 }));
     let mut current = json!({ "n": 0 });
     for n in 1..=super::HISTORY_LEN + 2 {
@@ -257,8 +306,13 @@ fn the_retained_base_advances_with_the_window() {
             patch: crate::diff(&current, &next),
         });
         broadcast.record(&revision, &next);
+        if n == 1 {
+            assert!(broadcast.replay_json(&ROOT.to_owned(), 0, n, usize::MAX).is_some());
+            assert!(broadcast.json_history_remaining < super::JSON_HISTORY_BYTES);
+        }
         current = next;
     }
+    assert_eq!(broadcast.json_history_remaining, super::JSON_HISTORY_BYTES);
     let (base, revisions) = broadcast.window().unwrap();
     assert_eq!((base.id, base.value), (2, json!({ "n": 2 })));
     assert_eq!(revisions.len() as u64, super::HISTORY_LEN);

@@ -8,7 +8,7 @@ use clap::Parser;
 use exver::Version;
 use itertools::Itertools;
 use patch_db::json_ptr::{JsonPointer, ROOT};
-use patch_db::{Catchup, Dump, JsonSubscriber};
+use patch_db::{Catchup, Dump, JsonReplay, JsonSubscriber};
 use rpc_toolkit::yajrc::RpcError;
 use rpc_toolkit::{Context, HandlerArgs, HandlerExt, ParentHandler, from_fn_async};
 use serde::{Deserialize, Serialize};
@@ -158,52 +158,58 @@ fn subscription_pointer(pointer: Option<JsonPointer>) -> Result<JsonPointer, Err
 }
 
 const SUBSCRIPTION_CAPACITY: NonZeroUsize = NonZeroUsize::new(32).unwrap();
+/// Covers the single-reply envelope for StartOS's numeric request IDs.
+const REPLAY_ENVELOPE_BYTES: usize = 256;
 
 async fn subscription(db: &PatchDb, pointer: JsonPointer) -> (Dump, JsonSubscriber) {
     let (dump, sub) = db.dump_and_sub_json(pointer, SUBSCRIPTION_CAPACITY).await;
     if dump.value.is_object() {
-        let value = dump.value.clone();
-        let _ = tokio::task::spawn_blocking(move || value.shared_json()).await;
+        dump_len(&dump.value).await;
     }
     (dump, sub)
 }
 
-/// Encoded length of the subtree's current dump, the encoding every dump of it shares.
-async fn dump_len(db: &PatchDb, pointer: &JsonPointer) -> usize {
-    let value = db.dump(pointer).await.value;
+async fn dump_len(value: &Value) -> usize {
+    let value = value.clone();
     tokio::task::spawn_blocking(move || value.shared_json().get().len())
         .await
         .unwrap_or(usize::MAX)
 }
 
-/// `None` when the replay would exceed a fresh dump of the subtree or the response limit of
-/// released clients, which reject a larger initial response and discard their cursor.
-async fn subscription_replay(
+async fn resume_subscription(
     mirror: &IndexMirror,
     pointer: &JsonPointer,
     since: &DbCursor,
 ) -> Option<(SubscribeStart, JsonSubscriber)> {
-    let (id, revisions, sub) = mirror
+    let (
+        JsonReplay {
+            dump,
+            revisions,
+            encoded_len,
+        },
+        sub,
+    ) = mirror
         .db
-        .replay_and_sub_json(pointer, (&since.epoch, since.id), SUBSCRIPTION_CAPACITY)
+        .replay_and_sub_json(
+            pointer,
+            (&since.epoch, since.id),
+            SUBSCRIPTION_CAPACITY,
+            DEFAULT_RPC_RESPONSE_LIMIT - REPLAY_ENVELOPE_BYTES,
+        )
         .await?;
-    let len = revisions
-        .iter()
-        .map(|revision| revision.shared_json().get().len())
-        .sum::<usize>();
-    if len > DEFAULT_RPC_RESPONSE_LIMIT || len > dump_len(&mirror.db, pointer).await {
-        return None;
-    }
-    Some((
+    let epoch = mirror.epoch().clone();
+    let start = if !revisions.is_empty() && encoded_len > dump_len(&dump.value).await {
+        subscribe_start_from(epoch, Catchup::Dump(dump))
+    } else {
         SubscribeStart {
-            epoch: mirror.epoch().clone(),
-            id,
+            epoch,
+            id: dump.id,
             value: None,
             revisions: Some(revisions),
             subscription: None,
-        },
-        sub,
-    ))
+        }
+    };
+    Some((start, sub))
 }
 
 pub(super) async fn subscription_start(
@@ -212,7 +218,7 @@ pub(super) async fn subscription_start(
     since: Option<&DbCursor>,
 ) -> (SubscribeStart, JsonSubscriber) {
     if let Some(since) = since
-        && let Some(replay) = subscription_replay(mirror, &pointer, since).await
+        && let Some(replay) = resume_subscription(mirror, &pointer, since).await
     {
         return replay;
     }
@@ -454,6 +460,23 @@ mod tests {
         assert_ne!(other.epoch, start.epoch);
         assert!(other.revisions.is_none());
         assert_eq!(other.value.unwrap()["name"], imbl_value::json!("registry"));
+    }
+
+    #[tokio::test]
+    async fn replay_envelope_fits_the_space_reserved_for_it() {
+        let (_db, mirror) = named_mirror().await;
+        let start = SubscribeStart {
+            epoch: mirror.epoch().clone(),
+            id: u64::MAX,
+            value: None,
+            revisions: Some(Vec::new()),
+            subscription: None,
+        };
+        let reply = rpc_toolkit::RpcResponse::new(
+            Some(rpc_toolkit::yajrc::Id::Number(u64::MAX.into())),
+            Ok(to_value(&start).unwrap()),
+        );
+        assert!(serde_json::to_vec(&reply).unwrap().len() - 2 <= REPLAY_ENVELOPE_BYTES);
     }
 
     #[tokio::test]

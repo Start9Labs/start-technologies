@@ -1,3 +1,4 @@
+use std::collections::btree_map::Entry as BTreeMapEntry;
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
@@ -88,47 +89,50 @@ impl ScopedBroadcast {
 /// Retained revisions; a store compacts at least this often, so the window reaches its base.
 pub(crate) const HISTORY_LEN: u64 = 4096;
 
-/// A retained revision with the arrays it shifted.
+const JSON_HISTORY_BYTES: usize = 64 << 20;
+
+/// A snapshot and shared replay from the same database revision.
 #[derive(Debug)]
-pub(crate) struct Retained {
+pub struct JsonReplay {
+    pub dump: Dump,
+    pub revisions: Vec<Value>,
+    /// Compact JSON array size, including brackets and separators.
+    pub encoded_len: usize,
+}
+
+#[derive(Debug)]
+struct Retained {
     revision: Arc<Revision>,
-    shifted: Arc<[JsonPointer]>,
-    /// Each pointer's scoped revision as JSON subscribers receive it; `None` changes nothing there.
-    json: std::sync::Mutex<Vec<(JsonPointer, Option<Value>)>>,
+    shifted: Vec<JsonPointer>,
+    json: BTreeMap<JsonPointer, (Value, usize)>,
 }
 
 impl Retained {
-    /// The revision scoped to `ptr` with its shared encoding, encoded once per pointer.
-    /// `Err` when scoping needs the database after the revision.
-    fn json(&self, ptr: &JsonPointer) -> Result<Option<Value>, ()> {
-        let mut json = self.json.lock().unwrap();
-        if let Some((_, cached)) = json.iter().find(|(cached, _)| cached == ptr) {
-            return Ok(cached.clone());
-        }
-        let scoped = Projection::default()
-            .project_scoped(ptr, &self.revision, &self.shifted, None)
-            .ok_or(())?;
-        let value = encoded(&scoped).map_err(|_| ())?;
-        json.push((ptr.clone(), value.clone()));
-        Ok(value)
-    }
-
-    fn remember(&self, ptr: &JsonPointer, value: &Value) {
-        let mut json = self.json.lock().unwrap();
-        if !json.iter().any(|(cached, _)| cached == ptr) {
-            json.push((ptr.clone(), Some(value.clone())));
-        }
+    fn remember_json(
+        &mut self,
+        ptr: &JsonPointer,
+        value: &Value,
+        remaining: &mut usize,
+    ) -> Option<()> {
+        let BTreeMapEntry::Vacant(entry) = self.json.entry(ptr.clone()) else {
+            return Some(());
+        };
+        let bytes = value.shared_json().get().len()
+            + std::mem::size_of::<(JsonPointer, Value, usize)>()
+            + ptr
+                .iter()
+                .map(|part| part.len() + std::mem::size_of::<json_ptr::PtrSegment>())
+                .sum::<usize>();
+        *remaining = remaining.checked_sub(bytes)?;
+        entry.insert((value.clone(), bytes));
+        Some(())
     }
 }
 
-/// A scoped revision as JSON subscribers receive it, or `None` when it changes nothing.
-fn encoded(scoped: &Revision) -> Result<Option<Value>, imbl_value::Error> {
-    if scoped.patch.is_empty() {
-        return Ok(None);
-    }
+fn encoded(scoped: &Revision) -> Result<Value, imbl_value::Error> {
     let value = imbl_value::to_value(scoped)?;
     value.shared_json();
-    Ok(Some(value))
+    Ok(value)
 }
 
 #[derive(Debug)]
@@ -137,7 +141,9 @@ pub struct Broadcast {
     /// The listener of each subscription with a changeable projection.
     projected: BTreeMap<u64, (JsonPointer, Projection)>,
     next_projected: u64,
-    history: VecDeque<Arc<Retained>>,
+    history: VecDeque<Retained>,
+    /// Excludes encodings held by consumers.
+    json_history_remaining: usize,
     /// Every revision broadcast after this one is retained.
     floor: u64,
     /// The database at `floor`, for a broadcast that hands out its whole window.
@@ -187,6 +193,7 @@ impl Broadcast {
             projected: BTreeMap::new(),
             next_projected: 0,
             history: VecDeque::new(),
+            json_history_remaining: JSON_HISTORY_BYTES,
             floor,
             base: None,
             epoch,
@@ -220,11 +227,13 @@ impl Broadcast {
     }
 
     /// Adds a revision to the window, given the database after it.
-    pub(crate) fn record(&mut self, value: &Arc<Revision>, after: &Value) -> Arc<Retained> {
+    pub(crate) fn record(&mut self, value: &Arc<Revision>, after: &Value) {
         while self.history.len() as u64 >= HISTORY_LEN {
             let Some(dropped) = self.history.pop_front() else {
                 break;
             };
+            self.json_history_remaining +=
+                dropped.json.into_values().map(|(_, bytes)| bytes).sum::<usize>();
             if let Some(base) = &mut self.base {
                 if patch(base, &dropped.revision.patch.0).is_err() {
                     self.base = None;
@@ -232,13 +241,11 @@ impl Broadcast {
             }
             self.floor = dropped.revision.id;
         }
-        let retained = Arc::new(Retained {
+        self.history.push_back(Retained {
             revision: value.clone(),
-            shifted: shifted_arrays(&value.patch, after).into(),
-            json: Default::default(),
+            shifted: shifted_arrays(&value.patch, after),
+            json: BTreeMap::new(),
         });
-        self.history.push_back(retained.clone());
-        retained
     }
 
     /// Distinguishes this broadcast's revision history from any other's.
@@ -255,12 +262,9 @@ impl Broadcast {
         since: u64,
         current: u64,
     ) -> Option<Vec<Revision>> {
-        if since > current || since < self.floor {
-            return None;
-        }
+        let start = self.replay_start(since, current)?;
         self.history
-            .iter()
-            .filter(|retained| retained.revision.id > since)
+            .range(start..)
             .map(|retained| {
                 projection.project_scoped(ptr, &retained.revision, &retained.shifted, None)
             })
@@ -268,29 +272,52 @@ impl Broadcast {
             .collect()
     }
 
-    /// [`replay`](Self::replay) as the shared JSON values JSON subscribers receive. Every
-    /// replay of a revision at one pointer, and its live delivery, share one encoding.
+    fn replay_start(&self, since: u64, current: u64) -> Option<usize> {
+        (self.floor..=current).contains(&since).then(|| {
+            self.history
+                .partition_point(|retained| retained.revision.id <= since)
+        })
+    }
+
+    /// `None` when the replay cannot share its encoding within both byte budgets.
     pub(crate) fn replay_json(
-        &self,
+        &mut self,
         ptr: &JsonPointer,
         since: u64,
         current: u64,
-    ) -> Option<Vec<Value>> {
-        if since > current || since < self.floor {
-            return None;
+        max_array_bytes: usize,
+    ) -> Option<(Vec<Value>, usize)> {
+        let start = self.replay_start(since, current)?;
+        let mut remaining = max_array_bytes.checked_sub(2)?;
+        let mut revisions = Vec::new();
+        for retained in self.history.range_mut(start..) {
+            let (value, cached) = match retained.json.get(ptr) {
+                Some((value, _)) => (value.clone(), true),
+                None => {
+                    let scoped = Projection::default()
+                        .project_scoped(ptr, &retained.revision, &retained.shifted, None)?;
+                    if scoped.patch.is_empty() {
+                        continue;
+                    }
+                    (encoded(&scoped).ok()?, false)
+                }
+            };
+            let separator = usize::from(!revisions.is_empty());
+            remaining = remaining.checked_sub(value.shared_json().get().len() + separator)?;
+            if !cached {
+                retained.remember_json(ptr, &value, &mut self.json_history_remaining)?;
+            }
+            revisions.push(value);
         }
-        self.history
-            .iter()
-            .filter(|retained| retained.revision.id > since)
-            .filter_map(|retained| retained.json(ptr).transpose())
-            .collect::<Result<_, ()>>()
-            .ok()
+        Some((revisions, max_array_bytes - remaining))
     }
 
     /// Sends a revision, given the database after it, to every listener.
     pub fn send(&mut self, value: &Arc<Revision>, after: &Value) {
         self.prune();
-        let retained = self.record(value, after);
+        self.record(value, after);
+        let retained = self.history.back_mut().unwrap();
+        let remaining = &mut self.json_history_remaining;
         self.listeners.retain(|(ptr, projection), listeners| {
             let Some(scoped) =
                 projection.project_scoped(ptr, value, &retained.shifted, Some(after))
@@ -305,11 +332,9 @@ impl Broadcast {
                     .projected
                     .retain(|_, sender| sender.send(Update::Revision(scoped.clone())).is_ok());
                 if !listeners.json.is_empty() {
-                    let json = encoded(&scoped)
-                        .map(|json| json.expect("a nonempty patch encodes"))
-                        .map_err(|error| Arc::new(error.source));
+                    let json = encoded(&scoped).map_err(|error| Arc::new(error.source));
                     if let Ok(json) = &json {
-                        retained.remember(ptr, json);
+                        let _ = retained.remember_json(ptr, json, remaining);
                     }
                     for sender in listeners.json.values() {
                         let _ = sender.send(json.clone());

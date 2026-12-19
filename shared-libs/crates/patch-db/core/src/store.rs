@@ -24,7 +24,8 @@ use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
 use crate::patch::{diff, Catchup, DiffPatch, Dump, Revision};
 use crate::subscriber::Broadcast;
 use crate::{
-    DbWatch, Error, HasModel, JsonSubscriber, ProjectedSubscriber, Projection, Subscriber,
+    DbWatch, Error, HasModel, JsonReplay, JsonSubscriber, ProjectedSubscriber, Projection,
+    Subscriber,
 };
 
 const STORE_FILE_MODE: u32 = 0o600;
@@ -377,32 +378,41 @@ impl Store {
             );
         (epoch, catchup)
     }
+    fn cursor_revision(&self, (epoch, id): (&str, u64)) -> Option<u64> {
+        (epoch == &**self.broadcast.epoch()).then_some(id)
+    }
     fn replay(
         &self,
         ptr: &JsonPointer,
         projection: &Projection,
-        (epoch, id): (&str, u64),
+        since: (&str, u64),
     ) -> Option<Vec<Revision>> {
-        if epoch != &**self.broadcast.epoch() {
-            return None;
-        }
-        self.broadcast.replay(ptr, projection, id, self.revision)
+        self.broadcast
+            .replay(ptr, projection, self.cursor_revision(since)?, self.revision)
     }
     fn replay_and_sub_json(
         &mut self,
         ptr: &JsonPointer,
         since: (&str, u64),
         capacity: NonZeroUsize,
-    ) -> Option<(u64, Vec<Value>, JsonSubscriber)> {
-        let (epoch, id) = since;
-        if epoch != &**self.broadcast.epoch() {
-            return None;
-        }
-        let revisions = self.broadcast.replay_json(ptr, id, self.revision)?;
+        max_array_bytes: usize,
+    ) -> Option<(JsonReplay, JsonSubscriber)> {
+        let id = self.cursor_revision(since)?;
+        let (revisions, encoded_len) = self
+            .broadcast
+            .replay_json(ptr, id, self.revision, max_array_bytes)?;
+        let dump = self.dump(ptr);
         let sub = self
             .broadcast
             .subscribe_json_revisions(ptr.clone(), capacity);
-        Some((self.revision, revisions, sub))
+        Some((
+            JsonReplay {
+                dump,
+                revisions,
+                encoded_len,
+            },
+            sub,
+        ))
     }
     pub(crate) fn subscribe(&mut self, ptr: JsonPointer) -> Subscriber {
         self.broadcast.subscribe(ptr)
@@ -820,19 +830,20 @@ impl PatchDb {
             }
         }
     }
-    /// Atomically returns the replay tip, the scoped revisions as JSON subscribers receive them,
-    /// and a bounded stream for a cursor. The cursor must match the store's epoch and the same
-    /// subtree. A miss opens no subscription.
+    /// Atomically captures a shared replay, its fallback snapshot, and a bounded live stream.
+    /// The cursor must match the store's epoch and the same subtree. The compact replay array
+    /// must fit the caller's byte budget and the retained encoding cache. A miss opens no stream.
     pub async fn replay_and_sub_json(
         &self,
         ptr: &JsonPointer,
         since: (&str, u64),
         capacity: NonZeroUsize,
-    ) -> Option<(u64, Vec<Value>, JsonSubscriber)> {
+        max_array_bytes: usize,
+    ) -> Option<(JsonReplay, JsonSubscriber)> {
         self.store
             .write()
             .await
-            .replay_and_sub_json(ptr, since, capacity)
+            .replay_and_sub_json(ptr, since, capacity, max_array_bytes)
     }
     /// Atomically captures a dump and a bounded JSON revision stream.
     ///
