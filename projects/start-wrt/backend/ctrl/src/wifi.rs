@@ -7,7 +7,7 @@ use uciedit::openwrt::{
     NetworkBridgeVlan, WifiChannel, WifiDevice, WifiDynamicVlan, WifiInterface, WifiMode,
     WifiStation, WifiVlan,
 };
-use uciedit::{dump_all, parse_all, Arena, Configs, TypedSection};
+use uciedit::{dump_all, parse_all, read_all, Arena, Configs, TypedSection};
 
 use crate::prelude::*;
 use crate::profiles::{self, ProfileId, ProfileIdOpt};
@@ -658,6 +658,16 @@ fn wifi_devices(cfgs: &Configs) -> Result<HashMap<String, WifiDevice>, Error> {
     Ok(devices)
 }
 
+fn has_radio(cfgs: &Configs) -> Result<bool, Error> {
+    Ok(!wifi_devices(cfgs)?.is_empty())
+}
+
+async fn radio_configured(uci_root: &Path) -> Result<bool, Error> {
+    let bytes = read_all(uci_root, &["wireless"]).await?;
+    let arena = Arena::new();
+    has_radio(&bytes.parse(&arena)?)
+}
+
 fn find_relevant_with_radios(
     cfgs: &Configs,
     radios: &BTreeMap<String, WifiRadio>,
@@ -726,6 +736,15 @@ pub async fn get<C: CtrlContext>(ctx: C) -> Result<Wifi, Error> {
 }
 
 fn get_config(ctx: impl CtrlContext, cfgs: &Configs) -> Result<Wifi, Error> {
+    if !has_radio(cfgs)? {
+        return Ok(Wifi {
+            ssid: String::new(),
+            broadcast_separately: false,
+            country: None,
+            radios: BTreeMap::new(),
+            passwords: BTreeSet::new(),
+        });
+    }
     let lookup = profiles::Lookup::parse(ctx.clone(), cfgs)?;
     let relevant_interfaces = find_relevant(cfgs)?;
     let Some(first_interface) = relevant_interfaces.first() else {
@@ -1082,6 +1101,20 @@ pub async fn set<C: CtrlContext>(
     DeserializeStdin(req): DeserializeStdin<WifiSetRequest>,
 ) -> Result<WifiSetResult, Error> {
     let WifiSetRequest { wifi, preview } = req;
+
+    if !radio_configured(&ctx.uci_root()).await? {
+        crate::activity::log(
+            "wifi",
+            "updated",
+            false,
+            "Failed to update WiFi: this router has no Wi-Fi radio",
+            Some("InvalidRequest"),
+        );
+        return Err(Error::new(
+            eyre!("this router has no Wi-Fi radio"),
+            ErrorKind::InvalidRequest,
+        ));
+    }
 
     if let Some(country) = &wifi.country {
         let known = if ctx.effectful() {
@@ -1846,11 +1879,15 @@ pub(crate) enum WifiReload {
 
 /// Applies the wireless config, then the blackout state for the current time.
 /// Every Wi-Fi reload goes through here. Inside a window the reload is skipped:
-/// the `wifi up` at the window end reloads the config.
+/// the `wifi up` at the window end reloads the config. A router without a radio
+/// has nothing to reload.
 pub(crate) async fn reload_wifi(
     uci_root: impl AsRef<Path>,
     reload: WifiReload,
 ) -> Result<(), Error> {
+    if !radio_configured(uci_root.as_ref()).await? {
+        return Ok(());
+    }
     let _lock = lock_radios().await?;
     if inside_window(uci_root.as_ref()).await? {
         apply_blackout_locked(uci_root.as_ref()).await?;
@@ -4247,5 +4284,57 @@ Band 4:
         assert!(written.contains("option htmode 'HE40'"), "{written}");
         assert!(written.contains("option htmode 'HE80'"), "{written}");
         assert!(written.contains("option country 'US'"), "{written}");
+    }
+
+    #[tokio::test]
+    async fn a_router_without_a_radio_has_no_wifi_to_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_test_configs(dir.path());
+
+        let wifi = get(ctx.clone()).await.unwrap();
+        assert!(wifi.radios.is_empty());
+        assert!(wifi.passwords.is_empty());
+
+        let mut passwords = BTreeSet::<Password<ProfileIdOpt>>::new();
+        passwords.insert(Password {
+            label: "Admin".into(),
+            profile: None,
+            password: "adminpass1".into(),
+        });
+        let request = Wifi {
+            ssid: "TestNet".into(),
+            broadcast_separately: false,
+            country: None,
+            radios: BTreeMap::new(),
+            passwords,
+        };
+        let err = set(ctx.clone(), DeserializeStdin(request))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert!(!dir.path().join("wireless").exists());
+
+        reload_wifi(dir.path(), WifiReload::Restart).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_radio_without_an_access_point_stays_unrepresentable() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_test_configs(dir.path());
+        std::fs::write(
+            dir.path().join("wireless"),
+            "\
+config wifi-device 'radio0'
+\toption type 'mac80211'
+\toption band '2g'
+\toption channel '1'
+",
+        )
+        .unwrap();
+
+        let err = get(ctx.clone()).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::CorruptedWifi);
     }
 }
