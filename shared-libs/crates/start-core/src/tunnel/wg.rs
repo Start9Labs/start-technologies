@@ -215,6 +215,11 @@ pub enum WgClientKind {
 }
 
 rpc_toolkit::reflect_ts!(WgClientKind);
+impl WgClientKind {
+    pub(super) fn defaults_to_autoconfig(self) -> bool {
+        self == Self::Server
+    }
+}
 
 #[derive(Clone, Deserialize, Serialize, HasModel, VisitFields)]
 #[serde(rename_all = "camelCase")]
@@ -245,19 +250,29 @@ pub struct WgConfig {
 
 rpc_toolkit::reflect_ts!(WgConfig);
 impl WgConfig {
+    fn generate_credentials() -> (Base64<WgKey>, Base64<[u8; 32]>) {
+        (Base64(WgKey::generate()), Base64(rand::random()))
+    }
+
     pub fn generate(name: InternedString, kind: WgClientKind) -> Self {
-        // A Server gets gateway-autoconfig on by default; a Client gets nothing.
-        let autoconfig = matches!(kind, WgClientKind::Server);
+        let (key, psk) = Self::generate_credentials();
+        let autoconfig = kind.defaults_to_autoconfig();
         Self {
             name,
-            key: Base64(WgKey::generate()),
-            psk: Base64(rand::random()),
+            key,
+            psk,
             kind,
             allow_dns_injection: autoconfig,
             allow_auto_port_forward: autoconfig,
             wan_ip: None,
         }
     }
+
+    /// The preshared key also backs the device's DNS update credential.
+    pub(super) fn rotate_credentials(&mut self) {
+        (self.key, self.psk) = Self::generate_credentials();
+    }
+
     pub fn server_peer_config<'a>(
         &'a self,
         addr: Ipv4Addr,

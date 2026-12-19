@@ -62,11 +62,11 @@ fn index() -> FullIndex {
             "1.0.0:0": {"title":"Test", "description":{"short":"Test", "long":"Test"},
                 "releaseNotes":"First", "gitHash":null, "license":"MIT", "upstreamRepo":"https://upstream.test",
                 "marketingUrl":null, "donationUrl":null, "osVersion":"0.4.0", "sdkVersion":null,
-                "sourceVersion":"*", "dependencyMetadata":{}, "s9pks":[]},
+                "canMigrateFrom":"*", "dependencyMetadata":{}, "s9pks":[]},
             "2.0.0:0": {"title":"Test", "description":{"short":"Test", "long":"Test"},
                 "releaseNotes":"Second", "gitHash":null, "license":"MIT", "upstreamRepo":"https://upstream.test",
                 "marketingUrl":null, "donationUrl":null, "osVersion":"0.4.0", "sdkVersion":null,
-                "sourceVersion":">=1.5.0", "dependencyMetadata":{}, "s9pks":[]}
+                "canMigrateFrom":">=1.5.0", "dependencyMetadata":{}, "s9pks":[]}
         }}}},
         "os": {"versions": {}}, "signers":{}, "trustSigners":[]
     }"#).unwrap()
@@ -469,6 +469,47 @@ fn synced_package_queries_keep_target_and_source_selection_while_offline() {
     .unwrap();
     assert!(result["best"]["1.0.0:0"].is_object());
     assert!(select(&db, &"https://unconnected.test".parse().unwrap(), json!({})).is_err());
+}
+
+#[test]
+fn package_selection_honors_a_legacy_range_in_dumps_and_revisions() {
+    use connection::{SubscriptionEvent, SubscriptionStart};
+
+    let mut db = database();
+    let device = device();
+    let view = RegistryView::new(&device);
+    let mut snapshot = to_value(&index()).unwrap();
+    let fields = snapshot["package"]["packages"]["test"]["versions"]["2.0.0:0"]
+        .as_object_mut()
+        .unwrap();
+    let range = fields.remove("canMigrateFrom").unwrap();
+    fields.insert("sourceVersion".into(), range);
+    let start = SubscriptionEvent::Start(SubscriptionStart {
+        epoch: Some("legacy".into()),
+        id: 1,
+        value: snapshot,
+        revisions: None,
+    });
+    ingest_event(&mut db, &url(), &view, &start, &device).unwrap();
+    let params = json!({"id": "test", "sourceVersion": "1.0.0:0"});
+    assert!(select(&db, &url(), params.clone()).unwrap()["best"]["1.0.0:0"].is_object());
+
+    let updated = SubscriptionEvent::Revision(revision(
+        2,
+        json!([{
+            "op": "replace", "path": "/package/packages/test/versions/2.0.0:0/sourceVersion",
+            "value": ">=1.0.0",
+        }]),
+    ));
+    ingest_event(&mut db, &url(), &view, &updated, &device).unwrap();
+    assert!(select(&db, &url(), params).unwrap()["best"]["2.0.0:0"].is_object());
+    let stored = &db
+        .as_public()
+        .as_registry_indexes()
+        .as_idx(&url())
+        .unwrap()
+        .as_value()["package"]["packages"]["test"]["versions"]["2.0.0:0"];
+    assert!(stored.get("sourceVersion").is_none());
 }
 
 #[test]
@@ -1105,7 +1146,7 @@ fn update_targets_follow_the_installed_version_through_migration_and_os_ranges()
     )
     .unwrap();
     newer_os.metadata.os_version = "0.5.0".parse().unwrap();
-    newer_os.source_version = None;
+    newer_os.can_migrate_from = None;
     index
         .package
         .packages

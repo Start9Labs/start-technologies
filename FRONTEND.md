@@ -95,7 +95,8 @@ Before writing a utility or component, look in these.
 release-notes/flavors/dependencies/links, registry picker) abstracted over
 `AbstractMarketplaceService`. Apps provide the service implementation, inject optional hooks
 (`MARKETPLACE_REGISTRY_ALERTS`), and pass install buttons as templates
-(`contentChild(TemplateRef)`).
+(`contentChild(TemplateRef)`). `normalizePackageVersion` projects legacy `sourceVersion`
+into `canMigrateFrom` for release listings.
 
 `@start9labs/start-core`: generated serde-aware types (`T.*`) and server method trees
 (`RPC.StartOS`, `Setup`, `Init`, `Diagnostic`, `Registry`, `Tunnel`, `Effects`), with

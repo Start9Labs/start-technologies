@@ -6,12 +6,17 @@
   "license": "MIT",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
-  "scripts": {
-    "build": "tsc",
-    "check": "tsc --noEmit --skipLibCheck"
+  "module": "dist/esm/index.mjs",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/esm/index.mjs",
+      "default": "./dist/index.js"
+    }
   },
-  "dependencies": {
-    "sorted-btree": "1.5.0"
+  "scripts": {
+    "build": "tsc && tsc -p tsconfig.esm.json && node ../../../ts-modules/scripts/esm-extensions.mjs dist/esm",
+    "check": "tsc --noEmit --skipLibCheck"
   },
   "peerDependencies": {
     "rxjs": ">=7.0.0"

@@ -246,6 +246,13 @@ pub(crate) struct DhcpLease {
     pub(crate) instance: Option<String>,
 }
 
+impl DhcpLease {
+    /// The hostname the device sent. None for `*` or empty.
+    pub(crate) fn sent_hostname(&self) -> Option<&str> {
+        Some(self.hostname.as_str()).filter(|h| *h != "*" && !h.is_empty())
+    }
+}
+
 /// Placeholder name for a device no source could name at all — not even a
 /// vendor label. `device-<last 6 hex chars>` (kept identical to the frontend's
 /// prior name generator; suffix shared with `device_ident`'s labels).
@@ -298,26 +305,19 @@ fn parse_arp_output(output: &str) -> Vec<ArpEntry> {
         .collect()
 }
 
+pub(crate) fn parse_dhcp_lease(line: &str) -> Option<DhcpLease> {
+    let mut fields = line.split_whitespace();
+    Some(DhcpLease {
+        expires: fields.next()?.parse().unwrap_or(0),
+        mac: fields.next()?.to_uppercase(),
+        ip: fields.next()?.to_string(),
+        hostname: fields.next()?.to_string(),
+        instance: None,
+    })
+}
+
 fn parse_dhcp_leases(output: &str) -> Vec<DhcpLease> {
-    let mut leases = Vec::new();
-    for line in output.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        // Format: expiry_timestamp mac_address ip_address hostname client_id
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() >= 4 {
-            leases.push(DhcpLease {
-                mac: parts[1].to_uppercase(),
-                ip: parts[2].to_string(),
-                hostname: parts[3].to_string(),
-                expires: parts[0].parse().unwrap_or(0),
-                instance: None,
-            });
-        }
-    }
-    leases
+    output.lines().filter_map(parse_dhcp_lease).collect()
 }
 
 /// A lease that never expires (`0`) ranks above every other.
@@ -393,13 +393,8 @@ async fn read_current_leases(
     leases
 }
 
-/// Directory and filename prefix for dnsmasq lease files.
-///
-/// StartWRT runs a separate dnsmasq instance per profile (see `profiles.rs`),
-/// each writing its own lease file at
-/// `/tmp/dhcp.leases.dns_<interface>`; the base `/tmp/dhcp.leases` only holds
-/// clients of the main dnsmasq instance. To see every lease we must read them
-/// all. (odhcpd's IPv6 lease file lives under `/tmp/hosts/` and is not matched.)
+/// Holds the main dnsmasq instance's `dhcp.leases` and each profile
+/// instance's `dhcp.leases.dns_<interface>`.
 const DHCP_LEASES_DIR: &str = "/tmp";
 const DHCP_LEASES_PREFIX: &str = "dhcp.leases";
 
@@ -493,7 +488,9 @@ fn dnsmasq_option_value<'a>(contents: &'a str, option: &str) -> Option<&'a str> 
     contents.lines().find_map(|line| line.strip_prefix(&prefix))
 }
 
-const DNSMASQ_HOSTS_DIR: &str = "/tmp/hosts";
+/// The hosts files every dnsmasq instance reads, the router's own name among
+/// them.
+pub(crate) const DNSMASQ_HOSTS_DIR: &str = "/tmp/hosts";
 const DNSMASQ_STAMP_DIR: &str = "/var/run";
 
 /// Purges what the init script generated for `dns_*` instances whose UCI
@@ -501,13 +498,24 @@ const DNSMASQ_STAMP_DIR: &str = "/var/run";
 /// and every instance reads the shared hosts directory, so a removed profile's
 /// gateway kept answering for the router's name.
 pub(crate) async fn reload_dnsmasq_now() {
+    if let Err(e) = reload_dnsmasq_checked().await {
+        tracing::error!("{e}");
+    }
+}
+
+pub(crate) async fn reload_dnsmasq_checked() -> Result<(), Error> {
     purge_removed_dnsmasq_instances().await;
-    if let Err(e) =
+    let status =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/dnsmasq").arg("reload"))
             .await
-    {
-        tracing::error!("failed to reload dnsmasq: {e}");
+            .map_err(|e| Error::new(eyre!("failed to reload dnsmasq: {e}"), ErrorKind::Network))?;
+    if !status.success() {
+        return Err(Error::new(
+            eyre!("dnsmasq reload failed: {status}"),
+            ErrorKind::Network,
+        ));
     }
+    Ok(())
 }
 
 async fn purge_removed_dnsmasq_instances() {
@@ -1978,8 +1986,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
                 .is_some()
                 || lease_by_mac
                     .get(mac)
-                    .map(|l| l.hostname != "*" && !l.hostname.is_empty())
-                    .unwrap_or(false)
+                    .is_some_and(|l| l.sent_hostname().is_some())
                 // A fingerprint-only cache entry (e.g. a Chromebook) is not a
                 // name — such a device still deserves its mDNS attempts.
                 || name_cache
@@ -2127,13 +2134,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
         // per daemon run: a cached (named) device is gated out by the cache
         // check, and a device that stays silent is retried on the bounded
         // MDNS_BACKOFF schedule, then left alone (MDNS_ATTEMPTS).
-        let dhcp_hostname = lease.and_then(|l| {
-            if l.hostname != "*" && !l.hostname.is_empty() {
-                Some(l.hostname.clone())
-            } else {
-                None
-            }
-        });
+        let dhcp_hostname = lease.and_then(|l| l.sent_hostname()).map(str::to_string);
         let mdns_hostname = mdns_by_mac.get(mac).cloned();
         let fingerprint = fp_by_mac
             .get(mac)
@@ -2152,6 +2153,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
         name_observations.push(crate::device_names::Observation {
             mac: mac.clone(),
             hostname: dhcp_hostname.or(mdns_hostname),
+            lease_name: None,
             fingerprint: fp_by_mac.get(mac).cloned(),
         });
 
@@ -2228,7 +2230,10 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
     // keep visible entries alive, opportunistic prune). Best-effort — never
     // fails the list. Then bound the append-only fingerprint capture file,
     // safe now that its contents are persisted.
-    crate::device_names::commit(&name_observations, cache_now).await;
+    crate::device_names::writer()
+        .await
+        .commit(&name_observations, cache_now)
+        .await;
     crate::device_ident::compact_fingerprint_file().await;
 
     // --- Phase 5: Add VPN-connected peers ---
@@ -2679,7 +2684,7 @@ pub async fn heal_dhcp_host_names(uci_root: impl AsRef<std::path::Path>) -> Resu
 
 /// The config half of [`heal_dhcp_host_names`]. Returns what it cleared, as
 /// `'name' (MAC)` per reservation.
-fn clear_unservable_host_names(cfgs: &mut Configs) -> Result<Vec<String>, Error> {
+pub(crate) fn clear_unservable_host_names(cfgs: &mut Configs) -> Result<Vec<String>, Error> {
     let mut cleared = Vec::new();
     for section in &mut cfgs["dhcp"].sections {
         let Ok(mut host) = section.get::<DhcpHost>() else {
@@ -2747,7 +2752,6 @@ pub async fn forget<C: CtrlContext>(
                 return Err(err.into());
             }
             Ok(()) => {
-                crate::device_names::forget(&mac_upper).await;
                 crate::port_control::close_device_forwards(&mac_upper, &removed_static_ips).await;
                 // The sweep drops the device's published DNS records now.
                 if let Some(di) = crate::dns_inject::DNS_INJECT.get() {
@@ -2761,22 +2765,31 @@ pub async fn forget<C: CtrlContext>(
                         attempts.remove(&mac_upper);
                     }
                 }
+                // Revokes routing authority before the potentially slow dnsmasq reload.
+                let ra_result = if ctx.effectful() {
+                    crate::lan_guard::apply_ra_allow(ctx.uci_root()).await
+                } else {
+                    Ok(())
+                };
+                let writer = crate::device_names::writer().await;
                 if ctx.effectful() {
-                    // Revokes routing authority before the potentially slow dnsmasq reload.
-                    let ra_result = crate::lan_guard::apply_ra_allow(ctx.uci_root()).await;
                     flush_device_from_network(&mac_upper).await;
-                    if let Err(err) = ra_result {
-                        crate::activity::log(
-                            "device",
-                            "forgotten",
-                            false,
-                            &format!(
-                                "Forgot device {mac_upper}, but could not revoke its IPv6 router advertisements"
-                            ),
-                            Some(&err.to_string()),
-                        );
-                        return Err(err);
-                    }
+                }
+                writer.forget(&mac_upper).await;
+                if let Some(di) = crate::dns_inject::DNS_INJECT.get() {
+                    di.invalidate();
+                }
+                if let Err(err) = ra_result {
+                    crate::activity::log(
+                        "device",
+                        "forgotten",
+                        false,
+                        &format!(
+                            "Forgot device {mac_upper}, but could not revoke its IPv6 router advertisements"
+                        ),
+                        Some(&err.to_string()),
+                    );
+                    return Err(err);
                 }
                 crate::activity::log(
                     "device",

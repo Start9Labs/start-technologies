@@ -230,7 +230,7 @@ pub struct NetworkInterface {
     pub device: String,
     #[uci(default)]
     pub proto: InterfaceProto,
-    /// The last `option ipaddr`, else the first `list ipaddr`; a write keeps the items after it.
+    /// The first effective IPv4 address. A write keeps the remaining addresses.
     #[uci(accept_list)]
     pub ipaddr: Option<Ipv4Address>,
     pub netmask: Option<Ipv4Addr>,
@@ -254,7 +254,7 @@ pub struct NetworkInterface {
     // IPv6 fields
     #[uci(default)]
     pub ip6assign: Option<String>,
-    /// The last `option ip6addr`, else the first `list ip6addr`; a write keeps the items after it.
+    /// The first effective IPv6 address. A write keeps the remaining addresses.
     #[uci(default, accept_list)]
     pub ip6addr: Option<String>,
     #[uci(default)]
@@ -619,6 +619,15 @@ pub struct ProfileDnsmasq {
     /// Extra hosts files; dnsmasq re-reads them on SIGHUP.
     #[uci(default)]
     pub addnhosts: Vec<String>,
+}
+
+#[derive(Debug, TypedSection, Default)]
+#[uci(ty = "odhcpd")]
+pub struct Odhcpd {
+    /// Where odhcpd writes a hosts file of each interface's lease names.
+    /// Unset writes none.
+    #[uci(default)]
+    pub hostsdir: Option<String>,
 }
 
 #[derive(Debug, TypedSection, Default)]

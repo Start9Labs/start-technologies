@@ -333,6 +333,10 @@ export type RegistryInfo = z.output<typeof schemas.RegistryInfo>
  */
 export type DiffPatch = z.output<typeof schemas.DiffPatch>
 export type OsIndex = z.output<typeof schemas.OsIndex>
+
+/**
+ * A field taken from the manifest keeps the manifest's name.
+ */
 export type PackageVersionInfo = z.output<typeof schemas.PackageVersionInfo>
 export type GetPackageResponse = z.output<typeof schemas.GetPackageResponse>
 export type GetPackageResponseFull = z.output<

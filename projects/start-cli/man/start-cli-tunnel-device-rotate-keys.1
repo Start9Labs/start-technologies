@@ -1,0 +1,22 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH start-cli-tunnel-device-rotate-keys 1  "rotate-keys "
+.SH NAME
+start\-cli\-tunnel\-device\-rotate\-keys \- Generate new WireGuard keys for a device and display its new configuration
+.SH SYNOPSIS
+\fBstart\-cli tunnel device rotate\-keys\fR [\fB\-\-endpoint\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fISUBNET\fR> <\fIIP\fR>
+.SH DESCRIPTION
+Generate new WireGuard keys for a device and display its new configuration
+.SH OPTIONS
+.TP
+\fB\-\-endpoint\fR \fI<HOST>\fR
+IPv4, IPv6, or DNS endpoint host for this WireGuard config; required when the selected WAN IP is not public
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fISUBNET\fR>
+
+.TP
+<\fIIP\fR>
+

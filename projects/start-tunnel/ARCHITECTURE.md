@@ -35,6 +35,8 @@ All paths below are under `shared-libs/crates/start-core/src/tunnel/`.
   the API.
 - **`context.rs`** — `TunnelContext` / `TunnelConfig`: process-wide state
   (database handle, listen address, shutdown channel) wired up at startup.
+  WireGuard edits serialize persistence and live application, including the DNS
+  update credentials. Accepted WireGuard edits finish after an RPC disconnect.
 - **`db.rs`** — the PatchDB-backed state model: subnets, devices, port-forward
   entries, the webserver (HTTPS) config. State changes are RFC 6902 JSON
   patches; the daemon subscribes to paths (e.g. `/webserver`) and reacts.

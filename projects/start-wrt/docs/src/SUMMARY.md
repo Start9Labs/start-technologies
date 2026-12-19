@@ -15,6 +15,7 @@
 # Getting Started
 
 - [Installing StartWRT](installing.md)
+- [Installing on Your Own OpenWrt Router](installing-openwrt.md)
 - [Initial Setup](initial-setup.md)
 - [Trusting Your Root CA](trust-ca.md)
 - [Updating](updating.md)

@@ -1,4 +1,3 @@
-import * as TOML from '@iarna/toml'
 import {
   XMLBuilder,
   XMLParser,
@@ -24,6 +23,7 @@ import {
 import { hasFileMounts, refreshFileMounts } from './fileMounts'
 import { delay, ExponentialBackoff } from './delay'
 import { onLeaveUntil } from './onLeaveUntil'
+import * as TOML from './toml'
 
 async function readRaw(path: string): Promise<string | null> {
   return fs.readFile(path, 'utf-8').catch(error => {
@@ -623,7 +623,11 @@ interface FileHelperStatic {
     transformers: Transformers<Record<string, unknown>, Transformed, A>,
   ): FileHelper<A>
 
-  /** Creates a FileHelper for a TOML file. */
+  /**
+   * Creates a FileHelper for a TOML file. Integers beyond `Number.MAX_SAFE_INTEGER`
+   * parse as `bigint` and write back exactly; model such a key with `z.bigint()` or
+   * `z.union([z.number(), z.bigint()])`.
+   */
   toml<A extends Record<string, unknown>>(
     path: ToPath,
     shape: Validator<Record<string, unknown>, A>,
@@ -745,8 +749,8 @@ export const FileHelper: FileHelperStatic = {
   ): FileHelper<A> {
     return rawTransformed<A, Record<string, unknown>, Transformed>(
       path,
-      inData => TOML.stringify(inData as TOML.JsonMap),
-      inString => TOML.parse(inString),
+      TOML.stringify,
+      TOML.parse,
       data => shape.parse(data),
       transformers,
     )

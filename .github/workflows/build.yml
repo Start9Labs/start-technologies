@@ -12,10 +12,32 @@ on:
         description: 'Developer signing key'
         required: false
 
-env:
-  START_CLI_CHANNEL: ${{ startsWith(github.head_ref || github.ref_name, 'preview/') && 'alpha' || 'release' }}
-
 jobs:
+  Check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout services repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Install package dependencies
+        id: dependencies
+        uses: Start9Labs/start-technologies/.github/actions/install-package-deps@master
+
+      - name: Install start-cli
+        uses: Start9Labs/start-technologies/.github/actions/install-start-cli@master
+        with:
+          channel: ${{ steps.dependencies.outputs.start-cli-channel }}
+
+      # Dispatched builds retain the package Makefile's formatting behavior.
+      - name: Typecheck, lint, test, check formatting and bundle
+        run: make javascript/index.js FORMAT='npx prettier --config node_modules/@start9labs/start-sdk/prettier.config.json --check startos'
+        shell: bash
+
   # Read the package's build matrix by running `make -s print-TARGETS`.
   # Mirrors release.yml: each package's Makefile declares `TARGETS` as the
   # list of leaf make-targets to build in parallel (defaults to $(ARCHES)).
@@ -24,9 +46,11 @@ jobs:
   # `make print-TARGETS` fails and we fall back to a single-entry matrix
   # that runs plain `make` on one runner — same as the legacy single-job build.
   DiscoverMatrix:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.discover.outputs.matrix }}
+      start-cli-channel: ${{ steps.dependencies.outputs.start-cli-channel }}
     steps:
       - name: Checkout services repository
         uses: actions/checkout@v6
@@ -39,12 +63,13 @@ jobs:
       # parsing. Without either, make can't parse, and discovery falls back to
       # a single-runner build that emulates every other arch.
       - name: Install package dependencies
+        id: dependencies
         uses: Start9Labs/start-technologies/.github/actions/install-package-deps@master
 
       - name: Install start-cli
         uses: Start9Labs/start-technologies/.github/actions/install-start-cli@master
         with:
-          channel: ${{ env.START_CLI_CHANNEL }}
+          channel: ${{ steps.dependencies.outputs.start-cli-channel }}
 
       - name: Discover build matrix
         id: discover
@@ -81,7 +106,7 @@ jobs:
       - name: Setup build environment
         uses: Start9Labs/start-technologies/.github/actions/setup-build-env@master
         with:
-          start-cli-channel: ${{ env.START_CLI_CHANNEL }}
+          start-cli-channel: ${{ needs.DiscoverMatrix.outputs.start-cli-channel }}
 
       - name: Checkout services repository
         uses: actions/checkout@v6

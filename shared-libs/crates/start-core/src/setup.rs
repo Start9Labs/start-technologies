@@ -159,13 +159,8 @@ pub fn disk<C: Context>() -> ParentHandler<C> {
     )
 }
 
-pub async fn list_disks(_ctx: SetupContext) -> Result<Vec<DiskInfo>, Error> {
-    crate::os_install::installable_disks(
-        &crate::disk::OsPartitionInfo::from_fstab()
-            .await
-            .unwrap_or_default(),
-    )
-    .await
+pub async fn list_disks(ctx: SetupContext) -> Result<Vec<DiskInfo>, Error> {
+    crate::os_install::setup_disk_inventory(&ctx).await
 }
 
 fn setup_hostname(existing: ServerHostname, requested: Option<ServerHostname>) -> ServerHostname {
@@ -1263,16 +1258,16 @@ async fn migrate(
     ))
 }
 
-pub async fn set_language(
-    ctx: SetupContext,
-    SetLanguageParams { language }: SetLanguageParams,
-) -> Result<(), Error> {
+pub async fn set_language(ctx: SetupContext, params: SetLanguageParams) -> Result<(), Error> {
+    params.validate()?;
+    let SetLanguageParams { language } = params;
     set_locale(&*language);
     ctx.language.replace(Some(language));
     Ok(())
 }
 
 pub async fn set_keyboard(ctx: SetupContext, options: KeyboardOptions) -> Result<(), Error> {
+    options.validate()?;
     options.apply_to_session().await?;
     ctx.keyboard.replace(Some(options));
     Ok(())

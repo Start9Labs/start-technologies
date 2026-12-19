@@ -15,6 +15,9 @@ Node.js v22+ (nvm recommended), npm, and GNU Make.
 - `Makefile` — build orchestration for the SDK itself.
 - `check-consumers.sh` — type-checks service packages against the built `dist/` and the last published version, and fails on any error the build introduces.
 - `unpublished-sdk.mjs` — supplies a built SDK tarball (`make start-sdk.tgz`) to npm before publication. Published versions use the upstream registry's metadata and tarball. The shared package CI's `install-package-deps` action builds from `master` when an SDK lock entry has no integrity hash and the registry reports that version missing; Helix's alpha workspaces also use this overlay.
+- `install-package-deps.mjs` — installs a service package's dependencies for the shared package CI's `install-package-deps` action and for local builds: an SDK pin without an integrity hash with its dependencies resolved afresh, through `unpublished-sdk.mjs` while npm does not serve it, and on a `preview` or `preview/<base>` branch each git dependency requested at `next` or `next/<base>` at its own `preview` or `preview/<base>` branch. It restores `package.json` and `package-lock.json` afterwards.
+- `relock-sdk.mjs` — rewrites a service package's SDK lock entries from npm once it serves a version the lock pins without an integrity hash. [`preview-sdk-relock.yml`](../../.github/workflows/preview-sdk-relock.yml) runs it on every package `preview` and `preview/<base>` branch.
+- `sdk-pin.mjs` — the SDK pin, lock-entry and unpublished-build helpers `install-package-deps.mjs` and `relock-sdk.mjs` share.
 - `s9pk.mk`, `check-cli.mjs`, `pack.mjs`, `tsconfig.base.json` — build plumbing shipped _inside_ the published package for service packages to `include`/`extends`. Marked DO NOT EDIT in the consuming-package contract; edits here change the contract for every package.
 - `docs/` — the "Service Packaging" mdbook (`book.toml`), published at docs.start9.com/packaging. Also carries `package-template/` and the workspace agent context. See [Docs](#the-docs-mdbook).
 - `changelog/` — pending release fragments; `CHANGELOG.md` — generated release history.
@@ -50,18 +53,7 @@ npm link @start9labs/start-sdk   # from your service package
 
 This symlinks the built `dist/` into your global `node_modules`, so the package picks up local SDK changes.
 
-To pin an unpublished SDK version, install through the overlay. The lockfile records the npmjs.org URL without an integrity hash. Package CI can use the same lockfile with a later `master` build or the published tarball while the locked dependency graph stays compatible. Refresh the lockfile when SDK dependency requirements change.
-
-```bash
-# From projects/start-sdk/
-make start-sdk.tgz
-
-# From the service package
-node <sdk>/unpublished-sdk.mjs <sdk>/start-sdk.tgz \
-  npm install --save-exact @start9labs/start-sdk@<version>
-```
-
-Package CI builds on `preview/` branches use the alpha `start-cli`. The release workflow uses the released CLI and plain `npm ci`.
+To pin an unpublished SDK version in a package, follow [Pinning an SDK that npm does not serve yet](docs/src/maintaining-a-package.md#pinning-an-sdk-that-npm-does-not-serve-yet). Package CI builds of a `preview` or `preview/<base>` branch use the alpha `start-cli`. The release workflow uses the released CLI and plain `npm ci`.
 
 ## Cutting a release
 

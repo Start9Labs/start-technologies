@@ -1,5 +1,6 @@
 .git
 .gitmodules
+.startos
 node_modules
 javascript
 ncc-cache
