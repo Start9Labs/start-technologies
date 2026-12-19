@@ -56,8 +56,13 @@ async fn next_write_replaces_a_backup_that_could_not_be_removed() {
     storage.append_cursor = None;
     storage
         .refresh_primary(
-            &serde_cbor::to_vec(&dump.id).unwrap(),
-            &serde_cbor::to_vec(&dump.value).unwrap(),
+            &serde_cbor::to_vec(&FORMAT_2).unwrap(),
+            &serde_cbor::to_vec(&HeaderRef {
+                lineage: &store.lineage.clone(),
+                id: dump.id,
+                value: &dump.value,
+            })
+            .unwrap(),
             std::future::ready(Err(std::io::ErrorKind::PermissionDenied.into())),
         )
         .await
@@ -97,4 +102,179 @@ fn reopen_primary(store: &mut Store, open: impl FnOnce() -> std::fs::File) {
         append_cursor,
         _lock,
     });
+}
+
+fn format_1(revision: u64, value: &Value, patches: &[DiffPatch]) -> Vec<u8> {
+    let mut file = serde_cbor::to_vec(&revision).unwrap();
+    file.extend(serde_cbor::to_vec(value).unwrap());
+    for patch in patches {
+        file.extend(serde_cbor::to_vec(patch).unwrap());
+    }
+    file
+}
+
+async fn starts_with_format_2(path: &str) -> bool {
+    let file = tokio::fs::read(path).await.unwrap();
+    file.starts_with(&serde_cbor::to_vec(&FORMAT_2).unwrap())
+}
+
+#[tokio::test]
+async fn format_2_files_reopen_with_their_lineage_base_and_log() {
+    let path = unique_db_path("format-2-reopen");
+    cleanup_db(&path).await;
+    let db = crate::PatchDb::open(&path).await.unwrap();
+    db.put(&ROOT, &imbl_value::json!({ "list": [1, 2, 3] }))
+        .await
+        .unwrap();
+    let lineage = db.lineage().await;
+    let (base, _, _) = db.window_and_sub().await.unwrap();
+    for list in [imbl_value::json!([1]), imbl_value::json!([1, 4])] {
+        db.put(&"/list".parse::<JsonPointer>().unwrap(), &list)
+            .await
+            .unwrap();
+    }
+    let tip = db.dump(&ROOT).await;
+    drop(db);
+
+    for _ in 0..2 {
+        let db = crate::PatchDb::open(&path).await.unwrap();
+        assert!(starts_with_format_2(&path).await);
+        assert_eq!(db.lineage().await, lineage);
+        let (reopened, revisions, _) = db.window_and_sub().await.unwrap();
+        assert_eq!((reopened.id, &reopened.value), (base.id, &base.value));
+        assert_eq!(
+            revisions.iter().map(|rev| rev.id).collect::<Vec<_>>(),
+            [base.id + 1, base.id + 2, base.id + 3]
+        );
+        let mut value = reopened.value;
+        for revision in revisions {
+            json_patch::patch(&mut value, &revision.patch).unwrap();
+        }
+        assert_eq!((db.sequence().await, value), (tip.id, tip.value.clone()));
+    }
+    cleanup_db(&path).await;
+}
+
+#[tokio::test]
+async fn format_1_files_convert_under_a_new_lineage() {
+    let path = unique_db_path("format-1-convert");
+    cleanup_db(&path).await;
+    let patch = diff(
+        &imbl_value::json!({ "n": 1 }),
+        &imbl_value::json!({ "n": 2 }),
+    );
+    tokio::fs::write(&path, format_1(7, &imbl_value::json!({ "n": 1 }), &[patch]))
+        .await
+        .unwrap();
+    let db = crate::PatchDb::open(&path).await.unwrap();
+    assert!(starts_with_format_2(&path).await);
+    assert_eq!(db.sequence().await, 8);
+    assert_eq!(db.dump(&ROOT).await.value, imbl_value::json!({ "n": 2 }));
+    assert_eq!(db.window().await, (8, 8));
+    let lineage = db.lineage().await;
+    drop(db);
+    assert_eq!(
+        crate::PatchDb::open(&path).await.unwrap().lineage().await,
+        lineage
+    );
+    cleanup_db(&path).await;
+}
+
+#[tokio::test]
+async fn format_1_readers_fail_on_a_format_2_file_before_its_snapshot() {
+    let path = unique_db_path("format-1-reader");
+    cleanup_db(&path).await;
+    let db = crate::PatchDb::open(&path).await.unwrap();
+    db.put(&ROOT, &imbl_value::json!({ "n": 1 })).await.unwrap();
+    drop(db);
+    let file = tokio::fs::read(&path).await.unwrap();
+    let mut stream = serde_cbor::StreamDeserializer::new(serde_cbor::de::SliceRead::new(&file));
+    let revision: u64 = stream.next().unwrap().unwrap();
+    assert!(revision >= FIRST_FORMAT_TAG);
+    let mut snapshot = stream.change_output_type::<Value>();
+    assert!(snapshot.next().unwrap().is_err());
+    cleanup_db(&path).await;
+}
+
+#[tokio::test]
+async fn unknown_header_fields_are_ignored() {
+    #[derive(serde::Serialize)]
+    struct Future<'a> {
+        lineage: &'a Lineage,
+        id: u64,
+        value: Value,
+        compression: &'a str,
+    }
+    let path = unique_db_path("format-2-future-field");
+    cleanup_db(&path).await;
+    let lineage = Lineage::new();
+    let mut file = serde_cbor::to_vec(&FORMAT_2).unwrap();
+    file.extend(
+        serde_cbor::to_vec(&Future {
+            lineage: &lineage,
+            id: 3,
+            value: imbl_value::json!({ "n": 1 }),
+            compression: "none",
+        })
+        .unwrap(),
+    );
+    tokio::fs::write(&path, file).await.unwrap();
+    let db = crate::PatchDb::open(&path).await.unwrap();
+    assert_eq!(db.lineage().await, lineage);
+    assert_eq!(db.sequence().await, 3);
+    cleanup_db(&path).await;
+}
+
+#[tokio::test]
+async fn recovery_starts_a_new_lineage() {
+    let path = unique_db_path("format-2-recovery");
+    for damage in ["tail", "backup", "patch"] {
+        cleanup_db(&path).await;
+        let db = crate::PatchDb::open(&path).await.unwrap();
+        db.put(&ROOT, &imbl_value::json!({ "n": 1 })).await.unwrap();
+        db.put(&ROOT, &imbl_value::json!({ "n": 2 })).await.unwrap();
+        let lineage = db.lineage().await;
+        drop(db);
+        match damage {
+            "tail" => {
+                let mut file = tokio::fs::read(&path).await.unwrap();
+                file.extend([0xa1, 0x61]);
+                tokio::fs::write(&path, file).await.unwrap();
+            }
+            "backup" => {
+                tokio::fs::copy(&path, Path::new(&path).with_extension("bak"))
+                    .await
+                    .unwrap();
+            }
+            _ => {
+                let mut file = tokio::fs::read(&path).await.unwrap();
+                file.extend(
+                    serde_cbor::to_vec(&diff(
+                        &imbl_value::json!({ "missing": { "n": 1 } }),
+                        &imbl_value::json!({ "missing": { "n": 2 } }),
+                    ))
+                    .unwrap(),
+                );
+                tokio::fs::write(&path, file).await.unwrap();
+            }
+        }
+        let db = crate::PatchDb::open(&path).await.unwrap();
+        let recovered = db.lineage().await;
+        assert_ne!(recovered, lineage, "{damage}");
+        let (floor, revision) = db.window().await;
+        assert_eq!(floor, revision, "{damage}");
+        assert_eq!(
+            db.dump(&ROOT).await.value["n"],
+            imbl_value::json!(2),
+            "{damage}"
+        );
+        drop(db);
+        assert_eq!(
+            crate::PatchDb::open(&path).await.unwrap().lineage().await,
+            recovered,
+            "{damage}"
+        );
+    }
+    cleanup_db(&path).await;
+    let _ = tokio::fs::remove_file(Path::new(&path).with_extension("failed")).await;
 }

@@ -171,24 +171,10 @@ async fn subscription_replay(
     pointer: &JsonPointer,
     since: &DbCursor,
 ) -> Option<(Catchup, JsonSubscriber)> {
-    if &since.epoch != mirror.epoch() {
-        return None;
-    }
-    if let Some((id, revisions, sub)) = mirror
+    let (id, revisions, sub) = mirror
         .db
         .replay_and_sub_json(pointer, (&since.epoch, since.id), SUBSCRIPTION_CAPACITY)
-        .await
-    {
-        return Some((Catchup::Replay { id, revisions }, sub));
-    }
-    let bridge = mirror.resume(since.id, pointer).await?;
-    let (id, mut revisions, sub) = mirror
-        .db
-        .replay_and_sub_json(pointer, (&since.epoch, bridge.id), SUBSCRIPTION_CAPACITY)
         .await?;
-    if !bridge.patch.is_empty() {
-        revisions.insert(0, bridge);
-    }
     Some((Catchup::Replay { id, revisions }, sub))
 }
 

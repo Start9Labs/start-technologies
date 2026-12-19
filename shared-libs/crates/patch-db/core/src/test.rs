@@ -281,14 +281,17 @@ async fn json_catch_up_replays_within_its_epoch_and_streams_later_revisions() {
 #[tokio::test]
 async fn catch_up_dumps_once_history_no_longer_reaches_back() {
     let db = PatchDb::in_memory();
-    for i in 0..1100 {
+    let window = crate::subscriber::HISTORY_LEN;
+    for i in 0..window + 76 {
         db.put(&ROOT, &i).await.unwrap();
     }
     let (epoch, _, _) = db.catch_up_and_sub(ROOT.to_owned(), None).await;
     let (_, oldest, _) = db
         .catch_up_and_sub(ROOT.to_owned(), Some((&epoch, 76)))
         .await;
-    assert!(matches!(oldest, Catchup::Replay { revisions, .. } if revisions.len() == 1024));
+    assert!(
+        matches!(oldest, Catchup::Replay { revisions, .. } if revisions.len() as u64 == window)
+    );
     let (_, older, _) = db
         .catch_up_and_sub(ROOT.to_owned(), Some((&epoch, 75)))
         .await;

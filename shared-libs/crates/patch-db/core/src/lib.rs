@@ -21,7 +21,7 @@ pub use model::{DestructureMut, HasModel, Model, ModelExt, Pointer};
 pub use patch::{diff, Catchup, DiffPatch, Dump, Revision};
 pub use patch_db_macro::HasModel;
 pub use projection::{shifted_arrays, Projection, Reach, Selector};
-pub use store::{MutateResult, PatchDb, Store, TypedPatchDb};
+pub use store::{Lineage, MutateResult, PatchDb, Store, TypedPatchDb};
 pub use subscriber::{
     DbWatch, JsonSubscriber, ProjectedSubscriber, Subscriber, TypedDbWatch, Update,
 };
@@ -59,4 +59,6 @@ pub enum Error {
     RevisionOrder { id: u64, current: u64 },
     #[error("A persisted store numbers its own revisions")]
     PersistedRevision,
+    #[error("Unsupported database file format {0:#x}")]
+    UnsupportedFormat(u64),
 }

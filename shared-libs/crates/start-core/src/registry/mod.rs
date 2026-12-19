@@ -37,7 +37,6 @@ pub mod context;
 pub mod db;
 pub mod device_info;
 mod health;
-pub mod history;
 pub mod info;
 pub mod locales;
 pub mod metrics;

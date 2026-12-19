@@ -234,7 +234,6 @@ sqlx = { version = "0.8.6", features = [
 sscanf = "0.4.1"
 ssh-key = { version = "0.7.0-rc.11", features = ["ed25519"] }
 tar = "0.4.40"
-tempfile = "3.14.0"
 termion = "4.0.5"
 textwrap = "0.16.1"
 thiserror = "2.0.12"
@@ -274,6 +273,7 @@ serde_toml = { package = "toml", version = "0.9" }
 
 [dev-dependencies]
 clap_mangen = "0.2.33"
+tempfile = "3.14.0"
 tokio = { version = "1.38.1", features = ["test-util"] }
 zbus = { version = "5.1.1", features = ["p2p"] }
 

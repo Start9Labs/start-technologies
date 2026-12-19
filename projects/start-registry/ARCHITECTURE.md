@@ -71,20 +71,22 @@ contract also applies to ordinary calls on the shared WebSocket.
 With `rpcstream`, the initial response is `{ epoch, id, value, revisions }`. `since: { epoch, id }`
 from an earlier response of the same view and subtree replays what the subscriber lacks in
 `revisions`, with `value` null; otherwise the response is a dump with `revisions` null. Revision
-ids are the registry database's own, so they increase but may skip numbers. A view's epoch is
-derived from the database lineage and the view, so a rebuilt view recognizes cursors from
-that lineage. When the view's own history does not reach the cursor, `IndexHistory`
-(`registry/history.rs`) rebuilds the database as of the cursor from the inverse patches it
-keeps in the private `<datadir>/index-history` cache. The mirror shares the resulting bridge
-between requests for the same cursor and target revision, then scopes it to each subscription.
-Replay requires the projected subtree at the cursor to advance to the same value a dump would
-return, including array positions. A restart retains the lineage when the recorded tip matches
-the database on open. With unavailable history the registry still serves the index and dumps
-when it cannot replay. Clients that read only `{ id, value }` are unaffected.
+ids are the registry database's own, so they increase but may skip numbers. A view's epoch hashes
+the running binary, the database's lineage and the view. A view is built by replaying the
+database's retained window: the base PatchDB keeps from its last compaction and every revision
+since, up to 4096. Its mirror therefore resumes any cursor of that view from the base onward,
+across mirror rebuilds and registry restarts, while the binary and lineage stay the same. A new
+registry build, a cursor older than the base, and a database file that needed recovery on open,
+which starts a new lineage, all dump. Replay produces the same subtree a dump would, array
+positions included. Clients that read only `{ id, value }` are unaffected.
+
+Full dumps are not limited in number. Every subscriber of one revision and subtree shares one
+encoding of the dump, and an encrypted connection seals it record by record as the socket accepts
+data, so a dump in flight costs each connection about one record beyond the shared encoding.
 
 `GET /health` (`registry/health.rs`) reports open streamed subscriptions, including redeemed
-legacy continuations, live mirrors, dump and replay counts since start, the history's lineage and
-reach, and the process's resident and peak memory. It answers 200 while the registry serves HTTP.
+legacy continuations, live mirrors, dump and replay counts since start, the database's lineage and
+resumable window, and the process's resident and peak memory. It answers 200 while the registry serves HTTP.
 
 `language` resolves every `LocaleString` in the view with `LocaleString::localize_for`:
 the exact or same-language translation, else the owner's declared default locale

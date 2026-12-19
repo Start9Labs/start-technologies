@@ -245,3 +245,23 @@ async fn replay_reaches_back_to_the_last_dropped_revision() {
         .await;
     assert!(matches!(below, crate::Catchup::Dump(_)));
 }
+
+#[test]
+fn the_retained_base_advances_with_the_window() {
+    let mut broadcast = super::Broadcast::starting_at(0).retaining_base(json!({ "n": 0 }));
+    let mut current = json!({ "n": 0 });
+    for n in 1..=super::HISTORY_LEN + 2 {
+        let next = json!({ "n": n });
+        let revision = std::sync::Arc::new(crate::Revision {
+            id: n,
+            patch: crate::diff(&current, &next),
+        });
+        broadcast.record(&revision, &next);
+        current = next;
+    }
+    let (base, revisions) = broadcast.window().unwrap();
+    assert_eq!((base.id, base.value), (2, json!({ "n": 2 })));
+    assert_eq!(revisions.len() as u64, super::HISTORY_LEN);
+    assert_eq!(revisions.first().unwrap().id, 3);
+    assert!(super::Broadcast::new().window().is_none());
+}

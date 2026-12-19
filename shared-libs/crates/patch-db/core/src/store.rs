@@ -29,6 +29,101 @@ use crate::{
 
 const STORE_FILE_MODE: u32 = 0o600;
 
+/// Leads a format-2 file. It exceeds every revision a format-1 file, which leads with its
+/// revision, could hold.
+const FORMAT_2: u64 = u64::from_be_bytes([0xFF, b'P', b'D', b'B', 0, 0, 0, 2]);
+
+/// The first item a format-1 file can never hold.
+const FIRST_FORMAT_TAG: u64 = 1 << 63;
+
+/// Identifies one sequence of database contents. Opening a file that needed recovery, or
+/// one in another format, starts a new lineage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Lineage([u8; 16]);
+
+impl Lineage {
+    fn new() -> Self {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        let mut bytes = [0; 16];
+        for half in bytes.chunks_mut(8) {
+            let mut hasher = RandomState::new().build_hasher();
+            hasher.write_u128(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| since.as_nanos()),
+            );
+            half.copy_from_slice(&hasher.finish().to_be_bytes());
+        }
+        Self(bytes)
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Lineage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{:02x}", byte))
+    }
+}
+
+impl Serialize for Lineage {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for Lineage {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Lineage;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("16 bytes")
+            }
+            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Lineage, E> {
+                let mut lineage = [0; 16];
+                if bytes.len() != lineage.len() {
+                    return Err(E::invalid_length(bytes.len(), &self));
+                }
+                lineage.copy_from_slice(bytes);
+                Ok(Lineage(lineage))
+            }
+        }
+        deserializer.deserialize_bytes(Visitor)
+    }
+}
+
+/// The base of a format-2 file, after [`FORMAT_2`] and before its patches.
+///
+/// `lineage` is a byte string and comes first: a format-1 reader, decoding this as its
+/// snapshot `Value`, fails on it before changing the file. Readers ignore unknown fields.
+#[derive(Deserialize)]
+struct Header {
+    lineage: Lineage,
+    id: u64,
+    value: Value,
+}
+
+#[derive(Serialize)]
+struct HeaderRef<'a> {
+    lineage: &'a Lineage,
+    id: u64,
+    value: &'a Value,
+}
+
+/// How a file read, and whether it must be rewritten before use.
+enum Loaded {
+    /// A complete format-2 file whose log stays in place.
+    Intact,
+    /// A format-1 or empty file, rewritten in format 2 under a new lineage.
+    Converted,
+    /// A file whose contents needed repair, rewritten under a new lineage.
+    Recovered,
+}
+
 lazy_static! {
     static ref OPEN_STORES: std::sync::Mutex<HashMap<PathBuf, Arc<Mutex<()>>>> =
         std::sync::Mutex::new(HashMap::new());
@@ -48,16 +143,16 @@ struct FileStorage {
 impl FileStorage {
     async fn refresh_primary(
         &mut self,
-        revision: &[u8],
-        root: &[u8],
+        format: &[u8],
+        header: &[u8],
         retire_backup: impl Future<Output = std::io::Result<()>>,
     ) -> Result<(), Error> {
         use tokio::io::AsyncWriteExt;
 
         self.file.set_len(0).await?;
         self.file.seek(SeekFrom::Start(0)).await?;
-        self.file.write_all(revision).await?;
-        self.file.write_all(root).await?;
+        self.file.write_all(format).await?;
+        self.file.write_all(header).await?;
         self.file.flush().await?;
         self.file.sync_all().await?;
         let cursor = self.file.stream_position().await?;
@@ -74,6 +169,7 @@ pub struct Store {
     storage: Option<FileStorage>,
     persistent: Value,
     revision: u64,
+    lineage: Lineage,
     broadcast: Broadcast,
 }
 impl Store {
@@ -101,11 +197,13 @@ impl Store {
                 path,
             )
         };
-        let mut res = tokio::task::spawn_blocking(move || {
+        let (mut res, loaded) = tokio::task::spawn_blocking(move || {
             use std::io::Seek;
             let bak = path.with_extension("bak");
+            let mut loaded = Loaded::Intact;
             if bak.exists() {
                 std::fs::rename(&bak, &path)?;
+                loaded = Loaded::Recovered;
             }
             let mut f = FdLock::lock(
                 OpenOptions::new()
@@ -120,12 +218,41 @@ impl Store {
             )?;
             let mut stream =
                 serde_cbor::StreamDeserializer::new(serde_cbor::de::IoRead::new(&mut *f));
-            let mut revision: u64 = stream.next().transpose()?.unwrap_or(0);
-            let mut stream = stream.change_output_type();
-            let mut persistent: Value = stream.next().transpose()?.unwrap_or(Value::Null);
-            let mut stream = stream.change_output_type();
-            while let Some(Ok(patch)) = stream.next() {
-                if let Err(_) = json_patch::patch(&mut persistent, &patch) {
+            let (mut revision, mut persistent, mut lineage) = match stream.next().transpose()? {
+                Some(FORMAT_2) => {
+                    let mut header = stream.change_output_type::<Header>();
+                    let Header { lineage, id, value } = header
+                        .next()
+                        .transpose()?
+                        .ok_or(Error::UnsupportedFormat(FORMAT_2))?;
+                    stream = header.change_output_type();
+                    (id, value, lineage)
+                }
+                Some(tag) if tag >= FIRST_FORMAT_TAG => return Err(Error::UnsupportedFormat(tag)),
+                first => {
+                    loaded = Loaded::Converted;
+                    let mut snapshot = stream.change_output_type::<Value>();
+                    let value = match first {
+                        Some(_) => snapshot.next().transpose()?.unwrap_or(Value::Null),
+                        None => Value::Null,
+                    };
+                    stream = snapshot.change_output_type();
+                    (first.unwrap_or(0), value, Lineage::new())
+                }
+            };
+            let mut broadcast = Broadcast::starting_at(revision).retaining_base(persistent.clone());
+            let mut patches = stream.change_output_type::<DiffPatch>();
+            loop {
+                let patch = match patches.next() {
+                    None => break,
+                    Some(Ok(patch)) => patch,
+                    Some(Err(_)) => {
+                        loaded = Loaded::Recovered;
+                        break;
+                    }
+                };
+                revision += 1;
+                if json_patch::patch(&mut persistent, &patch).is_err() {
                     #[cfg(feature = "tracing")]
                     tracing::error!("Error applying patch, skipping...");
                     writeln!(
@@ -137,26 +264,43 @@ impl Store {
                         "{}",
                         imbl_value::to_value(&patch).map_err(Error::JSON)?,
                     )?;
+                    loaded = Loaded::Recovered;
                 }
-                revision += 1;
+                broadcast.record(
+                    &Arc::new(Revision {
+                        id: revision,
+                        patch,
+                    }),
+                    &persistent,
+                );
+            }
+            if !matches!(loaded, Loaded::Intact) {
+                lineage = Lineage::new();
+                broadcast = Broadcast::starting_at(revision).retaining_base(persistent.clone());
             }
             let append_cursor = Some(f.stream_position()?);
 
-            Ok::<_, Error>(Store {
-                storage: Some(FileStorage {
-                    path,
-                    file: f.map(File::from_std),
-                    append_cursor,
-                    _lock,
-                }),
-                persistent,
-                revision,
-                broadcast: Broadcast::starting_at(revision),
-            })
+            Ok::<_, Error>((
+                Store {
+                    storage: Some(FileStorage {
+                        path,
+                        file: f.map(File::from_std),
+                        append_cursor,
+                        _lock,
+                    }),
+                    persistent,
+                    revision,
+                    lineage,
+                    broadcast,
+                },
+                loaded,
+            ))
         })
         .await??;
-        let mut _committed = false;
-        res.compress(&mut _committed).await?;
+        if !matches!(loaded, Loaded::Intact) {
+            let mut _committed = false;
+            res.compress(&mut _committed).await?;
+        }
         Ok(res)
     }
     pub async fn close(mut self) -> Result<(), Error> {
@@ -279,8 +423,12 @@ impl Store {
         };
         let bak = storage.path.with_extension("bak");
         let bak_tmp = bak.with_extension("bak.tmp");
-        let revision_cbor = serde_cbor::to_vec(&self.revision)?;
-        let data_cbor = serde_cbor::to_vec(&self.persistent)?;
+        let revision_cbor = serde_cbor::to_vec(&FORMAT_2)?;
+        let data_cbor = serde_cbor::to_vec(&HeaderRef {
+            lineage: &self.lineage,
+            id: self.revision,
+            value: &self.persistent,
+        })?;
 
         let mut backup_file = tokio::fs::OpenOptions::new()
             .create(true)
@@ -364,7 +512,7 @@ impl Store {
 
         if let Some(storage) = &mut updated.store.storage {
             match storage.append_cursor {
-                Some(cursor) if updated.store.revision % 4096 != 0 => {
+                Some(cursor) if updated.store.revision % crate::subscriber::HISTORY_LEN != 0 => {
                     let patch_bin = serde_cbor::to_vec(&*patch)?;
                     if storage.file.stream_position().await? != cursor {
                         storage.file.set_len(cursor).await?;
@@ -498,6 +646,7 @@ impl PatchDb {
                 storage: None,
                 persistent: Value::Null,
                 revision: 0,
+                lineage: Lineage::new(),
                 broadcast: Broadcast::new(),
             })),
         }
@@ -513,6 +662,7 @@ impl PatchDb {
                 storage: None,
                 persistent: value,
                 revision,
+                lineage: Lineage::new(),
                 broadcast: Broadcast::with_epoch(epoch, revision),
             })),
         }
@@ -540,6 +690,23 @@ impl PatchDb {
     }
     pub async fn sequence(&self) -> u64 {
         self.store.read().await.sequence()
+    }
+    /// Distinguishes this database's history from any other, across reopening its file.
+    pub async fn lineage(&self) -> Lineage {
+        self.store.read().await.lineage
+    }
+    /// The oldest revision a cursor can resume from, and the current revision.
+    pub async fn window(&self) -> (u64, u64) {
+        let store = self.store.read().await;
+        (store.broadcast.floor(), store.revision)
+    }
+    /// Atomically captures the database at the oldest resumable revision, every revision since,
+    /// and a subscription to the whole database. `None` for a store that keeps no base, such as an
+    /// in-memory one.
+    pub async fn window_and_sub(&self) -> Option<(Dump, Vec<Arc<Revision>>, Subscriber)> {
+        let mut store = self.store.write().await;
+        let (base, revisions) = store.broadcast.window()?;
+        Some((base, revisions, store.broadcast.subscribe(ROOT.to_owned())))
     }
     pub async fn dump_and_sub(&self, ptr: JsonPointer) -> (Dump, Subscriber) {
         self.dump_and_sub_projected(ptr, Projection::default())

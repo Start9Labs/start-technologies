@@ -5,7 +5,6 @@ use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
-use crate::prelude::*;
 use crate::registry::context::RegistryContext;
 
 #[derive(Default)]
@@ -46,15 +45,16 @@ struct Health {
     mirrors: usize,
     dumps: u64,
     replays: u64,
-    history: Option<HistoryHealth>,
+    history: HistoryHealth,
     rss_bytes: Option<u64>,
     peak_rss_bytes: Option<u64>,
 }
 
+/// The revisions a reconnecting subscriber can resume from.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct HistoryHealth {
-    lineage: InternedString,
+    lineage: String,
     floor: u64,
     revision: u64,
 }
@@ -69,16 +69,11 @@ fn proc_status_bytes(status: &str, field: &str) -> Option<u64> {
 impl Health {
     async fn of(ctx: &RegistryContext) -> Self {
         let stats = &ctx.subscription_stats;
-        let history = match ctx.index_mirrors.history() {
-            Some(history) => {
-                let (floor, revision) = history.reach().await;
-                Some(HistoryHealth {
-                    lineage: history.lineage().clone(),
-                    floor,
-                    revision,
-                })
-            }
-            None => None,
+        let (floor, revision) = ctx.db.window().await;
+        let history = HistoryHealth {
+            lineage: ctx.db.lineage().await.to_string(),
+            floor,
+            revision,
         };
         let proc_status = tokio::fs::read_to_string("/proc/self/status")
             .await

@@ -85,7 +85,8 @@ impl ScopedBroadcast {
     }
 }
 
-const HISTORY_LEN: usize = 1024;
+/// Retained revisions; a store compacts at least this often, so the window reaches its base.
+pub(crate) const HISTORY_LEN: u64 = 4096;
 
 #[derive(Debug)]
 pub struct Broadcast {
@@ -97,6 +98,8 @@ pub struct Broadcast {
     history: VecDeque<(Arc<Revision>, Arc<[JsonPointer]>)>,
     /// Every revision broadcast after this one is retained.
     floor: u64,
+    /// The database at `floor`, for a broadcast that hands out its whole window.
+    base: Option<Value>,
     epoch: InternedString,
 }
 impl Default for Broadcast {
@@ -143,8 +146,50 @@ impl Broadcast {
             next_projected: 0,
             history: VecDeque::new(),
             floor,
+            base: None,
             epoch,
         }
+    }
+
+    /// Retains the database at the floor, advancing it as revisions leave the window.
+    pub(crate) fn retaining_base(mut self, base: Value) -> Self {
+        self.base = Some(base);
+        self
+    }
+
+    /// The database at the floor and every revision after it, when the base is retained.
+    pub(crate) fn window(&self) -> Option<(Dump, Vec<Arc<Revision>>)> {
+        let base = self.base.clone()?;
+        Some((
+            Dump {
+                id: self.floor,
+                value: base,
+            },
+            self.history.iter().map(|(rev, _)| rev.clone()).collect(),
+        ))
+    }
+
+    /// The oldest revision a cursor can resume from.
+    pub(crate) fn floor(&self) -> u64 {
+        self.floor
+    }
+
+    /// Adds a revision to the window, given the database after it.
+    pub(crate) fn record(&mut self, value: &Arc<Revision>, after: &Value) -> Arc<[JsonPointer]> {
+        while self.history.len() as u64 >= HISTORY_LEN {
+            let Some((dropped, _)) = self.history.pop_front() else {
+                break;
+            };
+            if let Some(base) = &mut self.base {
+                if patch(base, &dropped.patch.0).is_err() {
+                    self.base = None;
+                }
+            }
+            self.floor = dropped.id;
+        }
+        let shifted: Arc<[JsonPointer]> = shifted_arrays(&value.patch, after).into();
+        self.history.push_back((value.clone(), shifted.clone()));
+        shifted
     }
 
     /// Distinguishes this broadcast's revision history from any other's.
@@ -175,13 +220,7 @@ impl Broadcast {
     /// Sends a revision, given the database after it, to every listener.
     pub fn send(&mut self, value: &Arc<Revision>, after: &Value) {
         self.prune();
-        while self.history.len() >= HISTORY_LEN {
-            if let Some((dropped, _)) = self.history.pop_front() {
-                self.floor = dropped.id;
-            }
-        }
-        let shifted: Arc<[JsonPointer]> = shifted_arrays(&value.patch, after).into();
-        self.history.push_back((value.clone(), shifted.clone()));
+        let shifted = self.record(value, after);
         self.listeners.retain(|(ptr, projection), listeners| {
             let Some(scoped) = projection.project_scoped(ptr, value, &shifted, Some(after)) else {
                 return true;
