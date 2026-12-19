@@ -398,9 +398,9 @@ impl Store {
         max_array_bytes: usize,
     ) -> Option<(JsonReplay, JsonSubscriber)> {
         let id = self.cursor_revision(since)?;
-        let (revisions, encoded_len) = self
-            .broadcast
-            .replay_json(ptr, id, self.revision, max_array_bytes)?;
+        let (revisions, encoded_len) =
+            self.broadcast
+                .replay_json(ptr, id, self.revision, max_array_bytes)?;
         let dump = self.dump(ptr);
         let sub = self
             .broadcast

@@ -267,7 +267,10 @@ async fn json_replay_fits_its_complete_array_budget() {
         .replay_and_sub_json(&ptr, since, capacity, len - 1)
         .await
         .is_none());
-    assert!(db.replay_and_sub_json(&ptr, since, capacity, len).await.is_some());
+    assert!(db
+        .replay_and_sub_json(&ptr, since, capacity, len)
+        .await
+        .is_some());
 }
 
 #[test]
@@ -307,7 +310,9 @@ fn advancing_the_window_advances_the_base_and_releases_encodings() {
         });
         broadcast.record(&revision, &next);
         if n == 1 {
-            assert!(broadcast.replay_json(&ROOT.to_owned(), 0, n, usize::MAX).is_some());
+            assert!(broadcast
+                .replay_json(&ROOT.to_owned(), 0, n, usize::MAX)
+                .is_some());
             assert!(broadcast.json_history_remaining < super::JSON_HISTORY_BYTES);
         }
         current = next;

@@ -232,8 +232,11 @@ impl Broadcast {
             let Some(dropped) = self.history.pop_front() else {
                 break;
             };
-            self.json_history_remaining +=
-                dropped.json.into_values().map(|(_, bytes)| bytes).sum::<usize>();
+            self.json_history_remaining += dropped
+                .json
+                .into_values()
+                .map(|(_, bytes)| bytes)
+                .sum::<usize>();
             if let Some(base) = &mut self.base {
                 if patch(base, &dropped.revision.patch.0).is_err() {
                     self.base = None;
@@ -294,8 +297,12 @@ impl Broadcast {
             let (value, cached) = match retained.json.get(ptr) {
                 Some((value, _)) => (value.clone(), true),
                 None => {
-                    let scoped = Projection::default()
-                        .project_scoped(ptr, &retained.revision, &retained.shifted, None)?;
+                    let scoped = Projection::default().project_scoped(
+                        ptr,
+                        &retained.revision,
+                        &retained.shifted,
+                        None,
+                    )?;
                     if scoped.patch.is_empty() {
                         continue;
                     }
