@@ -1888,8 +1888,8 @@ pub(crate) enum WifiReload {
 
 /// Applies the wireless config, then the blackout state for the current time.
 /// Every Wi-Fi reload goes through here. Inside a window the reload is skipped:
-/// the `wifi up` at the window end reloads the config.
-/// Unreadable wireless configuration does not suppress a reload.
+/// the `wifi up` at the window end reloads the config. A router without a radio
+/// skips the reload; an unreadable wireless config does not.
 pub(crate) async fn reload_wifi(
     uci_root: impl AsRef<Path>,
     reload: WifiReload,
