@@ -125,7 +125,6 @@ impl From<WireCompatibility> for IndexView {
 pub struct IndexMirror {
     pub db: PatchDb,
     epoch: InternedString,
-    replays_history: bool,
     completion: watch::Receiver<Option<Arc<Error>>>,
     _sync: NonDetachingJoinHandle<()>,
 }
@@ -169,6 +168,7 @@ fn view_epoch(
 
 impl IndexMirror {
     /// A public mirror retains the latest contiguous projectable suffix of the source window.
+    /// A view selected by a reader's grants starts from the current snapshot.
     async fn spawn(
         main: &TypedPatchDb<RegistryDatabase>,
         key: Option<AnyVerifyingKey>,
@@ -178,11 +178,9 @@ impl IndexMirror {
     ) -> Result<Arc<Self>, Error> {
         let icons = icons_dir(datadir);
         let epoch = view_epoch(binary, &main.lineage().await, key.as_ref(), &view);
-        let replays_history = key.is_none();
-        let window = if replays_history {
-            main.window_and_sub().await
-        } else {
-            None
+        let window = match key {
+            None => main.window_and_sub().await,
+            Some(_) => None,
         };
         let (base, revisions, mut sub) = match window {
             Some(window) => window,
@@ -247,7 +245,6 @@ impl IndexMirror {
         Ok(Arc::new(Self {
             db,
             epoch,
-            replays_history,
             completion,
             _sync: sync.into(),
         }))
@@ -255,11 +252,6 @@ impl IndexMirror {
 
     pub fn epoch(&self) -> &InternedString {
         &self.epoch
-    }
-
-    /// Replay is restricted to views independent of a reader's grants.
-    pub(super) fn replays_history(&self) -> bool {
-        self.replays_history
     }
 
     pub async fn closed(&self) -> Result<(), Error> {
@@ -676,6 +668,7 @@ mod tests {
         assert_eq!(start.epoch, saved.cursor.epoch);
         let mut value = saved.value.clone();
         for revision in revisions {
+            let revision: patch_db::Revision = from_value(revision).unwrap();
             patch_db::json_patch::patch(&mut value, &revision.patch).unwrap();
         }
         assert_eq!(value, fresh.value, "{}", saved.ptr);
@@ -704,12 +697,10 @@ mod tests {
         let first = IndexMirror::spawn(&main, None, localized.clone(), datadir.path(), "a")
             .await
             .unwrap();
-        let saved = save(&first, &ptr).await;
-        assert_eq!(saved.value, json!("First"));
+        let saved = save(&first, &"/index".parse().unwrap()).await;
+        assert_eq!(saved.value["description"], json!("First"));
         drop(first);
-        main.put(&ptr, &json!({ "en_US": "Second" }))
-            .await
-            .unwrap();
+        main.put(&ptr, &json!({ "en_US": "Second" })).await.unwrap();
         drop(main);
 
         let main = reopen(&path).await;
@@ -722,22 +713,39 @@ mod tests {
 
     #[tokio::test]
     async fn a_view_selected_by_reader_grants_starts_with_a_snapshot() {
-        let main = TypedPatchDb::<RegistryDatabase>::load_unchecked(PatchDb::in_memory());
+        let datadir = tempfile::tempdir().unwrap();
+        let main = reopen(&datadir.path().join("registry.db")).await;
         let admin = Guid::new();
         main.put(&ROOT, &root(false, &admin, &[&admin]))
             .await
             .unwrap();
-        let mirror = IndexMirror::spawn(
-            &main,
-            Some(key()),
-            IndexView::default(),
-            Path::new(""),
-            "a",
-        )
+        let index: JsonPointer = "/index".parse().unwrap();
+        let first =
+            IndexMirror::spawn(&main, Some(key()), IndexView::default(), Path::new(""), "a")
+                .await
+                .unwrap();
+        let saved = save(&first, &index).await;
+        drop(first);
+        main.put(&"/index/name".parse::<JsonPointer>().unwrap(), &"renamed")
+            .await
+            .unwrap();
+        let rebuilt =
+            IndexMirror::spawn(&main, Some(key()), IndexView::default(), Path::new(""), "a")
+                .await
+                .unwrap();
+        assert!(!resumes(&rebuilt, &saved).await);
+        let live = save(&rebuilt, &index).await;
+        main.put(&"/index/name".parse::<JsonPointer>().unwrap(), &"again")
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while rebuilt.db.sequence().await < main.sequence().await {
+                tokio::task::yield_now().await;
+            }
+        })
         .await
         .unwrap();
-        let saved = save(&mirror, &"/index".parse().unwrap()).await;
-        assert!(!resumes(&mirror, &saved).await);
+        assert!(resumes(&rebuilt, &live).await);
     }
 
     #[tokio::test]

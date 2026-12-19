@@ -117,32 +117,37 @@ struct Loaded {
 
 impl Loaded {
     fn read(reader: impl Read, path: &Path, recovered: bool) -> Result<Self, Error> {
-        let mut stream =
-            serde_cbor::StreamDeserializer::new(serde_cbor::de::IoRead::new(reader));
-        let (mut revision, mut persistent, mut lineage, patches) = match stream.next().transpose()? {
-            Some(FORMAT_2) => {
-                let mut header = stream.change_output_type::<Header<Value>>();
-                let Header { lineage, id, value } = header
-                    .next()
-                    .transpose()?
-                    .ok_or(Error::UnsupportedFormat(FORMAT_2))?;
-                (
-                    id,
-                    value,
-                    (!recovered).then_some(lineage),
-                    header.change_output_type::<DiffPatch>(),
-                )
-            }
-            Some(tag) if tag >= FIRST_FORMAT_TAG => return Err(Error::UnsupportedFormat(tag)),
-            first => {
-                let mut snapshot = stream.change_output_type::<Value>();
-                let value = match first {
-                    Some(_) => snapshot.next().transpose()?.unwrap_or(Value::Null),
-                    None => Value::Null,
-                };
-                (first.unwrap_or(0), value, None, snapshot.change_output_type())
-            }
-        };
+        let mut stream = serde_cbor::StreamDeserializer::new(serde_cbor::de::IoRead::new(reader));
+        let (mut revision, mut persistent, mut lineage, patches) =
+            match stream.next().transpose()? {
+                Some(FORMAT_2) => {
+                    let mut header = stream.change_output_type::<Header<Value>>();
+                    let Header { lineage, id, value } = header
+                        .next()
+                        .transpose()?
+                        .ok_or(Error::UnsupportedFormat(FORMAT_2))?;
+                    (
+                        id,
+                        value,
+                        (!recovered).then_some(lineage),
+                        header.change_output_type::<DiffPatch>(),
+                    )
+                }
+                Some(tag) if tag >= FIRST_FORMAT_TAG => return Err(Error::UnsupportedFormat(tag)),
+                first => {
+                    let mut snapshot = stream.change_output_type::<Value>();
+                    let value = match first {
+                        Some(_) => snapshot.next().transpose()?.unwrap_or(Value::Null),
+                        None => Value::Null,
+                    };
+                    (
+                        first.unwrap_or(0),
+                        value,
+                        None,
+                        snapshot.change_output_type(),
+                    )
+                }
+            };
         let mut broadcast = Broadcast::starting_at(revision).retaining_base(persistent.clone());
         for patch in patches {
             let patch = match patch {
@@ -169,7 +174,13 @@ impl Loaded {
                 lineage = None;
             }
             if lineage.is_some() {
-                broadcast.record(&Arc::new(Revision { id: revision, patch }), &persistent);
+                broadcast.record(
+                    &Arc::new(Revision {
+                        id: revision,
+                        patch,
+                    }),
+                    &persistent,
+                );
             }
         }
         if lineage.is_none() {
@@ -382,8 +393,12 @@ impl Store {
         ptr: &JsonPointer,
         since: (&str, u64),
         capacity: NonZeroUsize,
-    ) -> Option<(u64, Vec<Revision>, JsonSubscriber)> {
-        let revisions = self.replay(ptr, &Projection::default(), since)?;
+    ) -> Option<(u64, Vec<Value>, JsonSubscriber)> {
+        let (epoch, id) = since;
+        if epoch != &**self.broadcast.epoch() {
+            return None;
+        }
+        let revisions = self.broadcast.replay_json(ptr, id, self.revision)?;
         let sub = self
             .broadcast
             .subscribe_json_revisions(ptr.clone(), capacity);
@@ -791,9 +806,13 @@ impl PatchDb {
     ) -> (InternedString, Catchup, JsonSubscriber) {
         let mut store = self.store.write().await;
         let epoch = store.broadcast.epoch().clone();
-        let replay = since.and_then(|since| store.replay_and_sub_json(&ptr, since, capacity));
+        let replay = since.and_then(|since| store.replay(&ptr, &Projection::default(), since));
         match replay {
-            Some((id, revisions, sub)) => (epoch, Catchup::Replay { id, revisions }, sub),
+            Some(revisions) => {
+                let id = store.revision;
+                let sub = store.broadcast.subscribe_json_revisions(ptr, capacity);
+                (epoch, Catchup::Replay { id, revisions }, sub)
+            }
             None => {
                 let dump = store.dump(&ptr);
                 let sub = store.broadcast.subscribe_json_revisions(ptr, capacity);
@@ -801,14 +820,15 @@ impl PatchDb {
             }
         }
     }
-    /// Atomically returns the replay tip, scoped revisions and bounded stream for a cursor.
-    /// The cursor must match the store's epoch and the same subtree. A miss opens no subscription.
+    /// Atomically returns the replay tip, the scoped revisions as JSON subscribers receive them,
+    /// and a bounded stream for a cursor. The cursor must match the store's epoch and the same
+    /// subtree. A miss opens no subscription.
     pub async fn replay_and_sub_json(
         &self,
         ptr: &JsonPointer,
         since: (&str, u64),
         capacity: NonZeroUsize,
-    ) -> Option<(u64, Vec<Revision>, JsonSubscriber)> {
+    ) -> Option<(u64, Vec<Value>, JsonSubscriber)> {
         self.store
             .write()
             .await

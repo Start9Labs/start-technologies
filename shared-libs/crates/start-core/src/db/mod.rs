@@ -309,7 +309,9 @@ pub struct SubscribeStart {
     pub epoch: InternedString,
     pub id: u64,
     pub value: Option<Value>,
-    pub revisions: Option<Vec<Revision>>,
+    #[serde(default)]
+    #[visit(opaque, wire = "Option<Vec<Revision>>", type_attributes(visit::wire))]
+    pub revisions: Option<Vec<Value>>,
     /// Names the stream to `db.subscription.update`; absent where its projection is fixed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subscription: Option<Guid>,
@@ -478,7 +480,14 @@ pub(crate) fn subscribe_start_from(epoch: InternedString, catchup: Catchup) -> S
             epoch,
             id,
             value: None,
-            revisions: Some(revisions),
+            revisions: Some(
+                revisions
+                    .iter()
+                    .map(|revision| {
+                        imbl_value::to_value(revision).expect("a revision converts to a Value")
+                    })
+                    .collect(),
+            ),
             subscription: None,
         },
     }

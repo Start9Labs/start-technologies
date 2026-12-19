@@ -29,6 +29,7 @@ use crate::registry::mirror::{IndexMirror, IndexView, index_mirror, mirror_key};
 use crate::registry::package::index::RequesterParams;
 use crate::registry::upstream::WRITES_INDEX;
 use crate::rpc_continuations::{Guid, RpcContinuation, WebSocketPolicy};
+use crate::util::net::secure::DEFAULT_RPC_RESPONSE_LIMIT;
 use crate::util::serde::{HandlerExtSerde, apply_expr};
 
 lazy_static::lazy_static! {
@@ -167,19 +168,42 @@ async fn subscription(db: &PatchDb, pointer: JsonPointer) -> (Dump, JsonSubscrib
     (dump, sub)
 }
 
+/// Encoded length of the subtree's current dump, the encoding every dump of it shares.
+async fn dump_len(db: &PatchDb, pointer: &JsonPointer) -> usize {
+    let value = db.dump(pointer).await.value;
+    tokio::task::spawn_blocking(move || value.shared_json().get().len())
+        .await
+        .unwrap_or(usize::MAX)
+}
+
+/// `None` when the replay would exceed a fresh dump of the subtree or the response limit of
+/// released clients, which reject a larger initial response and discard their cursor.
 async fn subscription_replay(
     mirror: &IndexMirror,
     pointer: &JsonPointer,
     since: &DbCursor,
-) -> Option<(Catchup, JsonSubscriber)> {
-    if !mirror.replays_history() {
-        return None;
-    }
+) -> Option<(SubscribeStart, JsonSubscriber)> {
     let (id, revisions, sub) = mirror
         .db
         .replay_and_sub_json(pointer, (&since.epoch, since.id), SUBSCRIPTION_CAPACITY)
         .await?;
-    Some((Catchup::Replay { id, revisions }, sub))
+    let len = revisions
+        .iter()
+        .map(|revision| revision.shared_json().get().len())
+        .sum::<usize>();
+    if len > DEFAULT_RPC_RESPONSE_LIMIT || len > dump_len(&mirror.db, pointer).await {
+        return None;
+    }
+    Some((
+        SubscribeStart {
+            epoch: mirror.epoch().clone(),
+            id,
+            value: None,
+            revisions: Some(revisions),
+            subscription: None,
+        },
+        sub,
+    ))
 }
 
 pub(super) async fn subscription_start(
@@ -187,15 +211,16 @@ pub(super) async fn subscription_start(
     pointer: JsonPointer,
     since: Option<&DbCursor>,
 ) -> (SubscribeStart, JsonSubscriber) {
-    let (catchup, sub) = if let Some(since) = since
+    if let Some(since) = since
         && let Some(replay) = subscription_replay(mirror, &pointer, since).await
     {
-        replay
-    } else {
-        let (dump, sub) = subscription(&mirror.db, pointer).await;
-        (Catchup::Dump(dump), sub)
-    };
-    (subscribe_start_from(mirror.epoch().clone(), catchup), sub)
+        return replay;
+    }
+    let (dump, sub) = subscription(&mirror.db, pointer).await;
+    (
+        subscribe_start_from(mirror.epoch().clone(), Catchup::Dump(dump)),
+        sub,
+    )
 }
 
 #[derive(Debug, Deserialize, Serialize, VisitFields)]
@@ -408,14 +433,14 @@ mod tests {
     async fn subscription_replays_only_within_its_epoch() {
         let (db, mirror) = named_mirror().await;
         let name = "/index/name".parse::<JsonPointer>().unwrap();
-        let (start, mut first) = subscription_start(&mirror, name.clone(), None).await;
+        let (start, mut first) = subscription_start(&mirror, INDEX.clone(), None).await;
         db.put(&name, &"renamed").await.unwrap();
         assert!(first.recv().await.unwrap().is_some());
         let cursor = DbCursor {
             epoch: start.epoch.clone(),
             id: start.id,
         };
-        let (resumed, mut sub) = subscription_start(&mirror, name.clone(), Some(&cursor)).await;
+        let (resumed, mut sub) = subscription_start(&mirror, INDEX.clone(), Some(&cursor)).await;
         assert!(resumed.value.is_none());
         let revisions = resumed.revisions.unwrap();
         assert_eq!(revisions.len(), 1);
@@ -425,10 +450,55 @@ mod tests {
         assert_eq!(next.id, resumed.id + 1);
 
         let (_other_db, other) = named_mirror().await;
-        let (other, _) = subscription_start(&other, name, Some(&cursor)).await;
+        let (other, _) = subscription_start(&other, INDEX.clone(), Some(&cursor)).await;
         assert_ne!(other.epoch, start.epoch);
         assert!(other.revisions.is_none());
-        assert_eq!(other.value, Some(imbl_value::json!("registry")));
+        assert_eq!(other.value.unwrap()["name"], imbl_value::json!("registry"));
+    }
+
+    #[tokio::test]
+    async fn a_replay_larger_than_a_dump_dumps() {
+        let (db, mirror) = named_mirror().await;
+        let name = "/index/name".parse::<JsonPointer>().unwrap();
+        let (start, _) = subscription_start(&mirror, name.clone(), None).await;
+        db.put(&name, &"renamed").await.unwrap();
+        mirror_caught_up(&db, &mirror).await;
+        let cursor = DbCursor {
+            epoch: start.epoch.clone(),
+            id: start.id,
+        };
+        let (resumed, _) = subscription_start(&mirror, name, Some(&cursor)).await;
+        assert!(resumed.revisions.is_none());
+        assert_eq!(resumed.value, Some(imbl_value::json!("renamed")));
+    }
+
+    #[tokio::test]
+    async fn replays_of_one_revision_share_its_live_encoding() {
+        let (db, mirror) = named_mirror().await;
+        let (start, mut live) = subscription_start(&mirror, INDEX.clone(), None).await;
+        db.put(&"/index/name".parse::<JsonPointer>().unwrap(), &"renamed")
+            .await
+            .unwrap();
+        let delivered = live.recv().await.unwrap().unwrap().shared_json();
+        let cursor = DbCursor {
+            epoch: start.epoch.clone(),
+            id: start.id,
+        };
+        for _ in 0..2 {
+            let (resumed, _) = subscription_start(&mirror, INDEX.clone(), Some(&cursor)).await;
+            let revisions = resumed.revisions.unwrap();
+            assert!(Arc::ptr_eq(&revisions[0].shared_json(), &delivered));
+        }
+    }
+
+    async fn mirror_caught_up(db: &TypedPatchDb<RegistryDatabase>, mirror: &IndexMirror) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while mirror.db.sequence().await < db.sequence().await {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

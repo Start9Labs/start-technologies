@@ -88,14 +88,56 @@ impl ScopedBroadcast {
 /// Retained revisions; a store compacts at least this often, so the window reaches its base.
 pub(crate) const HISTORY_LEN: u64 = 4096;
 
+/// A retained revision with the arrays it shifted.
+#[derive(Debug)]
+pub(crate) struct Retained {
+    revision: Arc<Revision>,
+    shifted: Arc<[JsonPointer]>,
+    /// Each pointer's scoped revision as JSON subscribers receive it; `None` changes nothing there.
+    json: std::sync::Mutex<Vec<(JsonPointer, Option<Value>)>>,
+}
+
+impl Retained {
+    /// The revision scoped to `ptr` with its shared encoding, encoded once per pointer.
+    /// `Err` when scoping needs the database after the revision.
+    fn json(&self, ptr: &JsonPointer) -> Result<Option<Value>, ()> {
+        let mut json = self.json.lock().unwrap();
+        if let Some((_, cached)) = json.iter().find(|(cached, _)| cached == ptr) {
+            return Ok(cached.clone());
+        }
+        let scoped = Projection::default()
+            .project_scoped(ptr, &self.revision, &self.shifted, None)
+            .ok_or(())?;
+        let value = encoded(&scoped).map_err(|_| ())?;
+        json.push((ptr.clone(), value.clone()));
+        Ok(value)
+    }
+
+    fn remember(&self, ptr: &JsonPointer, value: &Value) {
+        let mut json = self.json.lock().unwrap();
+        if !json.iter().any(|(cached, _)| cached == ptr) {
+            json.push((ptr.clone(), Some(value.clone())));
+        }
+    }
+}
+
+/// A scoped revision as JSON subscribers receive it, or `None` when it changes nothing.
+fn encoded(scoped: &Revision) -> Result<Option<Value>, imbl_value::Error> {
+    if scoped.patch.is_empty() {
+        return Ok(None);
+    }
+    let value = imbl_value::to_value(scoped)?;
+    value.shared_json();
+    Ok(Some(value))
+}
+
 #[derive(Debug)]
 pub struct Broadcast {
     listeners: BTreeMap<(JsonPointer, Projection), ScopedBroadcast>,
     /// The listener of each subscription with a changeable projection.
     projected: BTreeMap<u64, (JsonPointer, Projection)>,
     next_projected: u64,
-    /// Each retained revision with the arrays it shifted.
-    history: VecDeque<(Arc<Revision>, Arc<[JsonPointer]>)>,
+    history: VecDeque<Arc<Retained>>,
     /// Every revision broadcast after this one is retained.
     floor: u64,
     /// The database at `floor`, for a broadcast that hands out its whole window.
@@ -165,7 +207,10 @@ impl Broadcast {
                 id: self.floor,
                 value: base,
             },
-            self.history.iter().map(|(rev, _)| rev.clone()).collect(),
+            self.history
+                .iter()
+                .map(|retained| retained.revision.clone())
+                .collect(),
         ))
     }
 
@@ -175,21 +220,25 @@ impl Broadcast {
     }
 
     /// Adds a revision to the window, given the database after it.
-    pub(crate) fn record(&mut self, value: &Arc<Revision>, after: &Value) -> Arc<[JsonPointer]> {
+    pub(crate) fn record(&mut self, value: &Arc<Revision>, after: &Value) -> Arc<Retained> {
         while self.history.len() as u64 >= HISTORY_LEN {
-            let Some((dropped, _)) = self.history.pop_front() else {
+            let Some(dropped) = self.history.pop_front() else {
                 break;
             };
             if let Some(base) = &mut self.base {
-                if patch(base, &dropped.patch.0).is_err() {
+                if patch(base, &dropped.revision.patch.0).is_err() {
                     self.base = None;
                 }
             }
-            self.floor = dropped.id;
+            self.floor = dropped.revision.id;
         }
-        let shifted: Arc<[JsonPointer]> = shifted_arrays(&value.patch, after).into();
-        self.history.push_back((value.clone(), shifted.clone()));
-        shifted
+        let retained = Arc::new(Retained {
+            revision: value.clone(),
+            shifted: shifted_arrays(&value.patch, after).into(),
+            json: Default::default(),
+        });
+        self.history.push_back(retained.clone());
+        retained
     }
 
     /// Distinguishes this broadcast's revision history from any other's.
@@ -211,18 +260,41 @@ impl Broadcast {
         }
         self.history
             .iter()
-            .filter(|(rev, _)| rev.id > since)
-            .map(|(rev, shifted)| projection.project_scoped(ptr, rev, shifted, None))
+            .filter(|retained| retained.revision.id > since)
+            .map(|retained| {
+                projection.project_scoped(ptr, &retained.revision, &retained.shifted, None)
+            })
             .filter(|rev| rev.as_ref().map_or(true, |rev| !rev.patch.is_empty()))
             .collect()
+    }
+
+    /// [`replay`](Self::replay) as the shared JSON values JSON subscribers receive. Every
+    /// replay of a revision at one pointer, and its live delivery, share one encoding.
+    pub(crate) fn replay_json(
+        &self,
+        ptr: &JsonPointer,
+        since: u64,
+        current: u64,
+    ) -> Option<Vec<Value>> {
+        if since > current || since < self.floor {
+            return None;
+        }
+        self.history
+            .iter()
+            .filter(|retained| retained.revision.id > since)
+            .filter_map(|retained| retained.json(ptr).transpose())
+            .collect::<Result<_, ()>>()
+            .ok()
     }
 
     /// Sends a revision, given the database after it, to every listener.
     pub fn send(&mut self, value: &Arc<Revision>, after: &Value) {
         self.prune();
-        let shifted = self.record(value, after);
+        let retained = self.record(value, after);
         self.listeners.retain(|(ptr, projection), listeners| {
-            let Some(scoped) = projection.project_scoped(ptr, value, &shifted, Some(after)) else {
+            let Some(scoped) =
+                projection.project_scoped(ptr, value, &retained.shifted, Some(after))
+            else {
                 return true;
             };
             if !scoped.patch.is_empty() {
@@ -233,12 +305,12 @@ impl Broadcast {
                     .projected
                     .retain(|_, sender| sender.send(Update::Revision(scoped.clone())).is_ok());
                 if !listeners.json.is_empty() {
-                    let json = imbl_value::to_value(&scoped)
-                        .map(|revision| {
-                            revision.shared_json();
-                            revision
-                        })
+                    let json = encoded(&scoped)
+                        .map(|json| json.expect("a nonempty patch encodes"))
                         .map_err(|error| Arc::new(error.source));
+                    if let Ok(json) = &json {
+                        retained.remember(ptr, json);
+                    }
                     for sender in listeners.json.values() {
                         let _ = sender.send(json.clone());
                     }

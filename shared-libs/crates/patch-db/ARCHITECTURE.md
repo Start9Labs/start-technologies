@@ -116,7 +116,7 @@ PatchDb::dump_projected(ptr, projection) → Dump
 PatchDb::catch_up_and_sub_mutable(ptr, projection, since) → (epoch, Catchup, ProjectedSubscriber)
 PatchDb::reproject(id, projection) → bool
 PatchDb::catch_up_and_sub_json(ptr, since, capacity) → (epoch, Catchup, JsonSubscriber)
-PatchDb::replay_and_sub_json(ptr, since, capacity) → Option<(tip, Vec<Revision>, JsonSubscriber)>
+PatchDb::replay_and_sub_json(ptr, since, capacity) → Option<(tip, Vec<Value>, JsonSubscriber)>
 PatchDb::dump_and_sub_json(ptr, capacity) → (Dump, JsonSubscriber)
 PatchDb::window_and_sub() → Option<(base Dump, Vec<Arc<Revision>>, Subscriber)>
 PatchDb::window() → (floor, revision)
@@ -260,6 +260,6 @@ is a sequence of CBOR values:
 - `PatchDb` wraps `Arc<RwLock<Store>>` — multiple concurrent readers, exclusive writer
 - Typed subscriptions use `mpsc::unbounded_channel`; bounded JSON subscriptions share Tokio broadcast rings grouped by pointer and capacity. Writes never block on slow consumers.
 - JSON overflow closes that receiver permanently; a fresh atomic dump/subscription recovers state. Other receivers remain independent.
-- JSON subscribers receive a structurally shared snapshot. `Value::shared_json` encodes object snapshots once across clones. Scoped revisions encode once per pointer and share that encoding across all capacities and listeners. Dropped JSON receivers unregister from their ring without waiting for a database change.
+- JSON subscribers receive a structurally shared snapshot. `Value::shared_json` encodes object snapshots once across clones. Scoped revisions encode once per pointer and share that encoding across all capacities, listeners and replays of a retained revision. Dropped JSON receivers unregister from their ring without waiting for a database change.
 - `OPEN_STORES` static mutex prevents the same file from being opened twice in the same process
 - `FdLock` provides OS-level file locking for cross-process safety
