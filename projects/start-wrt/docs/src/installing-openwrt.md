@@ -1,6 +1,6 @@
 # Installing on Your Own OpenWrt Router
 
-StartWRT can be installed as a package on a router already running stock upstream OpenWrt, instead of flashing a Start9 firmware image. This brings StartWRT to any ARM (aarch64) router that OpenWrt supports — the board support comes from your OpenWrt firmware; StartWRT arrives as an `apk` package on top of it.
+StartWRT can be installed as a package on a router already running stock upstream OpenWrt, instead of flashing a Start9 firmware image. This brings StartWRT to any 64-bit ARM (aarch64) or x86 (x86_64) router that OpenWrt supports — the board support comes from your OpenWrt firmware; StartWRT arrives as an `apk` package on top of it.
 
 > [!WARNING]
 > This install method is **experimental**. Installing the package moves LuCI behind StartWRT's web server, turns off LuCI's own HTTPS listener, and announces `http://router.lan/` to devices on the LAN. Handing management of DNS, DHCP and the firewall to StartWRT is a separate, explicit step you confirm from the setup screen; until then LuCI keeps serving at its usual address.
@@ -8,9 +8,9 @@ StartWRT can be installed as a package on a router already running stock upstrea
 ## Requirements
 
 - A router running **stock upstream OpenWrt 25.12 or newer** (the `apk` package manager — older opkg-based releases are not supported)
-- An **aarch64** (64-bit ARM) device — for example anything on OpenWrt's `mediatek/filogic` target, such as the GL.iNet Flint 2
+- An **aarch64** (64-bit ARM) or **x86_64** (64-bit x86) device — for example anything on OpenWrt's `mediatek/filogic` target, such as the GL.iNet Flint 2, or a PC on its `x86/64` target
 - SSH access to the router
-- The StartWRT package for your router's package architecture, downloaded from the StartWRT release on [GitHub](https://github.com/Start9Labs/start-technologies/releases). `cat /etc/apk/arch` on the router prints the architecture — `aarch64_cortex-a53` on the Flint 2, which takes `startwrt-…_aarch64_cortex-a53.apk`
+- The StartWRT package for your router's package architecture, downloaded from the StartWRT release on [GitHub](https://github.com/Start9Labs/start-technologies/releases). `cat /etc/apk/arch` on the router prints the architecture — `aarch64_cortex-a53` on the Flint 2, which takes `startwrt-…_aarch64_cortex-a53.apk`, and `x86_64` on an x86 router, which takes `startwrt-…_x86_64.apk`
 
 ## Install
 
