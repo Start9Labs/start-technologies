@@ -658,14 +658,34 @@ fn wifi_devices(cfgs: &Configs) -> Result<HashMap<String, WifiDevice>, Error> {
     Ok(devices)
 }
 
-fn has_radio(cfgs: &Configs) -> Result<bool, Error> {
-    Ok(!wifi_devices(cfgs)?.is_empty())
+fn has_radio(cfgs: &Configs) -> bool {
+    cfgs["wireless"]
+        .sections
+        .iter()
+        .any(|section| section.ty() == WifiDevice::TY)
 }
 
 async fn radio_configured(uci_root: &Path) -> Result<bool, Error> {
     let bytes = read_all(uci_root, &["wireless"]).await?;
     let arena = Arena::new();
-    has_radio(&bytes.parse(&arena)?)
+    Ok(has_radio(&bytes.parse(&arena)?))
+}
+
+fn require_radio(configured: bool) -> Result<(), Error> {
+    if configured {
+        return Ok(());
+    }
+    crate::activity::log(
+        "wifi",
+        "updated",
+        false,
+        "Failed to update WiFi: this router has no Wi-Fi radio",
+        Some("InvalidRequest"),
+    );
+    Err(Error::new(
+        eyre!("this router has no Wi-Fi radio"),
+        ErrorKind::InvalidRequest,
+    ))
 }
 
 fn find_relevant_with_radios(
@@ -736,7 +756,7 @@ pub async fn get<C: CtrlContext>(ctx: C) -> Result<Wifi, Error> {
 }
 
 fn get_config(ctx: impl CtrlContext, cfgs: &Configs) -> Result<Wifi, Error> {
-    if !has_radio(cfgs)? {
+    if !has_radio(cfgs) {
         return Ok(Wifi {
             ssid: String::new(),
             broadcast_separately: false,
@@ -1102,19 +1122,7 @@ pub async fn set<C: CtrlContext>(
 ) -> Result<WifiSetResult, Error> {
     let WifiSetRequest { wifi, preview } = req;
 
-    if !radio_configured(&ctx.uci_root()).await? {
-        crate::activity::log(
-            "wifi",
-            "updated",
-            false,
-            "Failed to update WiFi: this router has no Wi-Fi radio",
-            Some("InvalidRequest"),
-        );
-        return Err(Error::new(
-            eyre!("this router has no Wi-Fi radio"),
-            ErrorKind::InvalidRequest,
-        ));
-    }
+    require_radio(radio_configured(&ctx.uci_root()).await?)?;
 
     if let Some(country) = &wifi.country {
         let known = if ctx.effectful() {
@@ -1161,6 +1169,7 @@ pub async fn set<C: CtrlContext>(
             &["wireless", "startwrt", "network", "firewall", "dhcp"],
         )
         .await?;
+        require_radio(has_radio(&cfgs))?;
         let lookup = profiles::Lookup::parse(ctx.clone(), &cfgs)?;
         let country_changed = find_relevant(&cfgs)?
             .iter()
@@ -1879,13 +1888,13 @@ pub(crate) enum WifiReload {
 
 /// Applies the wireless config, then the blackout state for the current time.
 /// Every Wi-Fi reload goes through here. Inside a window the reload is skipped:
-/// the `wifi up` at the window end reloads the config. A router without a radio
-/// has nothing to reload.
+/// the `wifi up` at the window end reloads the config.
+/// Unreadable wireless configuration does not suppress a reload.
 pub(crate) async fn reload_wifi(
     uci_root: impl AsRef<Path>,
     reload: WifiReload,
 ) -> Result<(), Error> {
-    if !radio_configured(uci_root.as_ref()).await? {
+    if matches!(radio_configured(uci_root.as_ref()).await, Ok(false)) {
         return Ok(());
     }
     let _lock = lock_radios().await?;
@@ -4316,6 +4325,27 @@ Band 4:
         assert!(!dir.path().join("wireless").exists());
 
         reload_wifi(dir.path(), WifiReload::Restart).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unnamed_radio_counts_as_configured() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_test_configs(dir.path());
+        std::fs::write(
+            dir.path().join("wireless"),
+            "\
+config wifi-device
+\toption type 'mac80211'
+\toption band '2g'
+\toption channel '1'
+",
+        )
+        .unwrap();
+
+        assert!(radio_configured(dir.path()).await.unwrap());
+        let err = get(ctx).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::UnnamedWirelessDevice);
     }
 
     #[tokio::test]
