@@ -6,7 +6,7 @@ import {
   Routes,
 } from '@angular/router'
 import { EmptyPipe } from '@start9labs/shared'
-import { TuiTitle } from '@taiga-ui/core'
+import { TuiLoader, TuiTitle } from '@taiga-ui/core'
 import { TuiTabs } from '@taiga-ui/kit'
 import { TuiHeader } from '@taiga-ui/layout'
 import { Placeholder } from 'src/app/components/placeholder'
@@ -22,12 +22,12 @@ import { WifiService } from './service'
         <h2>{{ 'Wi-Fi' | i18n }}</h2>
       </hgroup>
     </header>
-    @let radios = service.data()?.radios;
-    @if (radios && (radios | empty)) {
+    @let wifi = service.data();
+    @if (wifi && (wifi.radios | empty)) {
       <app-placeholder icon="@tui.wifi">
         {{ 'No Wi-Fi radio detected' | i18n }}
       </app-placeholder>
-    } @else {
+    } @else if (wifi || service.failed()) {
       <tui-tabs>
         @for (tab of tabs; track $index) {
           <a tuiTab routerLinkActive [routerLink]="tab | toCamel">
@@ -36,6 +36,8 @@ import { WifiService } from './service'
         }
       </tui-tabs>
       <router-outlet />
+    } @else {
+      <tui-loader />
     }
   `,
   imports: [
@@ -43,6 +45,7 @@ import { WifiService } from './service'
     RouterLink,
     RouterLinkActive,
     TuiHeader,
+    TuiLoader,
     TuiTitle,
     TuiTabs,
     EmptyPipe,
