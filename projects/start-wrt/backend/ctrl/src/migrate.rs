@@ -771,7 +771,7 @@ async fn admin_profile_on_lan_vlan(root: &Path) -> Result<(), Error> {
     }
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt"]).await?;
-    if crate::profiles::repair_legacy_admin_vlan(&mut cfgs) {
+    if crate::profiles::repair_legacy_admin_vlan(&mut cfgs)? {
         cfgs.remove("network");
         dump_all(uci_root(root), cfgs).await?;
     }
@@ -1240,8 +1240,9 @@ config forwarding
             if image {
                 crate::adopt::stage_image(dir.path());
             }
-            let network =
-                "\nconfig interface 'lan'\n\toption device 'br-lan.10'\n\toption proto 'static'\n";
+            let network = "\nconfig interface 'lan'\n\toption device 'br-lan.10'\n\toption proto 'static'\n\n\
+                           config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '1'\n\tlist ports 'eth0:t'\n\n\
+                           config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '10'\n\tlist ports 'eth1:t'\n";
             write(&dir, "etc/config/network", network);
             write(
                 &dir,
@@ -1258,6 +1259,13 @@ config forwarding
                 startwrt.contains(&format!("option vlan_tag '{tag}'\n")),
                 "{startwrt}"
             );
+            let arena = Arena::new();
+            let cfgs = parse_all(uci_root(dir.path()), &arena, &["network", "startwrt"])
+                .await
+                .unwrap();
+            let tags = std::collections::BTreeSet::from([tag]);
+            let trunks = crate::trunk::trunk_ports(&cfgs, "br-lan", &tags).unwrap();
+            assert_eq!(trunks, std::collections::BTreeSet::from(["eth0".to_owned()]));
         }
     }
 

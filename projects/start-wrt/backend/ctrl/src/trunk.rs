@@ -4,23 +4,69 @@
 //! anything that can send tagged frames on the trunk can select any profile,
 //! Admin included.
 //!
-//! Only profile VLANs decide whether a port is a trunk. A bridge VLAN that
-//! belongs to no profile does not change the answer, whatever the port's
-//! membership in it.
+//! Delegation is independent of a port's inherited tagged VLANs.
 
 use std::collections::BTreeSet;
 
 use uciedit::openwrt::{NetworkBridgeVlan, NetworkVlanPort, NetworkVlanPortTagging};
-use uciedit::Configs;
+use uciedit::{Config, Configs, TypedSection};
 
 use crate::prelude::*;
 
-/// Ports of the bridge tagged in a profile VLAN and untagged in none.
+const DELEGATION_SECTION: &str = "ethernet_trunks";
+
+#[derive(TypedSection)]
+#[uci(ty = "ethernet_trunks")]
+struct TrunkDelegation {
+    bridge: String,
+    ports: Vec<String>,
+}
+
+fn recorded(startwrt: &Config<'_>, bridge: &str) -> Result<Option<BTreeSet<String>>, Error> {
+    let Some(section) = startwrt.sections.iter().find(|section| {
+        section.name().as_deref() == Some(DELEGATION_SECTION)
+            && section.ty() == TrunkDelegation::TY
+    }) else {
+        return Ok(None);
+    };
+    let delegation: TrunkDelegation = section.get()?;
+    Ok((delegation.bridge == bridge).then(|| delegation.ports.into_iter().collect()))
+}
+
+pub(crate) fn store(
+    startwrt: &mut Config<'_>,
+    bridge: &str,
+    ports: BTreeSet<String>,
+) -> Result<(), Error> {
+    crate::profiles::upsert_named(
+        startwrt,
+        DELEGATION_SECTION,
+        &TrunkDelegation {
+            bridge: bridge.into(),
+            ports: ports.into_iter().collect(),
+        },
+    )
+}
+
+pub(crate) fn initialize_without_delegation(
+    startwrt: &mut Config<'_>,
+    bridge: &str,
+) -> Result<(), Error> {
+    if recorded(startwrt, bridge)?.is_none() {
+        store(startwrt, bridge, BTreeSet::new())?;
+    }
+    Ok(())
+}
+
+/// Delegated ports. Profiles predating the delegation record infer it from memberships.
 pub fn trunk_ports(
     cfgs: &Configs,
     bridge: &str,
     profile_vlans: &BTreeSet<u16>,
 ) -> Result<BTreeSet<String>, Error> {
+    if let Some(ports) = recorded(&cfgs["startwrt"], bridge)? {
+        return Ok(ports);
+    }
     let mut tagged = BTreeSet::new();
     let mut untagged = BTreeSet::new();
     for section in &cfgs["network"].sections {
@@ -100,7 +146,9 @@ config bridge-vlan
         )
         .unwrap();
         let arena = Arena::new();
-        let cfgs = parse_all(dir.path(), &arena, &["network"]).await.unwrap();
+        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
+            .await
+            .unwrap();
         let profiles = BTreeSet::from([1, 3]);
 
         // VLAN 4000 belongs to no profile: eth0's untagged membership there
@@ -113,6 +161,9 @@ config bridge-vlan
         assert!(trunk_ports(&cfgs, "br-other", &profiles)
             .unwrap()
             .is_empty());
+
+        initialize_without_delegation(&mut cfgs["startwrt"], "br-lan").unwrap();
+        assert!(trunk_ports(&cfgs, "br-lan", &profiles).unwrap().is_empty());
     }
 
     #[test]

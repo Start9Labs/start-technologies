@@ -60,15 +60,16 @@ const TRUNK = ''
             @if (item.wan) {
               -
             } @else {
+              @let selected = item.trunk ? TRUNK : (item.profile?.fullname ?? null);
               <button
+                #model="ngModel"
                 tuiLink
                 tuiChevron
                 tuiButtonSelect
                 tuiDropdownAlign="start"
                 [textContent]="item.profileName"
-                #model="ngModel"
-                [ngModel]="item.trunk ? TRUNK : item.profileName"
-                (ngModelChange)="onProfileChange(item, $event, model)"
+                [ngModel]="selected"
+                (ngModelChange)="onProfileChange(item, $event, model, selected)"
               >
                 <tui-data-list *tuiDropdown>
                   @for (profile of service.profiles(); track profile.vlan_tag) {
@@ -211,9 +212,13 @@ export class EthernetTable {
     if (confirmed) this.service.removeUsbPort(item.name)
   }
 
-  async onProfileChange(item: EthernetPortView, value: string, model: NgModel) {
-    const current = item.trunk ? TRUNK : item.profileName
-    if (value === current) return
+  async onProfileChange(
+    item: EthernetPortView,
+    value: string | null,
+    model: NgModel,
+    current: string | null,
+  ) {
+    if (value === null || value === current) return
 
     const trunk = value === TRUNK
 

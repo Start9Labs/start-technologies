@@ -1432,8 +1432,9 @@ fn ensure_vlan_filtering(cfgs: &mut Configs, bridge_name: &str) -> Result<(), Er
 
     let admin = admin_vlan(&cfgs["startwrt"]);
     let lan_tagged = crate::ethernet::lan_tagged_on_ports(cfgs, bridge_name, admin);
-    // Bridge ports join the Admin VLAN as they carried the LAN: tagged, or
-    // untagged with its PVID.
+    if lan_tagged {
+        crate::trunk::initialize_without_delegation(&mut cfgs["startwrt"], bridge_name)?;
+    }
     if !bridge_ports.is_empty() {
         cfgs["network"].append(
             &NetworkBridgeVlan {
@@ -3438,7 +3439,11 @@ pub async fn bootstrap_admin_profile(uci_root: impl AsRef<Path>) -> Result<(), E
         return Ok(());
     }
     let network = parse_all(uci_root, &arena, &["network"]).await?;
-    let vlan_tag = lan_vlan(&network["network"], DEFAULT_LAN_BRIDGE).unwrap_or(DEFAULT_ADMIN_VLAN);
+    let tagged_lan = lan_vlan(&network["network"], DEFAULT_LAN_BRIDGE);
+    if tagged_lan.is_some() {
+        crate::trunk::initialize_without_delegation(&mut cfgs["startwrt"], DEFAULT_LAN_BRIDGE)?;
+    }
+    let vlan_tag = tagged_lan.unwrap_or(DEFAULT_ADMIN_VLAN);
     let admin = UciProfile {
         vlan_tag,
         vpn_slot: allocate_vpn_slot(&cfgs["startwrt"], vlan_tag)?,
@@ -3450,32 +3455,35 @@ pub async fn bootstrap_admin_profile(uci_root: impl AsRef<Path>) -> Result<(), E
     Ok(())
 }
 
-/// Corrects the old VLAN-1 record without moving the LAN or VPN allocation.
-pub(crate) fn repair_legacy_admin_vlan(cfgs: &mut Configs) -> bool {
+/// Corrects the old VLAN-1 record without moving the LAN, VPN allocation or trunks.
+pub(crate) fn repair_legacy_admin_vlan(cfgs: &mut Configs) -> Result<bool, Error> {
     let Some(vlan) =
         lan_vlan(&cfgs["network"], DEFAULT_LAN_BRIDGE).filter(|&vlan| vlan != DEFAULT_ADMIN_VLAN)
     else {
-        return false;
+        return Ok(false);
     };
-    let sections = &mut cfgs["startwrt"].sections;
+    let sections = &cfgs["startwrt"].sections;
     let Some(index) = sections.iter().position(owns_admin_lan) else {
-        return false;
+        return Ok(false);
     };
     if recorded_vlan(&sections[index]) != Some(DEFAULT_ADMIN_VLAN) {
-        return false;
+        return Ok(false);
     }
     if sections
         .iter()
         .any(|section| section.ty() == UciProfile::TY && recorded_vlan(section) == Some(vlan))
     {
         tracing::warn!("the LAN rides VLAN {vlan}, which another profile holds; the Admin profile keeps its tag");
-        return false;
+        return Ok(false);
     }
-    let admin = &mut sections[index];
+    let tags = profile_vlans(&crate::ServerContext::default(), cfgs)?;
+    let delegated = crate::trunk::trunk_ports(cfgs, DEFAULT_LAN_BRIDGE, &tags)?;
+    crate::trunk::store(&mut cfgs["startwrt"], DEFAULT_LAN_BRIDGE, delegated)?;
+    let admin = &mut cfgs["startwrt"].sections[index];
     if admin.option("vpn_slot").is_none() {
         admin.set_option("vpn_slot", DEFAULT_ADMIN_VLAN);
     }
-    admin.set_option("vlan_tag", vlan)
+    Ok(admin.set_option("vlan_tag", vlan))
 }
 
 /// Stores the LAN Access mode of every profile saved before the mode was
@@ -4452,7 +4460,7 @@ config profile 'guest'
         let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
             .await
             .unwrap();
-        let changed = repair_legacy_admin_vlan(&mut cfgs);
+        let changed = repair_legacy_admin_vlan(&mut cfgs).unwrap();
         (changed, cfgs["startwrt"].dump_str())
     }
 
@@ -4460,18 +4468,14 @@ config profile 'guest'
     async fn the_admin_profile_takes_the_lans_tag_and_keeps_its_vpn_slot() {
         let (changed, after) = admin_on_lan_vlan_for("br-lan.10", TAGGED_LAN_STARTWRT).await;
         assert!(changed);
-        assert_eq!(
-            after,
-            TAGGED_LAN_STARTWRT
-                .replacen("option vlan_tag '1'\n", "option vlan_tag '10'\n", 1)
-                .replacen(
-                    "option lan_access 'all'\n",
-                    "option lan_access 'all'\n\toption vpn_slot '1'\n",
-                    1,
-                )
-        );
         let arena = Arena::new();
         let startwrt = uciedit::Config::parse_str(&arena, &after).unwrap();
+        let admin = uci_profile(&startwrt, crate::lan::LAN_INTERFACE).unwrap();
+        assert_eq!(admin.vlan_tag, 10);
+        assert_eq!(admin.vpn_slot(), 1);
+        assert_eq!(admin.outbound.as_deref(), Some("wan"));
+        assert!(matches!(admin.lan_access, Some(LanAccessMode::All)));
+        assert_eq!(uci_profile(&startwrt, "guest").unwrap().vlan_tag, 101);
         let slot = allocate_vpn_slot(&startwrt, 1).unwrap().unwrap();
         assert_ne!(slot, 1);
         assert_ne!(slot, 101);
@@ -8436,14 +8440,19 @@ config dhcp 'guest'
         .await
         .unwrap();
 
-        create_config(
-            ctx.clone(),
-            &mut cfgs,
-            &profile_with_tag(None),
-            Some("third".into()),
-        )
-        .unwrap();
-
+        for (interface, subnet) in [("third", 102), ("fourth", 103)] {
+            let mut profile = profile_with_tag(None);
+            profile.id.fullname = Some(interface.into());
+            profile.gateway_ip = Ipv4Addr::new(192, 168, subnet, 1);
+            let id = create_config(ctx.clone(), &mut cfgs, &profile, Some(interface.into())).unwrap();
+            let vlan = cfgs["network"]
+                .sections
+                .iter()
+                .filter_map(|section| section.get::<NetworkBridgeVlan>().ok())
+                .find(|vlan| vlan.vlan == id.vlan_tag)
+                .unwrap();
+            assert!(vlan.ports.is_empty(), "{interface}");
+        }
         let network = cfgs["network"].dump_str();
         let admin = network
             .split("config ")

@@ -711,6 +711,17 @@ fn set_config(
 
     let admin = profiles::admin_vlan(&cfgs["startwrt"]);
     let lan_tagged = lan_tagged_on_ports(cfgs, &bridge.name, admin);
+    let profile_vlans = lookup.list().iter().map(|profile| profile.vlan_tag).collect();
+    let old_trunks = crate::trunk::trunk_ports(cfgs, &bridge.name, &profile_vlans)?;
+    let inherited_admin = lan_bridge_vlans(cfgs)?
+        .into_iter()
+        .filter(|vlan| vlan.vlan == admin)
+        .flat_map(|vlan| vlan.ports)
+        .filter(|port| {
+            port.tagging == Some(NetworkVlanPortTagging::TAGGED) && !old_trunks.contains(&port.port)
+        })
+        .map(|port| port.port)
+        .collect::<HashSet<_>>();
     cfgs["network"].sections.retain(|section| {
         !section
             .get::<NetworkBridgeVlan>()
@@ -822,7 +833,9 @@ fn set_config(
             if assigned {
                 ports.push(crate::trunk::member(port_name, false));
             } else if default_to_admin {
-                ports.push(crate::trunk::member(port_name, lan_tagged));
+                let tagged = (lan_tagged && is_wired_port(port_name))
+                    || inherited_admin.contains(port_name);
+                ports.push(crate::trunk::member(port_name, tagged));
             }
         }
 
@@ -857,7 +870,11 @@ fn set_config(
             None,
         )?;
     }
-    Ok(())
+    let delegated = layout
+        .into_iter()
+        .filter_map(|(name, port)| port.trunk.then_some(name))
+        .collect();
+    crate::trunk::store(&mut cfgs["startwrt"], &bridge.name, delegated)
 }
 
 /// Convenience for tests: run set_config through configs already in memory.
@@ -2004,37 +2021,40 @@ config interface 'wan'
         )
         .unwrap();
 
-        set(
-            TestContext(dir.path().to_path_buf()),
-            DeserializeStdin(Ethernet {
-                wan_ipv6: false,
-                wan_port: None,
-                ports: BTreeMap::from([
-                    (
-                        "eth0".into(),
-                        Port {
-                            profile: None,
-                            trunk: false,
-                        },
-                    ),
-                    (
-                        "eth1".into(),
-                        Port {
-                            profile: None,
-                            trunk: true,
-                        },
-                    ),
-                ]),
-            }),
-        )
-        .await
-        .unwrap();
-
-        let network = std::fs::read_to_string(dir.path().join("network")).unwrap();
-        assert!(network.contains("option device 'br-lan.10'"), "{network}");
-        assert!(network.contains("list ports 'eth0:t'"), "{network}");
-        assert!(network.contains("list ports 'eth1:t'"), "{network}");
-        assert!(!network.contains(":u*"), "{network}");
+        let ctx = TestContext(dir.path().to_path_buf());
+        let requested = Ethernet {
+            wan_ipv6: false,
+            wan_port: None,
+            ports: BTreeMap::from([
+                (
+                    "eth0".into(),
+                    Port {
+                        profile: None,
+                        trunk: false,
+                    },
+                ),
+                (
+                    "eth1".into(),
+                    Port {
+                        profile: None,
+                        trunk: true,
+                    },
+                ),
+            ]),
+        };
+        for _ in 0..2 {
+            set(ctx.clone(), DeserializeStdin(requested.clone()))
+                .await
+                .unwrap();
+            let current = get(ctx.clone()).await.unwrap();
+            assert!(!current.ports["eth0"].trunk);
+            assert!(current.ports["eth1"].trunk);
+            assert_eq!(lan_device(&ctx).await, "br-lan.10");
+            assert_eq!(
+                vlan_members(&ctx).await[&10],
+                ["eth0:t".to_owned(), "eth1:t".to_owned()]
+            );
+        }
     }
 
     #[tokio::test]
