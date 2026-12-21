@@ -17,7 +17,7 @@ use uciedit::{
 };
 
 use crate::dns::{self, DnsServer};
-use crate::ethernet::{find_lan_bridge, DEFAULT_LAN_BRIDGE};
+use crate::ethernet::{find_lan_bridge, lan_vlan, DEFAULT_LAN_BRIDGE, VLAN_IDS};
 use crate::invoke::Invoke;
 use crate::prelude::*;
 use crate::system::UciPreferences;
@@ -277,6 +277,8 @@ pub(crate) struct UciProfile {
     pub fullname: String,
     pub interface: String,
     pub vlan_tag: u16,
+    #[uci(default)]
+    vpn_slot: Option<u16>,
     pub outbound: Option<String>,
     #[uci(default_value = "false")]
     pub access_to_new_profiles: bool,
@@ -313,6 +315,11 @@ impl UciProfile {
             interface: self.interface.clone(),
             vlan_tag: self.vlan_tag,
         }
+    }
+
+    /// Stable routing table and peer subnet key, independent of VLAN repair.
+    pub(crate) fn vpn_slot(&self) -> u16 {
+        self.vpn_slot.unwrap_or(self.vlan_tag)
     }
 
     pub(crate) fn wan_access(&self) -> WanAccess {
@@ -2038,8 +2045,7 @@ fn create_config(
         .ok_or_else(|| Error::new(eyre!("missing LAN bridge"), ErrorKind::MissingLanBridge))?;
     let vlan_tag = match profile.id.vlan_tag {
         Some(chosen_tag) => {
-            // 802.1Q reserves 0 and 4095.
-            if chosen_tag == 0 || chosen_tag >= 4095 {
+            if !VLAN_IDS.contains(&chosen_tag) {
                 return Err(Error::new(
                     eyre!("VLAN tag out of range: {chosen_tag}"),
                     ErrorKind::ReservedVlanTag,
@@ -2053,7 +2059,7 @@ fn create_config(
             }
             chosen_tag
         }
-        None => (101..4095_u16)
+        None => (101..VLAN_IDS.end)
             .find(|t| !existing_tags.contains(t))
             .expect("we somehow exausted all vlan tags, that should be impossible"),
     };
@@ -2148,11 +2154,13 @@ fn create_config(
             }
         }
     }
+    let vpn_slot = allocate_vpn_slot(&cfgs["startwrt"], vlan_tag)?;
     cfgs["startwrt"].append(
         &UciProfile {
             fullname: fullname.clone(),
             interface: interface.clone(),
             vlan_tag,
+            vpn_slot,
             outbound: Some(profile.outbound.clone()),
             access_to_new_profiles: grants_access_to_new_profiles(profile),
             lan_access: None,
@@ -2642,18 +2650,23 @@ pub(crate) fn rewrite_routing(
 
     // Whether this VPN carries IPv6. The v6 policy routing (rules + unreachable
     // fallback) is installed for every VPN-routed profile so v6 always fails
-    // closed; the per-VLAN default points at the tunnel only when the VPN
+    // closed; the default points at the tunnel only when the VPN
     // actually carries v6 (otherwise the unreachable fallback is the only
     // default). RA/address service stays gated by is_ipv6_enabled in
     // rewrite_dhcp — that controls whether clients GET v6, independent of where
     // v6 routes if present.
     let vpn_has_v6 = outbound_supports_ipv6(cfgs, &profile.outbound);
-
-    // 3. The per-VLAN table's defaults: through the VPN, else unreachable.
+    let stored = uci_profile(&cfgs["startwrt"], &profile.id.interface).ok_or_else(|| {
+        Error::new(
+            eyre!("missing profile: {}", profile.id.interface),
+            ErrorKind::MissingProfile,
+        )
+    })?;
+    let table = u32::from(stored.vpn_slot());
     append_fail_closed_defaults(
         cfgs,
         &profile.outbound,
-        profile.id.vlan_tag as u32,
+        table,
         vpn_has_v6,
         FailClosedDefaults {
             route: &route_name,
@@ -2663,33 +2676,22 @@ pub(crate) fn rewrite_routing(
         },
     )?;
 
-    // 4. Create connected route for the profile's local subnet so LAN traffic
-    //    stays local instead of being sent through the VPN tunnel:
-    //    config route 'plr_<interface>'
-    //      option interface '<interface>'
-    //      option target '<network>/24'
-    //      option table '<vlan_tag>'
     let octets = profile.gateway_ip.octets();
     let network_addr = format!("{}.{}.{}.0/24", octets[0], octets[1], octets[2]);
     cfgs["network"].append(
         &NetworkRoute {
             interface: profile.id.interface.clone(),
             target: network_addr.clone(),
-            table: Some(profile.id.vlan_tag as u32),
+            table: Some(table),
             ..Default::default()
         },
         Some(&local_route_name),
     )?;
 
-    // 5. Create ip rule:
-    //    config rule 'prr_<interface>'
-    //      option src '<network_addr>/24'
-    //      option lookup '<vlan_tag>'
-    //      option priority '200'
     cfgs["network"].append(
         &NetworkRule {
             src: Some(network_addr),
-            lookup: Some(profile.id.vlan_tag as u32),
+            lookup: Some(table),
             priority: Some(VPN_ROUTING_PRIORITY),
             ..Default::default()
         },
@@ -2715,8 +2717,7 @@ pub(crate) fn rewrite_routing(
     //         unreachable) and never leaks. The v4 path has no equivalent
     //         because its per-VLAN table is seeded with explicit local/sibling
     //         routes (plr_/pxr_). This matches upstream `pbr`'s escape rule.
-    //       * `prr6_<iface>`: lookup <vlan_tag>, the per-VLAN table holding
-    //         the VPN default route (or the unreachable kill switch).
+    //       * `prr6_<iface>`: the profile's VPN default or unreachable route.
     //     netifd matches `in: <logical_iface>` against logical interface names
     //     (iprule.c:194) and substitutes the kernel netdev at install time
     //     (iprule.c:134), so we pass the profile interface name directly.
@@ -2733,7 +2734,7 @@ pub(crate) fn rewrite_routing(
     cfgs["network"].append(
         &NetworkRule6 {
             in_iface: Some(profile.id.interface.clone()),
-            lookup: Some(profile.id.vlan_tag as u32),
+            lookup: Some(table),
             priority: Some(VPN_ROUTING_PRIORITY),
             ..Default::default()
         },
@@ -2919,20 +2920,7 @@ pub(crate) fn sync_cross_subnet_routes(cfgs: &mut Configs) -> Result<(), Error> 
         .sections
         .retain(|s| !s.name().as_deref().map_or(false, |n| n.starts_with("pxr_")));
 
-    // 2. Collect profiles with VPN routing (outbound != "wan")
-    let vpn_profiles: Vec<(String, u16)> = cfgs["startwrt"]
-        .sections
-        .iter()
-        .filter_map(|s| {
-            let p = s.get::<UciProfile>().ok()?;
-            let outbound = p.outbound.as_deref().unwrap_or("wan");
-            if outbound != "wan" {
-                Some((p.interface.clone(), p.vlan_tag))
-            } else {
-                None
-            }
-        })
-        .collect();
+    let vpn_profiles = vpn_routing_tables(&cfgs["startwrt"]);
 
     if vpn_profiles.is_empty() {
         return Ok(());
@@ -2959,7 +2947,7 @@ pub(crate) fn sync_cross_subnet_routes(cfgs: &mut Configs) -> Result<(), Error> 
         .collect();
 
     // 4. For each VPN profile, add routes for all sibling subnets
-    for (vpn_iface, vlan_tag) in &vpn_profiles {
+    for (vpn_iface, table) in &vpn_profiles {
         for (sibling_iface, subnet) in &subnets {
             if sibling_iface == vpn_iface {
                 continue; // self-route already handled by rewrite_routing
@@ -2968,7 +2956,7 @@ pub(crate) fn sync_cross_subnet_routes(cfgs: &mut Configs) -> Result<(), Error> 
                 &NetworkRoute {
                     interface: sibling_iface.clone(),
                     target: subnet.clone(),
-                    table: Some(*vlan_tag as u32),
+                    table: Some(*table),
                     ..Default::default()
                 },
                 Some(&format!("pxr_{}_{}", vpn_iface, sibling_iface)),
@@ -3347,11 +3335,14 @@ fn owns_admin_lan(section: &Section<'_>) -> bool {
             }))
 }
 
+const DEFAULT_ADMIN_VLAN: u16 = 1;
+
 fn default_admin_profile() -> UciProfile {
     UciProfile {
         fullname: "Admin".into(),
         interface: crate::lan::LAN_INTERFACE.into(),
-        vlan_tag: 1,
+        vlan_tag: DEFAULT_ADMIN_VLAN,
+        vpn_slot: None,
         outbound: Some(DEFAULT_WAN_ZONE.into()),
         access_to_new_profiles: true,
         lan_access: Some(LanAccessMode::All),
@@ -3388,18 +3379,48 @@ pub(crate) fn admin_vlan(startwrt: &uciedit::Config<'_>) -> u16 {
         .iter()
         .find(|section| owns_admin_lan(section))
         .and_then(recorded_vlan)
-        .unwrap_or(1)
+        .unwrap_or(DEFAULT_ADMIN_VLAN)
 }
 
-/// The VLAN of the LAN bridge that the `lan` interface rides; 1 on the bare bridge.
-fn lan_vlan(network: &uciedit::Config<'_>) -> u16 {
-    network
+pub(crate) fn uci_profile(startwrt: &uciedit::Config<'_>, interface: &str) -> Option<UciProfile> {
+    startwrt
         .sections
         .iter()
-        .find(|section| section.name().as_deref() == Some(crate::lan::LAN_INTERFACE))
-        .and_then(|section| section.option("device"))
-        .and_then(|device| crate::ethernet::bridge_vlan(&device, DEFAULT_LAN_BRIDGE))
-        .unwrap_or(1)
+        .filter_map(|section| section.get::<UciProfile>().ok())
+        .find(|profile| profile.interface == interface)
+}
+
+pub(crate) fn vpn_routing_tables(startwrt: &uciedit::Config<'_>) -> Vec<(String, u32)> {
+    startwrt
+        .sections
+        .iter()
+        .filter_map(|section| section.get::<UciProfile>().ok())
+        .filter(|profile| {
+            profile.outbound.as_deref().unwrap_or(DEFAULT_WAN_ZONE) != DEFAULT_WAN_ZONE
+        })
+        .map(|profile| {
+            let table = u32::from(profile.vpn_slot());
+            (profile.interface, table)
+        })
+        .collect()
+}
+
+/// An override when the VLAN ID cannot serve as a new profile's VPN slot.
+fn allocate_vpn_slot(startwrt: &uciedit::Config<'_>, vlan: u16) -> Result<Option<u16>, Error> {
+    let taken: BTreeSet<_> = startwrt
+        .sections
+        .iter()
+        .filter_map(|section| section.get::<UciProfile>().ok())
+        .map(|profile| profile.vpn_slot())
+        .collect();
+    let available = |slot: &u16| !(253..=255).contains(slot) && !taken.contains(slot);
+    if available(&vlan) {
+        Ok(None)
+    } else {
+        VLAN_IDS.find(available).map(Some).ok_or_else(|| {
+            Error::new(eyre!("no free VPN routing table"), ErrorKind::InvalidValue)
+        })
+    }
 }
 
 /// Registers the LAN as Admin in `startwrt` alone, on the VLAN the LAN rides.
@@ -3412,8 +3433,11 @@ pub async fn bootstrap_admin_profile(uci_root: impl AsRef<Path>) -> Result<(), E
         return Ok(());
     }
     let network = parse_all(uci_root, &arena, &["network"]).await?;
+    let vlan_tag = lan_vlan(&network["network"], DEFAULT_LAN_BRIDGE)
+        .unwrap_or(DEFAULT_ADMIN_VLAN);
     let admin = UciProfile {
-        vlan_tag: lan_vlan(&network["network"]),
+        vlan_tag,
+        vpn_slot: allocate_vpn_slot(&cfgs["startwrt"], vlan_tag)?,
         ..default_admin_profile()
     };
     cfgs["startwrt"].append(&admin, Some(crate::lan::LAN_INTERFACE))?;
@@ -3422,26 +3446,31 @@ pub async fn bootstrap_admin_profile(uci_root: impl AsRef<Path>) -> Result<(), E
     Ok(())
 }
 
-/// Records the VLAN the LAN rides on the Admin profile, unless another
-/// profile holds that tag. Changes no other setting.
-pub(crate) fn admin_on_lan_vlan(cfgs: &mut Configs) -> Result<bool, Error> {
-    let vlan = lan_vlan(&cfgs["network"]);
-    let sections = &cfgs["startwrt"].sections;
-    let Some(admin) = sections.iter().position(owns_admin_lan) else {
-        return Ok(false);
+/// Corrects the old VLAN-1 record without moving the LAN or VPN allocation.
+pub(crate) fn repair_legacy_admin_vlan(cfgs: &mut Configs) -> bool {
+    let Some(vlan) = lan_vlan(&cfgs["network"], DEFAULT_LAN_BRIDGE)
+        .filter(|&vlan| vlan != DEFAULT_ADMIN_VLAN)
+    else {
+        return false;
     };
-    if recorded_vlan(&sections[admin]) == Some(vlan) {
-        return Ok(false);
+    let sections = &mut cfgs["startwrt"].sections;
+    let Some(index) = sections.iter().position(owns_admin_lan) else {
+        return false;
+    };
+    if recorded_vlan(&sections[index]) != Some(DEFAULT_ADMIN_VLAN) {
+        return false;
     }
-    let held = sections.iter().enumerate().any(|(i, section)| {
-        i != admin && section.ty() == UciProfile::TY && recorded_vlan(section) == Some(vlan)
-    });
-    if held {
+    if sections.iter().any(|section| {
+        section.ty() == UciProfile::TY && recorded_vlan(section) == Some(vlan)
+    }) {
         tracing::warn!("the LAN rides VLAN {vlan}, which another profile holds; the Admin profile keeps its tag");
-        return Ok(false);
+        return false;
     }
-    cfgs["startwrt"].sections[admin].set_option("vlan_tag", &vlan.to_string());
-    Ok(true)
+    let admin = &mut sections[index];
+    if admin.option("vpn_slot").is_none() {
+        admin.set_option("vpn_slot", DEFAULT_ADMIN_VLAN);
+    }
+    admin.set_option("vlan_tag", vlan)
 }
 
 /// Stores the LAN Access mode of every profile saved before the mode was
@@ -4367,7 +4396,12 @@ config dhcp 'iot'
 
     #[tokio::test]
     async fn bootstrap_registers_admin_on_the_vlan_the_lan_rides() {
-        for (device, vlan) in [("br-lan", 1), ("br-lan.1", 1), ("br-lan.10", 10)] {
+        for (device, vlan) in [
+            ("br-lan", 1),
+            ("br-lan.1", 1),
+            ("br-lan.10", 10),
+            ("br-lan.254", 254),
+        ] {
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(dir.path().join("startwrt"), "").unwrap();
             std::fs::write(
@@ -4379,10 +4413,11 @@ config dhcp 'iot'
             .unwrap();
             bootstrap_admin_profile(dir.path()).await.unwrap();
             let after = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
-            assert!(
-                after.contains(&format!("option vlan_tag '{vlan}'\n")),
-                "{device}: {after}"
-            );
+            let arena = Arena::new();
+            let cfg = uciedit::Config::parse_str(&arena, &after).unwrap();
+            let admin = uci_profile(&cfg, crate::lan::LAN_INTERFACE).unwrap();
+            assert_eq!(admin.vlan_tag, vlan, "{device}");
+            assert!(!(253..=255).contains(&admin.vpn_slot()), "{device}");
         }
     }
 
@@ -4412,18 +4447,29 @@ config profile 'guest'
         let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
             .await
             .unwrap();
-        let changed = admin_on_lan_vlan(&mut cfgs).unwrap();
+        let changed = repair_legacy_admin_vlan(&mut cfgs);
         (changed, cfgs["startwrt"].dump_str())
     }
 
     #[tokio::test]
-    async fn the_admin_profile_takes_the_lans_tag_and_nothing_else_changes() {
+    async fn the_admin_profile_takes_the_lans_tag_and_keeps_its_vpn_slot() {
         let (changed, after) = admin_on_lan_vlan_for("br-lan.10", TAGGED_LAN_STARTWRT).await;
         assert!(changed);
         assert_eq!(
             after,
-            TAGGED_LAN_STARTWRT.replacen("option vlan_tag '1'\n", "option vlan_tag '10'\n", 1)
+            TAGGED_LAN_STARTWRT
+                .replacen("option vlan_tag '1'\n", "option vlan_tag '10'\n", 1)
+                .replacen(
+                    "option lan_access 'all'\n",
+                    "option lan_access 'all'\n\toption vpn_slot '1'\n",
+                    1,
+                )
         );
+        let arena = Arena::new();
+        let startwrt = uciedit::Config::parse_str(&arena, &after).unwrap();
+        let slot = allocate_vpn_slot(&startwrt, 1).unwrap().unwrap();
+        assert_ne!(slot, 1);
+        assert_ne!(slot, 101);
     }
 
     #[tokio::test]

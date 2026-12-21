@@ -7,7 +7,7 @@ use uciedit::openwrt::{
     DeviceType, InterfaceProto, NetworkBridgeVlan, NetworkDevice, NetworkInterface,
     NetworkVlanPort, NetworkVlanPortTagging,
 };
-use uciedit::{dump_all, parse_all, Arena, Configs};
+use uciedit::{dump_all, parse_all, Arena, Config, Configs, TypedSection};
 
 use crate::prelude::*;
 use crate::profiles::{self, ProfileId, ProfileIdOpt};
@@ -16,10 +16,28 @@ use crate::wan::WAN6_DEVICE;
 use crate::CtrlContext;
 
 pub const DEFAULT_LAN_BRIDGE: &str = "br-lan";
+pub(crate) const VLAN_IDS: std::ops::Range<u16> = 1..4095;
 
 /// The VLAN a bridge's VLAN device names: 5 for `br-lan.5` on `br-lan`.
 pub(crate) fn bridge_vlan(device: &str, bridge: &str) -> Option<u16> {
-    device.strip_prefix(bridge)?.strip_prefix('.')?.parse().ok()
+    device
+        .strip_prefix(bridge)?
+        .strip_prefix('.')?
+        .parse()
+        .ok()
+        .filter(|vid| VLAN_IDS.contains(vid))
+}
+
+pub(crate) fn lan_vlan(network: &Config<'_>, bridge: &str) -> Option<u16> {
+    let device = network
+        .sections
+        .iter()
+        .find(|section| {
+            section.ty() == NetworkInterface::TY
+                && section.name().as_deref() == Some(crate::lan::LAN_INTERFACE)
+        })?
+        .option("device")?;
+    bridge_vlan(&device, bridge)
 }
 
 /// Find the LAN bridge device in the network config.
@@ -558,8 +576,12 @@ pub(crate) fn ports_for_interfaces(
     if devices.contains(&bridge.name) {
         ports.extend(bridge.ports);
     }
+    let tags: HashSet<_> = devices
+        .iter()
+        .filter_map(|device| bridge_vlan(device, &bridge.name))
+        .collect();
     for vlan in lan_bridge_vlans(cfgs)? {
-        if devices.contains(&format!("{}.{}", vlan.device, vlan.vlan)) {
+        if tags.contains(&vlan.vlan) {
             ports.extend(vlan.ports.into_iter().map(|port| port.port));
         }
     }
@@ -676,12 +698,14 @@ fn set_config(
     let mut pending_ipv4 = ethernet.wan_port.is_some();
     let mut pending_ipv6 = ethernet.wan_ipv6 && ethernet.wan_port.is_some();
 
-    // Remove vlans for this bridge, and update interfaces/devices
+    let mut had_bridge_vlans = false;
     cfgs["network"].sections.retain(|section| {
-        if let Some(vlan) = section.get::<NetworkBridgeVlan>().ok() {
-            if vlan.device == bridge.name {
-                return false; // we'll re-add these later
-            }
+        if section
+            .get::<NetworkBridgeVlan>()
+            .is_ok_and(|vlan| vlan.device == bridge.name)
+        {
+            had_bridge_vlans = true;
+            return false;
         }
         true
     });
@@ -764,16 +788,15 @@ fn set_config(
 
     let has_trunk = layout.values().any(|p| p.trunk);
     let admin = profiles::admin_vlan(&cfgs["startwrt"]);
-    let lan_on_admin_vlan = cfgs["network"].sections.iter().any(|section| {
-        section.name().as_deref() == Some("lan")
-            && section
-                .get::<NetworkInterface>()
-                .is_ok_and(|iface| iface.device == format!("{}.{admin}", bridge.name))
-    });
-    // The Admin VLAN stays while `lan` uses its VLAN device, even after the last
-    // trunk or other profile is gone: dropping it would strand the gateway.
-    let needs_vlan_filtering =
-        has_trunk || lan_on_admin_vlan || lookup.list().iter().any(|p| p.vlan_tag != admin);
+    let lan_on_admin_vlan = lan_vlan(&cfgs["network"], &bridge.name) == Some(admin);
+    let has_other_profile = lookup.list().iter().any(|p| p.vlan_tag != admin);
+    let leaves_ports_unassigned = layout.values().all(|p| p.profile.is_none() && !p.trunk);
+    // A VLAN device can run on a bridge without VLAN filtering.
+    if lan_on_admin_vlan && !had_bridge_vlans && !has_other_profile && leaves_ports_unassigned {
+        return Ok(());
+    }
+    // Keep the Admin bridge-vlan while the gateway uses it.
+    let needs_vlan_filtering = has_trunk || lan_on_admin_vlan || has_other_profile;
     if has_trunk {
         profiles::attach_lan_to_vlan(cfgs, &bridge.name, admin)?;
     }
@@ -1906,6 +1929,57 @@ config interface 'wan'
             after.ports["eth1"].profile.as_ref().unwrap().interface,
             "lan"
         );
+    }
+
+    #[tokio::test]
+    async fn an_unassigned_port_save_keeps_stock_admin_filtering_and_lan_device() {
+        for (device, bridge_vlan, expected) in [
+            (
+                "br-lan.010",
+                "config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '10'\n\tlist ports 'eth1:u*'\n",
+                BTreeMap::from([(10, vec!["eth1".to_owned()])]),
+            ),
+            ("br-lan.10", "", BTreeMap::new()),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(
+                dir.path().join("startwrt"),
+                "config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '10'\n",
+            )
+            .unwrap();
+            std::fs::write(
+                dir.path().join("network"),
+                format!(
+                    "config device\n\toption name 'br-lan'\n\toption type 'bridge'\n\tlist ports 'eth1'\n\n\
+                     config interface 'lan'\n\toption device '{device}'\n\toption proto 'static'\n\toption ipaddr '192.168.1.1/24'\n\n{bridge_vlan}"
+                ),
+            )
+            .unwrap();
+
+            set(
+                TestContext(dir.path().to_path_buf()),
+                DeserializeStdin(Ethernet {
+                    wan_ipv6: false,
+                    wan_port: None,
+                    ports: BTreeMap::from([(
+                        "eth1".into(),
+                        Port {
+                            profile: None,
+                            trunk: false,
+                        },
+                    )]),
+                }),
+            )
+            .await
+            .unwrap();
+
+            let network = std::fs::read_to_string(dir.path().join("network")).unwrap();
+            assert!(
+                network.contains(&format!("option device '{device}'")),
+                "{network}"
+            );
+            assert_eq!(bridge_vlan_members(dir.path()).await, expected);
+        }
     }
 
     #[tokio::test]

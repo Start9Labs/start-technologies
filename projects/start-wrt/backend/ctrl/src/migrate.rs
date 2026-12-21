@@ -766,9 +766,13 @@ async fn name_profile_firewall_sections(root: &Path) -> Result<(), Error> {
 }
 
 async fn admin_profile_on_lan_vlan(root: &Path) -> Result<(), Error> {
+    if !crate::adopt::package_install_under(root) {
+        return Ok(());
+    }
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt"]).await?;
-    if crate::profiles::admin_on_lan_vlan(&mut cfgs)? {
+    if crate::profiles::repair_legacy_admin_vlan(&mut cfgs) {
+        cfgs.remove("network");
         dump_all(uci_root(root), cfgs).await?;
     }
     Ok(())
@@ -1229,24 +1233,28 @@ config forwarding
     }
 
     #[tokio::test]
-    async fn an_adopted_package_install_keeps_admin_on_its_tagged_lan() {
-        let dir = router(Some(&pending(Migration::AdminProfileOnLanVlan)), true);
-        crate::adopt::stage_package(dir.path());
-        write(
-            &dir,
-            "etc/config/network",
-            "config interface 'lan'\n\toption device 'br-lan.10'\n\toption proto 'static'\n",
-        );
-        write(
-            &dir,
-            "etc/config/startwrt",
-            "config install 'install'\n\toption mode 'apk'\n\toption adopted '1'\n\n\
-             config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '1'\n",
-        );
-        run(dir.path()).await.unwrap();
-        assert_eq!(record(&dir), current());
-        let startwrt = read(&dir, "etc/config/startwrt");
-        assert!(startwrt.contains("option vlan_tag '10'\n"), "{startwrt}");
+    async fn only_an_adopted_package_install_repairs_the_legacy_admin_vlan() {
+        for image in [false, true] {
+            let dir = router(Some(&pending(Migration::AdminProfileOnLanVlan)), true);
+            crate::adopt::stage_package(dir.path());
+            if image {
+                crate::adopt::stage_image(dir.path());
+            }
+            let network = "\nconfig interface 'lan'\n\toption device 'br-lan.10'\n\toption proto 'static'\n";
+            write(&dir, "etc/config/network", network);
+            write(
+                &dir,
+                "etc/config/startwrt",
+                "config install 'install'\n\toption mode 'apk'\n\toption adopted '1'\n\n\
+                 config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '1'\n",
+            );
+            run(dir.path()).await.unwrap();
+            assert_eq!(record(&dir), current());
+            assert_eq!(read(&dir, "etc/config/network"), network);
+            let startwrt = read(&dir, "etc/config/startwrt");
+            let tag = if image { 1 } else { 10 };
+            assert!(startwrt.contains(&format!("option vlan_tag '{tag}'\n")), "{startwrt}");
+        }
     }
 
     #[tokio::test]
