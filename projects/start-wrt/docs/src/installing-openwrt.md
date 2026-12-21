@@ -125,6 +125,20 @@ The first adopt also asks before overriding settings of your own:
 | A forward rule that blocks forwarded traffic                                                                                            | The rule stays, but no longer applies to connections that arrive through a port forward.         |
 | A SmartDNS configuration of your own at `/etc/smartdns/smartdns.conf`                                                                   | StartWRT writes its own there. Yours is saved with the snapshot and put back when you uninstall. |
 
+## Ethernet ports
+
+StartWRT's Ethernet page lists the ports in the LAN bridge, `br-lan`, and the WAN port. On a generic x86 router, OpenWrt puts only `eth0` in that bridge and `eth1` on the WAN, and leaves any other port unconfigured, so StartWRT can't give it a profile. To use another port, add it to the bridge, in LuCI under **Network › Interfaces › Devices** by configuring `br-lan`'s bridge ports, or over SSH, here for `eth2`:
+
+```
+uci add_list network.@device[0].ports='eth2'
+uci commit network
+service network reload
+```
+
+On a default setup `network.@device[0]` is `br-lan`; `uci show network | grep "name='br-lan'"` shows which section holds it. The port then appears on the Ethernet page in the Admin profile, and you can assign it another.
+
+Bring the ports in before you create a profile besides Admin. After that, a port added to the bridge carries no traffic until you assign it a profile on the Ethernet page, although the page lists it in Admin. To keep it in Admin, assign it another profile first, then Admin.
+
 ## Wi-Fi
 
 Your board's radio definitions are kept, apart from the off switch moved under [Configuration edits](#configuration-edits) and the channel repairs described under [How StartWRT runs the router](#how-startwrt-runs-the-router). Configure the access point (SSID and password) from the StartWRT UI after installing.
