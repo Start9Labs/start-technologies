@@ -113,8 +113,8 @@ export function getHost<Mapped>(
  * address flagged `ssl: true`, so `ssl: false` there resolves nothing.
  * @param opts.fallbackPort - Return `startos.internal:<fallbackPort>` when no
  * bridge address matches. Installing or removing a binding at that address
- * leaves the watched value unchanged. Only for a flag that must be passed even
- * while the dependency is absent, such as tor's SOCKS 9050.
+ * leaves the watched value unchanged. Use only for always-on Tor SOCKS flags;
+ * the fallback port can belong to another service.
  */
 export class GetBridgeAddress<
   A extends string | null = string | null,

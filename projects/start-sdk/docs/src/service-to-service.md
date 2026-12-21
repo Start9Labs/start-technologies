@@ -124,7 +124,7 @@ Keep `mountedFor` at module scope, and call `await readApiKey(effects, addr)` in
 
 ## The Tor exception: always-on flags
 
-Some flags should be passed **unconditionally**, even when the dependency is absent — most commonly Bitcoin's `-onion=<tor SOCKS>`. While Tor is absent the connection is refused, which is harmless. For this, and only this, use `fallbackPort` so the value is never `null`:
+Bitcoin should keep `-onion=<tor SOCKS>` configured even when no Tor proxy is listening. Use `fallbackPort` only for always-on Tor SOCKS flags:
 
 ```typescript
 const torSocks = await sdk.host
@@ -137,7 +137,7 @@ const torSocks = await sdk.host
   .const()
 ```
 
-Tor requests external port 9050. If it gets that port, installing or removing Tor leaves the watched address at `startos.internal:9050`. If another binding claims 9050 first, Tor can get a different port. The live address then takes precedence and `.const()` re-runs `main`. Don't use `fallbackPort` for another dependency: while it is absent, its port can belong to a different service (see rule 3 above).
+Tor requests external port 9050. If it gets that port, installing or removing Tor leaves the watched address at `startos.internal:9050`. If Tor gets a different port, the live address takes precedence and `.const()` re-runs `main`. While the fallback is in use, another service holding 9050 can answer at that address.
 
 Track a dependency's _presence_ (for a health check, say) with `sdk.getStatus(effects, { packageId }).onChange(...)`, registered **unconditionally** — it returns `null` when the dependency is uninstalled and re-fires when it's installed. Never gate the watch itself behind a startup-time presence check.
 
