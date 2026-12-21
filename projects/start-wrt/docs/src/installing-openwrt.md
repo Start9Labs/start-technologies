@@ -147,7 +147,9 @@ Your board's radio definitions are kept, apart from the off switch moved under [
 
 ## Updating
 
-Registry-based OTA updates do not apply in this install mode — the [Updating](updating.md) flow is for Start9 firmware images, and StartWRT will not offer one here: a firmware update would flash a different device's image onto your board. To update, upgrade the package from Start9's feed:
+When Start9's feed has a newer release, **System > Settings > General** shows a "vX.Y.Z released!" accordion with its release notes. Click **Update now** and confirm. The router installs the new package from the feed, and StartWRT restarts; the router itself does not reboot. Once StartWRT is back, the page reloads to the new interface. StartWRT never offers a firmware update in this install mode: one would flash a different device's image onto your board.
+
+Over SSH, the same update is:
 
 ```
 apk update

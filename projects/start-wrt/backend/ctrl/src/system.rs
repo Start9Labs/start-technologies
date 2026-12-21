@@ -117,24 +117,25 @@ async fn info<C: CtrlContext>(ctx: C) -> Result<SystemInfoResponse, Error> {
     })
 }
 
-/// Default registry URL used when no UCI config override exists.
-pub(crate) const DEFAULT_REGISTRY_URL: &str = "https://startwrt-registry.start9.com";
+const DEFAULT_REGISTRY_URL: &str = "https://startwrt-registry.start9.com";
 
+/// The versions this install can update to, oldest first.
 async fn newer_versions(_ctx: ServerContext) -> Result<Vec<VersionInfo>, Error> {
-    if !crate::adopt::is_image_install() {
+    let found = if crate::adopt::is_image_install() {
+        newer_firmware().await
+    } else if crate::adopt::is_package_install() {
+        newer_package().await
+    } else {
         return Ok(Vec::new());
-    }
-
-    // Read registry URL from UCI config (fallback to default)
-    let registry_url = read_registry_url().unwrap_or_else(|| DEFAULT_REGISTRY_URL.to_string());
-
-    let versions = match crate::update::fetch_versions(&registry_url).await {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::warn!("Failed to check for updates: {e}");
-            return Ok(Vec::new());
-        }
     };
+    Ok(found.unwrap_or_else(|e| {
+        tracing::warn!("Failed to check for updates: {e}");
+        Vec::new()
+    }))
+}
+
+async fn newer_firmware() -> Result<Vec<VersionInfo>, Error> {
+    let versions = crate::update::fetch_versions(&registry_url()).await?;
 
     let platform = crate::registry::device_info::DeviceInfo::load()
         .map(|d| d.os.platform)
@@ -150,7 +151,7 @@ async fn newer_versions(_ctx: ServerContext) -> Result<Vec<VersionInfo>, Error> 
         })
         .map(|(ver, info)| VersionInfo {
             version: ver,
-            release_notes: info.release_notes.localized_for(Some("en_US"), None),
+            release_notes: crate::update::release_notes_of(info),
         })
         .collect();
     // Sort ascending by semver precedence. The map above iterates in
@@ -159,6 +160,27 @@ async fn newer_versions(_ctx: ServerContext) -> Result<Vec<VersionInfo>, Error> 
     // last element as the newest, so the ordering must be semver-correct.
     result.sort_by(|a, b| cmp_versions(&a.version, &b.version));
     Ok(result)
+}
+
+/// The feed's version, with the release notes the registry lists for it.
+async fn newer_package() -> Result<Vec<VersionInfo>, Error> {
+    let Some(version) = crate::update::package::Apk::system()
+        .newer_version()
+        .await?
+    else {
+        return Ok(Vec::new());
+    };
+    let release_notes = crate::update::release_notes(&registry_url(), &version)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("Failed to fetch the release notes for v{version}: {e}");
+            None
+        })
+        .unwrap_or_default();
+    Ok(vec![VersionInfo {
+        version,
+        release_notes,
+    }])
 }
 
 /// Parse a version string as semver, tolerating an optional leading `v`.
@@ -185,12 +207,16 @@ pub(crate) fn cmp_versions(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 /// `true` iff `candidate` is strictly newer than `current` by semver.
-fn is_newer_version(candidate: &str, current: &str) -> bool {
+pub(crate) fn is_newer_version(candidate: &str, current: &str) -> bool {
     cmp_versions(candidate, current) == std::cmp::Ordering::Greater
 }
 
-/// Read the registry URL from UCI config `startwrt.system.registry`.
-pub(crate) fn read_registry_url() -> Option<String> {
+/// The registry `startwrt.system.registry` names, else Start9's.
+pub(crate) fn registry_url() -> String {
+    read_registry_url().unwrap_or_else(|| DEFAULT_REGISTRY_URL.to_string())
+}
+
+fn read_registry_url() -> Option<String> {
     StdCommand::new("uci")
         .args(["get", "startwrt.system.registry"])
         .output()

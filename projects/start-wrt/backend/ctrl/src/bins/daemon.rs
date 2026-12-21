@@ -152,8 +152,6 @@ fn start_profile_services() {
 
 /// Every boot-path step that writes config belongs here.
 async fn reconcile_at_boot<C: CtrlContext + Clone>(ctx: &C) {
-    // Record the outcome of a pending OTA update (if any) in the Activity
-    // log now that the new firmware is up.
     crate::update::check_pending_update_marker();
 
     if let Err(e) = crate::init::restore_wifi_if_needed().await {

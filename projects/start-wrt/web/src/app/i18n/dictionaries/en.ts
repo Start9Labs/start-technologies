@@ -633,4 +633,6 @@ export const ENGLISH: Record<string, number> = {
   'Confirming changes the LAN address, so this connection will drop. Afterwards, reconnect to the network and open the address below.': 678,
   'The router did not finish applying the changes. Review them again, then confirm.': 679,
   'No Wi-Fi radio detected': 680,
+  'Updating to v{version} restarts StartWRT. This may take a few minutes, and this page is unavailable until StartWRT is back.': 681,
+  'StartWRT is restarting...': 682,
 }

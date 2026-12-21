@@ -11,7 +11,7 @@ import { SystemService } from 'src/app/services/system.service'
 /**
  * Blocking progress dialog for a system update. Owns the update lifecycle:
  * kicks off `SystemService.startUpdate` on open, shows a spinner through the
- * update and reboot, and closes itself once the device reconnects (or the
+ * update and restart, and closes itself once the router reconnects (or the
  * update fails to start). The OS-update flow owns its own reconnect handling
  * (see SystemService.pollForReconnect) rather than the global
  * ConnectionService indicator used by other network-disrupting actions.
@@ -19,13 +19,15 @@ import { SystemService } from 'src/app/services/system.service'
 @Component({
   template: `
     <tui-loader size="l" />
-    @if (system.rebooting()) {
+    @if (!system.rebooting()) {
+      {{ 'Updating to' | i18n }} v{{ context.data }}...
+    } @else if (system.info()?.imageInstall === false) {
+      {{ 'StartWRT is restarting...' | i18n }}
+    } @else {
       {{ 'Device is restarting...' | i18n }}
       <small class="g-secondary">
         {{ 'Your network will be briefly unavailable.' | i18n }}
       </small>
-    } @else {
-      {{ 'Updating to' | i18n }} v{{ context.data }}...
     }
   `,
   styles: `

@@ -628,4 +628,6 @@ export default {
   678: 'Potwierdzenie zmienia adres LAN, więc to połączenie zostanie przerwane. Potem połącz się ponownie z siecią i otwórz poniższy adres.',
   679: 'Router nie dokończył wprowadzania zmian. Sprawdź je ponownie, a następnie potwierdź.',
   680: 'Nie wykryto radia Wi-Fi',
+  681: 'Aktualizacja do v{version} uruchamia ponownie StartWRT. Może to potrwać kilka minut, a ta strona będzie niedostępna, dopóki StartWRT nie wznowi działania.',
+  682: 'StartWRT uruchamia się ponownie...',
 } satisfies i18n

@@ -237,8 +237,13 @@ struct SystemInfoResponse {
 
 ### `system.newer-versions`
 
-No auth required. Queries the Start9 registry for OS versions newer than the running firmware.
-A package install (§ 19) gets an empty list.
+No auth required. Lists the versions newer than the running one, oldest first. A firmware
+image queries the Start9 registry for versions with an asset for its platform. A package
+install (§ 19) refreshes Start9's feed alone, the list `/etc/apk/repositories.d/startwrt.list`
+names, and lists the version `apk upgrade startwrt` installs, without apk's package release
+(`-r<n>`), with the release notes the registry lists for that version on any platform (empty
+when it lists none). A package install without that list, and another build of the running
+version, get an empty list.
 Registry URL defaults to `https://startwrt-registry.start9.com` (no trailing slash) and can be
 overridden via UCI: `startwrt.system.registry`.
 
@@ -256,24 +261,30 @@ struct VersionInfo {
 
 ### `system.update`
 
-Initiate an OTA firmware update. Downloads the asset from the registry,
-verifies BLAKE3 hash + Ed25519 signatures, then runs `sysupgrade`.
+Initiate an update to a version `system.newer-versions` lists. A firmware image downloads
+the asset from the registry, verifies BLAKE3 hash + Ed25519 signatures, then runs
+`sysupgrade`. A package install (§ 19) refreshes the package feeds, fails when the feed no
+longer offers the target, and runs `apk upgrade startwrt`, logging to
+`/tmp/startwrt-upgrade.log`. Its pre-install script stops the daemon, and apk carries on;
+the daemon the upgrade starts records the outcome in Activity. An error reaches the
+caller only when apk exits before the daemon stops.
 A typed response stream (the web UI) receives `FullProgress` items and a null final
 result, or the update's error; `progress` is then null. Other callers receive a GUID
 for WebSocket progress streaming. Canceling observation does not cancel an accepted
-update, and revoking the requesting key ends observation. Refused on a package
-install (§ 19). While a `system.update` request is checking for, downloading,
-verifying or applying an update, another `system.update` is refused
-(`InvalidRequest`) until the first returns without an update or its update fails.
-A mirror that cannot be reached within 30 seconds, or does not answer within 60, is
-skipped for the asset's next URL; a download that stops sending for 60 seconds fails.
+update, and revoking the requesting key ends observation. `startwrt-cli system update`
+refuses on a package install and names `apk upgrade startwrt` instead. While a
+`system.update` request is checking for, downloading, verifying or applying an
+update, another `system.update` is refused (`InvalidRequest`) until the first
+returns without an update or its update fails. A mirror that cannot be reached
+within 30 seconds, or does not answer within 60, is skipped for the asset's next
+URL; a download that stops sending for 60 seconds fails.
 
 ```rust
 // Request:
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateSystemParams {
-    /// Registry URL. Defaults to UCI `startwrt.system.registry`, then
+    /// A firmware image's registry URL. Defaults to UCI `startwrt.system.registry`, then
     /// `https://startwrt-registry.start9.com`.
     registry: Option<String>,
     target_version: Option<String>, // wire: `targetVersion` (default: latest)

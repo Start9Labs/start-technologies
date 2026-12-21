@@ -286,7 +286,7 @@ export class MockApiService extends ApiService {
     )
   }
 
-  /** `mock:adopt` in localStorage: `guest`, or `readdress` for a LAN that adopting moves. */
+  /** `mock:adopt` in localStorage: `guest`, `readdress` for a LAN that adopting moves, or `adopted`. */
   private readonly adoptScenario = localStorage.getItem('mock:adopt')
 
   /** `mock:wifi` set to `none` in localStorage: a router without a Wi-Fi radio. */
@@ -322,6 +322,15 @@ export class MockApiService extends ApiService {
   async systemNewerVersions(): Promise<VersionInfo[]> {
     await pauseFor(250)
 
+    const latest = {
+      version: '1.5.0',
+      releaseNotes: `## What's New
+
+- Interface refinements throughout
+- Faster startup after a reboot`,
+    }
+    // A package install's feed offers only its newest version.
+    if (!this.mockSystemInfo.imageInstall) return [latest]
     return [
       {
         version: '1.4.1',
@@ -334,13 +343,7 @@ export class MockApiService extends ApiService {
 
 - Updated OpenWrt packages`,
       },
-      {
-        version: '1.5.0',
-        releaseNotes: `## What's New
-
-- Interface refinements throughout
-- Faster startup after a reboot`,
-      },
+      latest,
     ]
   }
 
@@ -1236,7 +1239,7 @@ export class MockApiService extends ApiService {
     }
   }
 
-  private guest = !!this.adoptScenario
+  private guest = !!this.adoptScenario && this.adoptScenario !== 'adopted'
 
   async adoptStatus(): Promise<AdoptStatusRes> {
     await pauseFor(400)

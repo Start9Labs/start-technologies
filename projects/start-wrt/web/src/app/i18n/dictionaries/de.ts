@@ -628,4 +628,6 @@ export default {
   678: 'Beim Bestätigen ändert sich die LAN-Adresse, daher bricht diese Verbindung ab. Verbinden Sie sich danach erneut mit dem Netzwerk und öffnen Sie die unten stehende Adresse.',
   679: 'Der Router hat die Änderungen nicht vollständig angewendet. Prüfen Sie sie erneut und bestätigen Sie dann.',
   680: 'Kein WLAN-Funkmodul erkannt',
+  681: 'Das Update auf v{version} startet StartWRT neu. Das kann einige Minuten dauern; bis StartWRT wieder läuft, ist diese Seite nicht erreichbar.',
+  682: 'StartWRT wird neu gestartet...',
 } satisfies i18n

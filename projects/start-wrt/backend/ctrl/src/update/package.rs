@@ -1,0 +1,399 @@
+//! Updates a package install from Start9's signed apk feed.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use imbl_value::InternedString;
+use rpc_toolkit::RpcStream;
+use serde::Deserialize;
+use tokio::process::Command;
+use tokio::sync::OwnedMutexGuard;
+
+use super::{
+    begin, clear_pending_marker, log_applying, no_update, write_pending_marker, UpdateSystemRes,
+    PENDING_UPDATE_MARKER,
+};
+use crate::error::{Error, ErrorKind};
+use crate::invoke::Invoke;
+use crate::progress::{FullProgress, FullProgressTracker};
+use crate::ServerContext;
+
+const PACKAGE: &str = "startwrt";
+
+/// apk and the files a package update reads and writes.
+pub struct Apk {
+    program: PathBuf,
+    /// The feed's repository list, which `package/startwrt/Makefile` installs.
+    feed: PathBuf,
+    log: PathBuf,
+    marker: PathBuf,
+}
+
+impl Apk {
+    pub fn system() -> Self {
+        Self {
+            program: "apk".into(),
+            feed: "/etc/apk/repositories.d/startwrt.list".into(),
+            log: "/tmp/startwrt-upgrade.log".into(),
+            marker: PENDING_UPDATE_MARKER.into(),
+        }
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.program);
+        command.stdin(Stdio::null());
+        command
+    }
+
+    /// The version Start9's feed offers above the running one, after refreshing that feed alone.
+    pub async fn newer_version(&self) -> Result<Option<String>, Error> {
+        if !self.feed.exists() {
+            return Ok(None);
+        }
+        self.command()
+            .arg("--repositories-file")
+            .arg(&self.feed)
+            .args(["update", "--quiet"])
+            .invoke(ErrorKind::Network.into())
+            .await?;
+        self.upgradable().await
+    }
+
+    /// The version `apk upgrade` installs from the cached indexes, when newer than the running one.
+    async fn upgradable(&self) -> Result<Option<String>, Error> {
+        Ok(self
+            .listed("--upgradable")
+            .await?
+            .filter(|version| crate::system::is_newer_version(version, env!("CARGO_PKG_VERSION"))))
+    }
+
+    async fn listed(&self, filter: &str) -> Result<Option<String>, Error> {
+        let json = self
+            .command()
+            .args([
+                "query",
+                "--format",
+                "json",
+                "--fields",
+                "name,version",
+                filter,
+                PACKAGE,
+            ])
+            .invoke(ErrorKind::Network.into())
+            .await?;
+        listed_version(&json)
+    }
+
+    /// Installs a version through `apk upgrade`, whose pre-install script stops the daemon.
+    /// Returns when apk exits first; the started daemon logs the outcome otherwise.
+    pub async fn upgrade(&self, target_ver: &str) -> Result<(), Error> {
+        if let Err(e) = self
+            .command()
+            .args(["update", "--quiet"])
+            .invoke(ErrorKind::Network.into())
+            .await
+        {
+            tracing::warn!("refreshing the package feeds before the update: {e}");
+        }
+        if self.upgradable().await?.as_deref() != Some(target_ver) {
+            return Err(Error::other(format!(
+                "v{target_ver} is no longer available"
+            )));
+        }
+        log_applying(target_ver);
+        write_pending_marker(&self.marker, target_ver);
+        let status = self.run_upgrade().await;
+        let installed = self.listed("--installed").await.ok().flatten();
+        if installed.as_deref() == Some(target_ver) {
+            return Ok(());
+        }
+        clear_pending_marker(&self.marker);
+        Err(Error::other(match status {
+            Ok(status) if status.success() => {
+                format!("apk left StartWRT at v{}", installed.unwrap_or_default())
+            }
+            Ok(status) => format!(
+                "apk upgrade exited with code {}: {}",
+                status.code().unwrap_or(-1),
+                log_tail(&self.log)
+            ),
+            Err(e) => format!("running apk upgrade: {e}"),
+        }))
+    }
+
+    async fn run_upgrade(&self) -> std::io::Result<std::process::ExitStatus> {
+        let log = std::fs::File::create(&self.log)?;
+        // apk outlives the daemon it stops: no pipe to it, and no signal to its process group.
+        self.command()
+            .args(["upgrade", PACKAGE])
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .process_group(0)
+            .status()
+            .await
+    }
+}
+
+/// Starts an update to the version the feed offers, which a request may name.
+pub(super) async fn update(
+    ctx: &ServerContext,
+    in_flight: OwnedMutexGuard<()>,
+    apk: Apk,
+    requested: Option<String>,
+    signer: Option<InternedString>,
+    rpc_stream: Option<RpcStream<FullProgress>>,
+) -> Result<UpdateSystemRes, Error> {
+    let offered = apk.newer_version().await?;
+    let target_ver = match requested {
+        None => match offered {
+            Some(version) => version,
+            None => return Ok(no_update(rpc_stream)),
+        },
+        Some(requested) if offered.as_deref() == Some(requested.as_str()) => requested,
+        Some(requested) => {
+            return Err(Error::other(format!(
+                "requested version {requested} not available"
+            )))
+        }
+    };
+    let tracker = FullProgressTracker::new();
+    let mut phase = tracker.add_phase("Installing update".into(), Some(1));
+    let version = target_ver.clone();
+    let update = async move {
+        phase.start();
+        apk.upgrade(&version).await?;
+        phase.complete();
+        Ok(())
+    };
+    begin(
+        ctx, in_flight, signer, rpc_stream, target_ver, tracker, update,
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+struct Listed {
+    name: String,
+    version: String,
+}
+
+/// StartWRT's version in `apk query` JSON.
+fn listed_version(json: &[u8]) -> Result<Option<String>, Error> {
+    let listed: Vec<Listed> = serde_json::from_slice(json)
+        .map_err(|e| Error::other(format!("parsing apk query output: {e}")))?;
+    Ok(listed
+        .into_iter()
+        .find(|package| package.name == PACKAGE)
+        .map(|package| product_version(&package.version).to_owned()))
+}
+
+/// The version without apk's package release, `-r<n>`.
+fn product_version(version: &str) -> &str {
+    match version.rsplit_once("-r") {
+        Some((product, release))
+            if !release.is_empty() && release.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            product
+        }
+        _ => version,
+    }
+}
+
+fn log_tail(log: &Path) -> String {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    lines[lines.len().saturating_sub(4)..].join("; ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NEWER: &str = "999.0.0";
+
+    fn listing(version: Option<&str>) -> String {
+        match version {
+            Some(version) => format!(r#"[{{"name":"startwrt","version":"{version}"}}]"#),
+            None => "[]".into(),
+        }
+    }
+
+    /// Writes from a child process: a write descriptor held here can leak into a
+    /// concurrent test's fork and fail the exec with ETXTBSY.
+    fn write_executable(path: &Path, text: &str) {
+        let status = std::process::Command::new("sh")
+            .args(["-c", r#"printf '%s' "$1" >"$2" && chmod 755 "$2""#, "sh"])
+            .arg(text)
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    struct Router {
+        dir: tempfile::TempDir,
+        apk: Apk,
+    }
+
+    impl Router {
+        /// A fake apk serving the given listings; `upgrade` is shell run with `$ROOT` set.
+        fn new(upgradable: Option<&str>, installed: &str, upgrade: &str) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            std::fs::write(root.join("upgradable.json"), listing(upgradable)).unwrap();
+            std::fs::write(root.join("installed.json"), listing(Some(installed))).unwrap();
+            std::fs::write(
+                root.join("startwrt.list"),
+                "http://feed/x86_64/packages.adb\n",
+            )
+            .unwrap();
+            let script = format!(
+                "#!/bin/sh\n\
+                 ROOT='{}'\n\
+                 echo \"$*\" >>\"$ROOT/calls\"\n\
+                 case \"$*\" in\n\
+                 \"--repositories-file $ROOT/startwrt.list update --quiet\"|\"update --quiet\") ;;\n\
+                 \"query --format json --fields name,version --upgradable startwrt\") cat \"$ROOT/upgradable.json\" ;;\n\
+                 \"query --format json --fields name,version --installed startwrt\") cat \"$ROOT/installed.json\" ;;\n\
+                 \"upgrade startwrt\") {upgrade} ;;\n\
+                 *) exit 64 ;;\n\
+                 esac\n",
+                root.display()
+            );
+            let program = root.join("apk");
+            write_executable(&program, &script);
+            let apk = Apk {
+                program,
+                feed: root.join("startwrt.list"),
+                log: root.join("upgrade.log"),
+                marker: root.join("pending-update"),
+            };
+            Self { dir, apk }
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.dir.path().join(name)
+        }
+
+        fn calls(&self) -> Vec<String> {
+            std::fs::read_to_string(self.path("calls"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+
+        fn marker(&self) -> Option<String> {
+            std::fs::read_to_string(&self.apk.marker).ok()
+        }
+    }
+
+    #[test]
+    fn the_package_installs_the_feed_list_the_daemon_reads() {
+        let makefile = include_str!("../../../../package/startwrt/Makefile");
+        let feed = Apk::system().feed;
+        assert!(makefile.contains(&format!("> $(1){}", feed.display())));
+    }
+
+    #[test]
+    fn the_package_release_is_not_part_of_the_version() {
+        assert_eq!(product_version("1.6.1-r3"), "1.6.1");
+        assert_eq!(product_version("1.6.1-r12"), "1.6.1");
+        assert_eq!(product_version("1.6.1"), "1.6.1");
+        assert_eq!(product_version("1.6.1-rc"), "1.6.1-rc");
+    }
+
+    #[test]
+    fn the_listing_names_startwrt_alone() {
+        let json = br#"[{"name":"startwrt-image","version":"2.0.0-r1"},{"name":"startwrt","version":"1.6.1-r3"}]"#;
+        assert_eq!(listed_version(json).unwrap().as_deref(), Some("1.6.1"));
+        assert_eq!(listed_version(b"[]").unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn the_check_refreshes_start9s_feed_alone() {
+        let router = Router::new(Some(&format!("{NEWER}-r2")), "0.0.1-r1", "exit 1");
+        assert_eq!(
+            router.apk.newer_version().await.unwrap().as_deref(),
+            Some(NEWER)
+        );
+        let feed = router.apk.feed.display();
+        assert_eq!(
+            router.calls(),
+            [
+                format!("--repositories-file {feed} update --quiet"),
+                "query --format json --fields name,version --upgradable startwrt".into(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_router_without_the_feed_is_offered_nothing() {
+        let router = Router::new(Some(&format!("{NEWER}-r2")), "0.0.1-r1", "exit 1");
+        std::fs::remove_file(&router.apk.feed).unwrap();
+        assert_eq!(router.apk.newer_version().await.unwrap(), None);
+        assert!(router.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_rebuild_of_the_running_version_is_not_offered() {
+        let running = format!("{}-r9", env!("CARGO_PKG_VERSION"));
+        let router = Router::new(Some(&running), "0.0.1-r1", "exit 1");
+        assert_eq!(router.apk.newer_version().await.unwrap(), None);
+        let router = Router::new(None, "0.0.1-r1", "exit 1");
+        assert_eq!(router.apk.newer_version().await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn an_upgrade_that_installs_the_target_leaves_its_marker() {
+        let router = Router::new(
+            Some(&format!("{NEWER}-r2")),
+            "0.0.1-r1",
+            r#"cp "$ROOT/upgradable.json" "$ROOT/installed.json""#,
+        );
+        router.apk.upgrade(NEWER).await.unwrap();
+        assert_eq!(router.marker().as_deref(), Some(NEWER));
+        assert_eq!(
+            router.calls(),
+            [
+                "update --quiet",
+                "query --format json --fields name,version --upgradable startwrt",
+                "upgrade startwrt",
+                "query --format json --fields name,version --installed startwrt",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_upgrade_reports_apk_and_clears_its_marker() {
+        let router = Router::new(
+            Some(&format!("{NEWER}-r2")),
+            "0.0.1-r1",
+            "echo 'ERROR: unable to select packages:' >&2; echo '  so:libfoo.so.1 (no such package)' >&2; exit 1",
+        );
+        let error = router.apk.upgrade(NEWER).await.unwrap_err().to_string();
+        assert!(error.contains("exited with code 1"), "{error}");
+        assert!(error.contains("unable to select packages"), "{error}");
+        assert_eq!(router.marker(), None);
+    }
+
+    #[tokio::test]
+    async fn an_upgrade_that_keeps_the_old_version_fails() {
+        let router = Router::new(Some(&format!("{NEWER}-r2")), "0.0.1-r1", "true");
+        let error = router.apk.upgrade(NEWER).await.unwrap_err().to_string();
+        assert!(error.contains("left StartWRT at v0.0.1"), "{error}");
+        assert_eq!(router.marker(), None);
+    }
+
+    #[tokio::test]
+    async fn a_version_gone_from_the_feed_is_not_installed() {
+        let router = Router::new(None, "0.0.1-r1", "exit 1");
+        let error = router.apk.upgrade(NEWER).await.unwrap_err().to_string();
+        assert!(error.contains("no longer available"), "{error}");
+        assert!(!router.calls().iter().any(|call| call == "upgrade startwrt"));
+        assert_eq!(router.marker(), None);
+    }
+}

@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::Path;
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use http::HeaderValue;
 use imbl_value::InternedString;
 use rpc_toolkit::{Empty, HandlerArgs, RpcStream};
 use serde::{Deserialize, Serialize};
@@ -12,6 +14,7 @@ use startos::sign::commitment::blake3::Blake3Commitment;
 use startos::util::io::create_file;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+use tokio::sync::OwnedMutexGuard;
 
 use crate::continuations::{Guid, RpcContinuation, WebSocketPolicy};
 use crate::prelude::*;
@@ -21,6 +24,7 @@ use crate::registry::os::{asset_for_platform, OsVersionInfo, SIG_CONTEXT};
 use crate::registry::{self};
 use crate::ServerContext;
 
+pub(crate) mod package;
 #[cfg(test)]
 mod tests;
 
@@ -50,28 +54,39 @@ rpc_toolkit::reflect_ts!(UpdateSystemRes);
 
 /// Uses the router's device identity for registry compatibility.
 pub async fn fetch_versions(registry_url: &str) -> Result<BTreeMap<String, OsVersionInfo>, Error> {
-    let device_info = DeviceInfo::load()?;
-    let device_info_header = device_info.to_header_value()?;
-    let client = reqwest::Client::new();
-
-    let current_version = env!("CARGO_PKG_VERSION");
+    let device_info = DeviceInfo::load()?.to_header_value()?;
     let params = serde_json::json!({
-        "sourceVersion": current_version,
+        "sourceVersion": env!("CARGO_PKG_VERSION"),
     });
+    registry_versions(registry_url, params, Some(device_info)).await
+}
 
+/// The release notes the registry lists for a version, whatever its platforms.
+pub async fn release_notes(registry_url: &str, version: &str) -> Result<Option<String>, Error> {
+    let mut versions = registry_versions(registry_url, serde_json::json!({}), None).await?;
+    Ok(versions.remove(version).map(release_notes_of))
+}
+
+/// The release notes a registry version shows in the UI.
+pub fn release_notes_of(info: OsVersionInfo) -> String {
+    info.release_notes.localized_for(Some("en_US"), None)
+}
+
+async fn registry_versions(
+    registry_url: &str,
+    params: serde_json::Value,
+    device_info: Option<HeaderValue>,
+) -> Result<BTreeMap<String, OsVersionInfo>, Error> {
     let result = registry::call_registry_rpc(
-        &client,
+        &reqwest::Client::new(),
         registry_url,
         "os.version.get",
         params,
-        Some(device_info_header),
+        device_info,
     )
     .await?;
-
-    let versions: BTreeMap<String, OsVersionInfo> = serde_json::from_value(result)
-        .map_err(|e| Error::other(format!("parsing registry version response: {e}")))?;
-
-    Ok(versions)
+    serde_json::from_value(result)
+        .map_err(|e| Error::other(format!("parsing registry version response: {e}")))
 }
 
 /// Revoking the requesting key ends observation on both transports.
@@ -80,13 +95,33 @@ pub async fn fetch_versions(registry_url: &str) -> Result<BTreeMap<String, OsVer
 pub async fn update_system(
     args: HandlerArgs<ServerContext, UpdateSystemParams, Empty, FullProgress>,
 ) -> Result<UpdateSystemRes, Error> {
-    if !crate::adopt::is_image_install() {
-        return Err(Error::other(
-            "this router does not run a StartWRT firmware image — update the startwrt \
-             package with `apk add` instead",
-        ));
+    if crate::adopt::is_image_install() {
+        start_image_update(args).await
+    } else if crate::adopt::is_package_install() {
+        start_package_update(args).await
+    } else {
+        Err(Error::other(
+            "this host runs neither a StartWRT firmware image nor the startwrt package",
+        ))
     }
-    start_image_update(args).await
+}
+
+async fn start_package_update(
+    HandlerArgs {
+        context: ctx,
+        params:
+            UpdateSystemParams {
+                target_version,
+                signer,
+                ..
+            },
+        rpc_stream,
+        ..
+    }: HandlerArgs<ServerContext, UpdateSystemParams, Empty, FullProgress>,
+) -> Result<UpdateSystemRes, Error> {
+    let in_flight = crate::begin_exclusive(&ctx.system_update, "update")?;
+    let apk = package::Apk::system();
+    package::update(&ctx, in_flight, apk, target_version, signer, rpc_stream).await
 }
 
 async fn start_image_update(
@@ -103,25 +138,13 @@ async fn start_image_update(
     }: HandlerArgs<ServerContext, UpdateSystemParams, Empty, FullProgress>,
 ) -> Result<UpdateSystemRes, Error> {
     let in_flight = crate::begin_exclusive(&ctx.system_update, "update")?;
-    let none = |rpc_stream: Option<RpcStream<FullProgress>>| {
-        if let Some(stream) = rpc_stream {
-            let _ = stream.close(Ok::<_, Error>(()));
-        }
-        Ok(UpdateSystemRes {
-            target: None,
-            progress: None,
-        })
-    };
     let platform = DeviceInfo::load()?.os.platform;
-    let registry = registry.unwrap_or_else(|| {
-        crate::system::read_registry_url()
-            .unwrap_or_else(|| crate::system::DEFAULT_REGISTRY_URL.to_string())
-    });
+    let registry = registry.unwrap_or_else(crate::system::registry_url);
 
     let versions = fetch_versions(&registry).await?;
 
     if versions.is_empty() {
-        return none(rpc_stream);
+        return Ok(no_update(rpc_stream));
     }
 
     let (target_ver, version_info) = if let Some(ref target) = target_version {
@@ -134,7 +157,7 @@ async fn start_image_update(
             .iter()
             .max_by(|(a, _), (b, _)| crate::system::cmp_versions(a, b))
         else {
-            return none(rpc_stream);
+            return Ok(no_update(rpc_stream));
         };
         (ver.clone(), info)
     };
@@ -157,23 +180,54 @@ async fn start_image_update(
     let mut verify_phase = tracker.add_phase("Verifying integrity".into(), Some(10));
     let mut apply_phase = tracker.add_phase("Applying update".into(), Some(1));
 
-    let subscription = startos::auth::continuation_subscription(&ctx, signer).await?;
     let client = firmware_client(DOWNLOAD_IDLE_TIMEOUT)?;
+    let version = target_ver.clone();
+    let update = async move {
+        do_update(
+            &client,
+            asset,
+            &version,
+            &mut download_phase,
+            &mut verify_phase,
+            &mut apply_phase,
+        )
+        .await
+    };
+    begin(
+        &ctx, in_flight, signer, rpc_stream, target_ver, tracker, update,
+    )
+    .await
+}
+
+/// Ends the progress stream of a request that found no update to install.
+fn no_update(rpc_stream: Option<RpcStream<FullProgress>>) -> UpdateSystemRes {
+    if let Some(stream) = rpc_stream {
+        let _ = stream.close(Ok::<_, Error>(()));
+    }
+    UpdateSystemRes {
+        target: None,
+        progress: None,
+    }
+}
+
+/// Runs an accepted update in the background and reports its progress through its end.
+async fn begin(
+    ctx: &ServerContext,
+    in_flight: OwnedMutexGuard<()>,
+    signer: Option<InternedString>,
+    rpc_stream: Option<RpcStream<FullProgress>>,
+    target_ver: String,
+    tracker: FullProgressTracker,
+    update: impl Future<Output = Result<(), Error>> + Send + 'static,
+) -> Result<UpdateSystemRes, Error> {
+    let subscription = startos::auth::continuation_subscription(ctx, signer).await?;
     let target_ver_for_task = target_ver.clone();
     let tracker_for_task = tracker.clone();
     let done = tokio::spawn(async move {
         let _in_flight = in_flight;
         let tracker = tracker_for_task;
         let target_ver = target_ver_for_task;
-        let result = do_update(
-            &client,
-            asset,
-            &target_ver,
-            &mut download_phase,
-            &mut verify_phase,
-            &mut apply_phase,
-        )
-        .await;
+        let result = update.await;
 
         match &result {
             Ok(()) => {
@@ -228,6 +282,12 @@ pub async fn cli_update_system(
         ..
     }: HandlerArgs<crate::CliContext, UpdateSystemParams>,
 ) -> Result<(), Error> {
+    if crate::adopt::is_package_install() {
+        return Err(Error::other(
+            "update this router's startwrt package from Settings in the web UI, or with \
+             `apk update && apk upgrade startwrt`",
+        ));
+    }
     let method = parent_method
         .into_iter()
         .chain(method)
@@ -320,26 +380,36 @@ fn progress_until_done(
 // Must match `backend/files/lib/upgrade/keep.d/startwrt`.
 const PENDING_UPDATE_MARKER: &str = "/etc/startwrt/pending-update";
 
-fn write_pending_marker(target_ver: &str) {
-    if let Some(dir) = Path::new(PENDING_UPDATE_MARKER).parent() {
+fn write_pending_marker(marker: &Path, target_ver: &str) {
+    if let Some(dir) = marker.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Err(e) = std::fs::write(PENDING_UPDATE_MARKER, target_ver) {
+    if let Err(e) = std::fs::write(marker, target_ver) {
         tracing::warn!("failed to write pending-update marker: {e}");
     }
 }
 
-fn clear_pending_marker() {
-    let _ = std::fs::remove_file(PENDING_UPDATE_MARKER);
+fn clear_pending_marker(marker: &Path) {
+    let _ = std::fs::remove_file(marker);
 }
 
-/// Whether this boot follows an update [`check_pending_update_marker`] has
+fn log_applying(target_ver: &str) {
+    crate::activity::log(
+        "system",
+        "update",
+        true,
+        &format!("Applying update to v{target_ver}"),
+        None,
+    );
+}
+
+/// Whether this start follows an update [`check_pending_update_marker`] has
 /// yet to confirm.
 pub fn update_pending() -> bool {
     Path::new(PENDING_UPDATE_MARKER).exists()
 }
 
-/// Logs a pending update's boot outcome in Activity during daemon startup.
+/// Logs a pending update's outcome in Activity during daemon startup.
 pub fn check_pending_update_marker() {
     let target = match std::fs::read_to_string(PENDING_UPDATE_MARKER) {
         Ok(s) => s.trim().to_string(),
@@ -359,11 +429,11 @@ pub fn check_pending_update_marker() {
             "system",
             "update",
             false,
-            &format!("Update to v{target} failed: booted v{current}"),
-            Some("version mismatch after reboot"),
+            &format!("Update to v{target} failed: running v{current}"),
+            Some("version mismatch after the update"),
         );
     }
-    clear_pending_marker();
+    clear_pending_marker(Path::new(PENDING_UPDATE_MARKER));
 }
 
 async fn download_firmware(
@@ -426,17 +496,12 @@ async fn do_update(
     verify_phase.complete();
 
     apply_phase.start();
-    crate::activity::log(
-        "system",
-        "update",
-        true,
-        &format!("Applying update to v{target_ver}"),
-        None,
-    );
-    write_pending_marker(target_ver);
+    log_applying(target_ver);
+    let marker = Path::new(PENDING_UPDATE_MARKER);
+    write_pending_marker(marker, target_ver);
     // `sysupgrade` must survive cancellation of the daemon's update task.
     let status = Command::new("sysupgrade").arg(firmware_path).status().await;
-    clear_pending_marker();
+    clear_pending_marker(marker);
     let status = status.map_err(|e| Error::other(format!("spawning sysupgrade: {e}")))?;
     if !status.success() {
         return Err(Error::other(format!(

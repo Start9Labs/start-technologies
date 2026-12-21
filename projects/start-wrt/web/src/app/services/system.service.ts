@@ -98,7 +98,7 @@ export class SystemService {
     this.targetVersion = targetVersion
     this.updating.set(true)
     // Mute background FormService poll errors for the whole update window —
-    // the device becomes unreachable during the reboot. Released on every
+    // the router is unreachable while the update restarts it. Released on every
     // terminal path here and in onUpdateFailed / pollForReconnect.
     this.connection.suppress()
 
@@ -154,9 +154,9 @@ export class SystemService {
 
   private async pollForReconnect(): Promise<void> {
     const maxAttempts = 60
-    // A successful update reboots the device, so a poll throws a network
-    // error before it comes back; a failed update reaches here via
-    // a dropped progress stream without the device ever going unreachable.
+    // The running version confirms an update: a package install can restart
+    // before the first poll. A failed update reaches here via a dropped
+    // progress stream, with or without the router going unreachable.
     let wentOffline = false
     for (let i = 0; i < maxAttempts; i++) {
       await new Promise(r => setTimeout(r, 5000))
@@ -165,17 +165,12 @@ export class SystemService {
         // Device is reachable again.
         this.rebooting.set(false)
         this.connection.resume()
-        if (wentOffline) {
-          if (info.version !== this.targetVersion) {
-            this.onUpdateFailed()
-            return
-          }
-          // It really rebooted — sysupgrade wiped the session store, so the
-          // user is headed to login either way. If the new firmware ships a
-          // different UI bundle, reload outright to land there on the NEW
-          // bundle (index.html revalidates its ETag, so the reload is
-          // guaranteed fresh); the confirmation toast rides sessionStorage
-          // across the reload and init() shows it after login.
+        if (info.version === this.targetVersion) {
+          // If the new version ships a different UI bundle, reload outright
+          // to land there on the NEW bundle (index.html revalidates its
+          // ETag, so the reload is guaranteed fresh); the confirmation toast
+          // rides sessionStorage across the reload and init() shows it after
+          // login.
           if (this.staleUi.isStale(info)) {
             sessionStorage.setItem(UPDATED_TO_KEY, this.targetVersion)
             window.location.reload()
@@ -192,8 +187,10 @@ export class SystemService {
             )
             .subscribe()
           this.auth.setUnverified()
+        } else if (wentOffline) {
+          this.onUpdateFailed()
         } else {
-          // Never lost contact — the update failed before any reboot and the
+          // Never lost contact — the update failed before any restart and the
           // session is still valid. Just refresh.
           await this.init()
         }
