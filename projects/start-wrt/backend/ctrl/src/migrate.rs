@@ -1240,7 +1240,8 @@ config forwarding
             if image {
                 crate::adopt::stage_image(dir.path());
             }
-            let network = "\nconfig interface 'lan'\n\toption device 'br-lan.10'\n\toption proto 'static'\n";
+            let network =
+                "\nconfig interface 'lan'\n\toption device 'br-lan.10'\n\toption proto 'static'\n";
             write(&dir, "etc/config/network", network);
             write(
                 &dir,
@@ -1253,7 +1254,10 @@ config forwarding
             assert_eq!(read(&dir, "etc/config/network"), network);
             let startwrt = read(&dir, "etc/config/startwrt");
             let tag = if image { 1 } else { 10 };
-            assert!(startwrt.contains(&format!("option vlan_tag '{tag}'\n")), "{startwrt}");
+            assert!(
+                startwrt.contains(&format!("option vlan_tag '{tag}'\n")),
+                "{startwrt}"
+            );
         }
     }
 

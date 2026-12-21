@@ -2588,8 +2588,10 @@ with `InvalidRequest`. Neither has a CLI subcommand of its own: `startwrt-cli
 adopt [--dry-run] [--resolve-conflicts]` runs the same adopt in its own process,
 then restarts the daemon. Guest mode keeps LuCI on plain HTTP; adoption turns on
 the HTTP→HTTPS redirect. A LAN on a VLAN of `br-lan` stays there, and the Admin
-profile records that VLAN's ID. Correcting that record on an already adopted
-router preserves existing VPN routing tables and issued peer addresses. For
+profile records that VLAN's ID. On a bridge without VLAN filtering that LAN
+reaches every port tagged, and turning filtering on keeps those ports tagged in
+Admin's VLAN. Correcting that record on an already adopted router preserves
+existing VPN routing tables and issued peer addresses. For
 the LuCI proxy, the package enforces uhttpd's RFC1918 filter against the
 original connection addresses.
 

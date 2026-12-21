@@ -41,10 +41,10 @@ pub fn trunk_ports(
 }
 
 /// A port's membership in one profile's VLAN.
-pub fn member(port: &str, trunk: bool) -> NetworkVlanPort {
+pub fn member(port: &str, tagged: bool) -> NetworkVlanPort {
     NetworkVlanPort {
         port: port.to_string(),
-        tagging: Some(if trunk {
+        tagging: Some(if tagged {
             NetworkVlanPortTagging::TAGGED
         } else {
             NetworkVlanPortTagging::PRIMARY

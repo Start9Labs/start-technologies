@@ -40,6 +40,17 @@ pub(crate) fn lan_vlan(network: &Config<'_>, bridge: &str) -> Option<u16> {
     bridge_vlan(&device, bridge)
 }
 
+/// Whether every port carries the LAN tagged: `lan` rides the Admin VLAN's
+/// device on a bridge without VLAN filtering.
+pub(crate) fn lan_tagged_on_ports(cfgs: &Configs, bridge: &str, admin: u16) -> bool {
+    lan_vlan(&cfgs["network"], bridge) == Some(admin)
+        && !cfgs["network"].sections.iter().any(|section| {
+            section
+                .get::<NetworkBridgeVlan>()
+                .is_ok_and(|vlan| vlan.device == bridge)
+        })
+}
+
 /// Find the LAN bridge device in the network config.
 /// Prefers the device named `br-lan`; falls back to any bridge.
 pub fn find_lan_bridge(cfgs: &Configs) -> Result<Option<NetworkDevice>, Error> {
@@ -227,7 +238,7 @@ fn lan_bridge_vlans(cfgs: &Configs) -> Result<Vec<NetworkBridgeVlan>, Error> {
     Ok(vlans)
 }
 
-fn is_wired_port(name: &str) -> bool {
+pub(crate) fn is_wired_port(name: &str) -> bool {
     !name.starts_with("wlan") && !name.starts_with("phy")
 }
 
@@ -698,16 +709,12 @@ fn set_config(
     let mut pending_ipv4 = ethernet.wan_port.is_some();
     let mut pending_ipv6 = ethernet.wan_ipv6 && ethernet.wan_port.is_some();
 
-    let mut had_bridge_vlans = false;
+    let admin = profiles::admin_vlan(&cfgs["startwrt"]);
+    let lan_tagged = lan_tagged_on_ports(cfgs, &bridge.name, admin);
     cfgs["network"].sections.retain(|section| {
-        if section
+        !section
             .get::<NetworkBridgeVlan>()
             .is_ok_and(|vlan| vlan.device == bridge.name)
-        {
-            had_bridge_vlans = true;
-            return false;
-        }
-        true
     });
 
     // Update WAN interfaces, if they exist
@@ -787,12 +794,10 @@ fn set_config(
     }
 
     let has_trunk = layout.values().any(|p| p.trunk);
-    let admin = profiles::admin_vlan(&cfgs["startwrt"]);
     let lan_on_admin_vlan = lan_vlan(&cfgs["network"], &bridge.name) == Some(admin);
     let has_other_profile = lookup.list().iter().any(|p| p.vlan_tag != admin);
     let leaves_ports_unassigned = layout.values().all(|p| p.profile.is_none() && !p.trunk);
-    // A VLAN device can run on a bridge without VLAN filtering.
-    if lan_on_admin_vlan && !had_bridge_vlans && !has_other_profile && leaves_ports_unassigned {
+    if lan_tagged && !has_other_profile && leaves_ports_unassigned {
         return Ok(());
     }
     // Keep the Admin bridge-vlan while the gateway uses it.
@@ -814,8 +819,10 @@ fn set_config(
             let assigned = port.profile.as_ref() == Some(profile);
             let default_to_admin =
                 needs_vlan_filtering && port.profile.is_none() && profile.vlan_tag == admin;
-            if assigned || default_to_admin {
+            if assigned {
                 ports.push(crate::trunk::member(port_name, false));
+            } else if default_to_admin {
+                ports.push(crate::trunk::member(port_name, lan_tagged));
             }
         }
 
@@ -1980,6 +1987,54 @@ config interface 'wan'
             );
             assert_eq!(bridge_vlan_members(dir.path()).await, expected);
         }
+    }
+
+    #[tokio::test]
+    async fn the_first_filter_keeps_a_tagged_lan_tagged_on_unassigned_ports() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("startwrt"),
+            "config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '10'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("network"),
+            "config device\n\toption name 'br-lan'\n\toption type 'bridge'\n\tlist ports 'eth0'\n\tlist ports 'eth1'\n\n\
+             config interface 'lan'\n\toption device 'br-lan.10'\n\toption proto 'static'\n\toption ipaddr '192.168.1.1/24'\n",
+        )
+        .unwrap();
+
+        set(
+            TestContext(dir.path().to_path_buf()),
+            DeserializeStdin(Ethernet {
+                wan_ipv6: false,
+                wan_port: None,
+                ports: BTreeMap::from([
+                    (
+                        "eth0".into(),
+                        Port {
+                            profile: None,
+                            trunk: false,
+                        },
+                    ),
+                    (
+                        "eth1".into(),
+                        Port {
+                            profile: None,
+                            trunk: true,
+                        },
+                    ),
+                ]),
+            }),
+        )
+        .await
+        .unwrap();
+
+        let network = std::fs::read_to_string(dir.path().join("network")).unwrap();
+        assert!(network.contains("option device 'br-lan.10'"), "{network}");
+        assert!(network.contains("list ports 'eth0:t'"), "{network}");
+        assert!(network.contains("list ports 'eth1:t'"), "{network}");
+        assert!(!network.contains(":u*"), "{network}");
     }
 
     #[tokio::test]

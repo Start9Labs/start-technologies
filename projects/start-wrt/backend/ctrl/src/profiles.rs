@@ -1431,17 +1431,21 @@ fn ensure_vlan_filtering(cfgs: &mut Configs, bridge_name: &str) -> Result<(), Er
         .unwrap_or_default();
 
     let admin = admin_vlan(&cfgs["startwrt"]);
-    // All bridge ports join the Admin VLAN as PRIMARY (untagged + PVID).
+    let lan_tagged = crate::ethernet::lan_tagged_on_ports(cfgs, bridge_name, admin);
+    // Bridge ports join the Admin VLAN as they carried the LAN: tagged, or
+    // untagged with its PVID.
     if !bridge_ports.is_empty() {
         cfgs["network"].append(
             &NetworkBridgeVlan {
                 device: bridge_name.to_string(),
                 vlan: admin,
                 ports: bridge_ports
-                    .into_iter()
-                    .map(|port| NetworkVlanPort {
-                        port,
-                        tagging: Some(NetworkVlanPortTagging::PRIMARY),
+                    .iter()
+                    .map(|port| {
+                        crate::trunk::member(
+                            port,
+                            lan_tagged && crate::ethernet::is_wired_port(port),
+                        )
                     })
                     .collect(),
             },
@@ -3417,9 +3421,10 @@ fn allocate_vpn_slot(startwrt: &uciedit::Config<'_>, vlan: u16) -> Result<Option
     if available(&vlan) {
         Ok(None)
     } else {
-        VLAN_IDS.find(available).map(Some).ok_or_else(|| {
-            Error::new(eyre!("no free VPN routing table"), ErrorKind::InvalidValue)
-        })
+        VLAN_IDS
+            .find(available)
+            .map(Some)
+            .ok_or_else(|| Error::new(eyre!("no free VPN routing table"), ErrorKind::InvalidValue))
     }
 }
 
@@ -3433,8 +3438,7 @@ pub async fn bootstrap_admin_profile(uci_root: impl AsRef<Path>) -> Result<(), E
         return Ok(());
     }
     let network = parse_all(uci_root, &arena, &["network"]).await?;
-    let vlan_tag = lan_vlan(&network["network"], DEFAULT_LAN_BRIDGE)
-        .unwrap_or(DEFAULT_ADMIN_VLAN);
+    let vlan_tag = lan_vlan(&network["network"], DEFAULT_LAN_BRIDGE).unwrap_or(DEFAULT_ADMIN_VLAN);
     let admin = UciProfile {
         vlan_tag,
         vpn_slot: allocate_vpn_slot(&cfgs["startwrt"], vlan_tag)?,
@@ -3448,8 +3452,8 @@ pub async fn bootstrap_admin_profile(uci_root: impl AsRef<Path>) -> Result<(), E
 
 /// Corrects the old VLAN-1 record without moving the LAN or VPN allocation.
 pub(crate) fn repair_legacy_admin_vlan(cfgs: &mut Configs) -> bool {
-    let Some(vlan) = lan_vlan(&cfgs["network"], DEFAULT_LAN_BRIDGE)
-        .filter(|&vlan| vlan != DEFAULT_ADMIN_VLAN)
+    let Some(vlan) =
+        lan_vlan(&cfgs["network"], DEFAULT_LAN_BRIDGE).filter(|&vlan| vlan != DEFAULT_ADMIN_VLAN)
     else {
         return false;
     };
@@ -3460,9 +3464,10 @@ pub(crate) fn repair_legacy_admin_vlan(cfgs: &mut Configs) -> bool {
     if recorded_vlan(&sections[index]) != Some(DEFAULT_ADMIN_VLAN) {
         return false;
     }
-    if sections.iter().any(|section| {
-        section.ty() == UciProfile::TY && recorded_vlan(section) == Some(vlan)
-    }) {
+    if sections
+        .iter()
+        .any(|section| section.ty() == UciProfile::TY && recorded_vlan(section) == Some(vlan))
+    {
         tracing::warn!("the LAN rides VLAN {vlan}, which another profile holds; the Admin profile keeps its tag");
         return false;
     }
@@ -8400,6 +8405,54 @@ config dhcp 'guest'
         )
         .unwrap_err();
         assert_eq!(err.kind, ErrorKind::DuplicateVlanTag);
+    }
+
+    #[tokio::test]
+    async fn the_first_filter_keeps_a_tagged_lan_tagged_on_its_ports() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        let network = std::fs::read_to_string(dir.path().join("network"))
+            .unwrap()
+            .replace(
+                "config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '99'\n\n",
+                "",
+            )
+            .replace(
+                "config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '101'\n\n",
+                "",
+            );
+        assert!(
+            !network.contains("bridge-vlan"),
+            "fixture must start without VLAN filtering"
+        );
+        std::fs::write(dir.path().join("network"), network).unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(
+            ctx.uci_root(),
+            &arena,
+            &["startwrt", "network", "firewall", "dhcp", "wireless"],
+        )
+        .await
+        .unwrap();
+
+        create_config(
+            ctx.clone(),
+            &mut cfgs,
+            &profile_with_tag(None),
+            Some("third".into()),
+        )
+        .unwrap();
+
+        let network = cfgs["network"].dump_str();
+        let admin = network
+            .split("config ")
+            .find(|section| {
+                section.starts_with("bridge-vlan") && section.contains("option vlan '99'")
+            })
+            .unwrap();
+        assert!(admin.contains("list ports 'eth0:t'"), "{network}");
+        assert!(network.contains("option device 'br-lan.99'"), "{network}");
     }
 
     #[tokio::test]
