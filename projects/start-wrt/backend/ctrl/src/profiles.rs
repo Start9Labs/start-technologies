@@ -687,7 +687,7 @@ fn lan_forwarding_name(interface: &str, dest_zone: &str) -> String {
     owned_name(interface, &format!("to_{dest}"))
 }
 
-fn upsert_named<'a, T: TypedSection<'a>>(
+pub(crate) fn upsert_named<'a, T: TypedSection<'a>>(
     config: &mut uciedit::Config<'a>,
     name: &str,
     value: &T,
