@@ -142,6 +142,38 @@ describe('MySQL and MariaDB dump restore', () => {
     )
   })
 
+  test('MariaDB restore leaves no passwordless account', async () => {
+    const fake = await runDumpHook(
+      Backups.withMariadbDump<any>({
+        imageId: 'database',
+        dbVolume: 'database',
+        datadir: '/var/lib/mysql',
+        database: 'app',
+        user: 'app',
+        password: 'secret',
+      }),
+      'postRestore',
+    )
+    expect(fake.execFail).toHaveBeenCalledWith(
+      [
+        'mariadb-install-db',
+        '--user=mysql',
+        '--datadir=/var/lib/mysql',
+        '--skip-test-db',
+        '--auth-root-authentication-method=normal',
+      ],
+      { user: 'root', timeout: null },
+    )
+    const sql = grantSql(fake)
+    const drop = sql.indexOf(
+      "DELETE FROM mysql.global_priv WHERE User = 'root' AND Host <> 'localhost'; FLUSH PRIVILEGES;",
+    )
+    expect(drop).toBeGreaterThanOrEqual(0)
+    expect(drop).toBeLessThan(
+      sql.indexOf("CREATE USER IF NOT EXISTS 'root'@'%'"),
+    )
+  })
+
   test.each([
     [
       'MySQL',

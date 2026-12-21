@@ -123,6 +123,10 @@ const sqlString = (s: string) =>
   `'${s.replace(/\\/g, '\\\\').replace(/'/g, "''")}'`
 const sqlIdent = (s: string) => `\`${s.replace(/`/g, '``')}\``
 
+/** `mariadb-install-db` also gives root a passwordless account on loopback and the hostname. */
+const DROP_EXTRA_ROOTS_SQL =
+  "DELETE FROM mysql.global_priv WHERE User = 'root' AND Host <> 'localhost'; FLUSH PRIVILEGES;"
+
 /**
  * SQL run as root on a freshly initialized data directory, before the dump is replayed into it.
  * The `'%'` accounts match what the images create on first start; services connect over TCP, which `'localhost'` never matches.
@@ -838,7 +842,13 @@ export class Backups<M extends T.SDKManifest> implements InitScript {
               timeout: null,
             })
             await sub.execFail(
-              ['mariadb-install-db', '--user=mysql', `--datadir=${datadir}`],
+              [
+                'mariadb-install-db',
+                '--user=mysql',
+                `--datadir=${datadir}`,
+                '--skip-test-db',
+                '--auth-root-authentication-method=normal',
+              ],
               { user: 'root', timeout: null },
             )
             await sub.execFail(['cp', dumpFile, tmpDumpFile], {
@@ -861,7 +871,7 @@ export class Backups<M extends T.SDKManifest> implements InitScript {
                     '-u',
                     'root',
                     '-e',
-                    mysqlGrantSql(database, user, pw),
+                    `${DROP_EXTRA_ROOTS_SQL} ${mysqlGrantSql(database, user, pw)}`,
                   ],
                   { user: 'root' },
                 )
