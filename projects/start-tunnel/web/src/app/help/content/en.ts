@@ -79,7 +79,7 @@ Phones, laptops, and other peers that only connect out; they have no gateway-con
 
 ### Columns
 
-Name, subnet, LAN IPv4, the public address traffic exits from (WAN IPv4), and each device's IPv6. Use a row's menu to edit it, view its WireGuard config, switch its role, or remove it.
+Name, subnet, LAN IPv4, the public address traffic exits from (WAN IPv4), and each device's IPv6. Use a row's menu to edit it, view its WireGuard config, limit the ports it can reach, switch its role, or remove it.
 
 <a href="https://docs.start9.com/start-tunnel/devices.html" target="_blank" rel="noreferrer">Learn more →</a>`,
 
@@ -108,6 +108,14 @@ Which public address this device's outbound traffic leaves from. **Subnet defaul
 Servers only. Let this server manage the tunnel's DNS records, and publish its own ports via PCP/UPnP. On by default — enable only for devices you trust.
 
 <a href="https://docs.start9.com/start-tunnel/devices.html#adding-a-device" target="_blank" rel="noreferrer">Learn more →</a>`,
+
+  '/devices/allowed-ports': `## Allowed Ports
+
+Limit this device to chosen ports on other devices of its subnet. Ports they publish stay reachable, its internet access is unchanged, and other devices can still connect to it.
+
+Add a row for each port it may reach: the **Device**, the **Port**, and **TCP** or **UDP**, then select **Save**. **Remove limit** gives it the whole subnet again. Connections the device already has open stay open until they close.
+
+<a href="https://docs.start9.com/start-tunnel/devices.html#allowed-ports" target="_blank" rel="noreferrer">Learn more →</a>`,
 
   '/devices/config': `## Device Configuration
 

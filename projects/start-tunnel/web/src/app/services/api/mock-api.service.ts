@@ -146,6 +146,20 @@ export class MockApiService extends ApiService {
 
       return null
     },
+    'device.set-allowed-ports': async params => {
+      await pauseFor(1000)
+
+      const patch: ReplaceOperation<T.Tunnel.WgConfig['allowedPorts']>[] = [
+        {
+          op: PatchOp.REPLACE,
+          path: `/wg/subnets/${replaceSlashes(params.subnet)}/clients/${params.ip}/allowedPorts`,
+          value: params.clear ? null : (params.allow ?? []),
+        },
+      ]
+      this.mockRevision(patch)
+
+      return null
+    },
     'device.set-kind': async params => {
       await pauseFor(1000)
 
@@ -587,6 +601,7 @@ export class MockApiService extends ApiService {
           allowDnsInjection: params.kind === 'server',
           allowAutoPortForward: params.kind === 'server',
           wanIp: null,
+          allowedPorts: null,
         },
       },
     ]

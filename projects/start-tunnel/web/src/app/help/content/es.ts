@@ -67,7 +67,7 @@ Teléfonos, portátiles y otros pares que solo se conectan hacia fuera; no tiene
 
 ### Columnas
 
-Nombre, subred, IPv4 de LAN, la dirección pública desde la que sale el tráfico (IPv4 de WAN) y la IPv6 de cada dispositivo. Usa el menú de una fila para editarlo, ver su configuración de WireGuard, cambiar su rol o quitarlo.
+Nombre, subred, IPv4 de LAN, la dirección pública desde la que sale el tráfico (IPv4 de WAN) y la IPv6 de cada dispositivo. Usa el menú de una fila para editarlo, ver su configuración de WireGuard, limitar los puertos a los que llega, cambiar su rol o quitarlo.
 
 <a href="https://docs.start9.com/start-tunnel/devices.html" target="_blank" rel="noreferrer">Más información →</a>`,
 
@@ -96,6 +96,14 @@ Desde qué dirección pública sale el tráfico saliente de este dispositivo. **
 Solo para servidores. Permiten que este servidor gestione los registros DNS del túnel y publique sus propios puertos mediante PCP/UPnP. Activados de forma predeterminada: actívalos solo para dispositivos de confianza.
 
 <a href="https://docs.start9.com/start-tunnel/devices.html#adding-a-device" target="_blank" rel="noreferrer">Más información →</a>`,
+
+  '/devices/allowed-ports': `## Puertos permitidos
+
+Limita este dispositivo a los puertos que elijas en otros dispositivos de su subred. Los puertos que publiquen siguen accesibles. Su acceso a internet no cambia, y los demás dispositivos pueden seguir conectándose a él.
+
+Añade una fila por cada puerto al que pueda llegar: el **Dispositivo**, el **Puerto** y **TCP** o **UDP**, y selecciona **Guardar**. **Quitar límite** le devuelve toda la subred. Las conexiones que el dispositivo ya tenga abiertas siguen abiertas hasta que se cierren.
+
+<a href="https://docs.start9.com/start-tunnel/devices.html#allowed-ports" target="_blank" rel="noreferrer">Más información →</a>`,
 
   '/devices/config': `## Configuración del dispositivo
 

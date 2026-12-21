@@ -5251,12 +5251,47 @@ auth.local-logout-unnecessary:
   fr_FR: "La déconnexion est inutile lorsque le cookie d'authentification local est utilisé."
   pl_PL: "Wylogowanie nie jest potrzebne podczas korzystania z lokalnego pliku cookie uwierzytelniania."
 
+tunnel.api.allowed-port-syntax:
+  en_US: "Expected IP:PORT or IP:PORT/udp"
+  de_DE: "Erwartet wird IP:PORT oder IP:PORT/udp"
+  es_ES: "Se esperaba IP:PORT o IP:PORT/udp"
+  fr_FR: "Format attendu : IP:PORT ou IP:PORT/udp"
+  pl_PL: "Oczekiwano IP:PORT lub IP:PORT/udp"
+
+tunnel.api.allowed-ports-all:
+  en_US: "all"
+  de_DE: "alle"
+  es_ES: "todos"
+  fr_FR: "tous"
+  pl_PL: "wszystkie"
+
+tunnel.api.allowed-ports-none:
+  en_US: "none"
+  de_DE: "keine"
+  es_ES: "ninguno"
+  fr_FR: "aucun"
+  pl_PL: "brak"
+
+tunnel.api.allowed-ports-required:
+  en_US: "List at least one allowed port, or clear the limit"
+  de_DE: "Geben Sie mindestens einen erlaubten Port an oder heben Sie die Beschränkung auf"
+  es_ES: "Indique al menos un puerto permitido o quite el límite"
+  fr_FR: "Indiquez au moins un port autorisé ou supprimez la limite"
+  pl_PL: "Podaj co najmniej jeden dozwolony port lub usuń ograniczenie"
+
 tunnel.api.endpoint-required:
   en_US: 'WAN IP %{wan_ip} is not public; supply --endpoint <HOST> with the address the device uses to reach this tunnel server'
   de_DE: 'Die WAN-IP %{wan_ip} ist nicht öffentlich; geben Sie mit --endpoint <HOST> die Adresse an, über die das Gerät diesen Tunnelserver erreicht'
   es_ES: 'La IP WAN %{wan_ip} no es pública; indique con --endpoint <HOST> la dirección que usa el dispositivo para llegar a este servidor de túnel'
   fr_FR: 'L’IP WAN %{wan_ip} n’est pas publique ; indiquez avec --endpoint <HOST> l’adresse utilisée par l’appareil pour joindre ce serveur de tunnel'
   pl_PL: 'Adres IP WAN %{wan_ip} nie jest publiczny; podaj za pomocą --endpoint <HOST> adres, którego urządzenie używa do połączenia z tym serwerem tunelu'
+
+tunnel.api.invalid-allowed-port:
+  en_US: "%{port} is not a port on another device of this subnet"
+  de_DE: "%{port} ist kein Port eines anderen Geräts in diesem Subnetz"
+  es_ES: "%{port} no es un puerto de otro dispositivo de esta subred"
+  fr_FR: "%{port} n'est pas un port d'un autre appareil de ce sous-réseau"
+  pl_PL: "%{port} nie jest portem innego urządzenia w tej podsieci"
 
 tunnel.api.invalid-endpoint:
   en_US: 'Enter an IPv4 address, IPv6 address, or DNS name without a scheme, port, or path'
@@ -5677,6 +5712,13 @@ help.arg.allow-partial-backup:
   es_ES: "Dejar el medio montado incluso si backupfs falla al montar"
   fr_FR: "Laisser le média monté même si backupfs échoue à monter"
   pl_PL: "Pozostaw nośnik zamontowany nawet jeśli backupfs nie może się zamontować"
+
+help.arg.allowed-port:
+  en_US: "A port the device may connect to, as IP:PORT for TCP or IP:PORT/udp; repeat for more"
+  de_DE: "Ein Port, zu dem das Gerät eine Verbindung herstellen darf, als IP:PORT für TCP oder IP:PORT/udp; für weitere wiederholen"
+  es_ES: "Un puerto al que el dispositivo puede conectarse, como IP:PORT para TCP o IP:PORT/udp; repítalo para añadir más"
+  fr_FR: "Un port auquel l'appareil peut se connecter, sous la forme IP:PORT pour TCP ou IP:PORT/udp ; à répéter pour en ajouter"
+  pl_PL: "Port, z którym urządzenie może się łączyć, jako IP:PORT dla TCP lub IP:PORT/udp; powtórz, aby dodać kolejne"
 
 help.arg.architecture:
   en_US: "Target CPU architecture (e.g. x86_64, aarch64)"
@@ -7050,6 +7092,13 @@ help.arg.registry-default-locale:
   es_ES: "Configuración regional a la que recurren los textos propios del registro, como en_US"
   fr_FR: "Paramètre régional de repli pour les textes propres au registre, par exemple en_US"
   pl_PL: "Ustawienia regionalne, do których wracają własne teksty rejestru, np. en_US"
+
+help.arg.clear-allowed-ports:
+  en_US: "Remove the limit, so the device can reach its whole subnet"
+  de_DE: "Die Beschränkung aufheben, sodass das Gerät sein gesamtes Subnetz erreicht"
+  es_ES: "Quitar el límite para que el dispositivo pueda acceder a toda su subred"
+  fr_FR: "Supprimer la limite pour que l'appareil puisse joindre tout son sous-réseau"
+  pl_PL: "Usuń ograniczenie, aby urządzenie miało dostęp do całej podsieci"
 
 help.arg.clear-registry-default-locale:
   en_US: "Remove the registry default locale"
@@ -8804,6 +8853,13 @@ about.install-package:
   es_ES: "Instalar un paquete"
   fr_FR: "Installer un package"
   pl_PL: "Zainstaluj pakiet"
+
+about.limit-device-to-allowed-ports:
+  en_US: "Limit a device to listed ports on other devices of its subnet"
+  de_DE: "Ein Gerät auf bestimmte Ports anderer Geräte in seinem Subnetz beschränken"
+  es_ES: "Limitar un dispositivo a los puertos indicados de otros dispositivos de su subred"
+  fr_FR: "Limiter un appareil aux ports indiqués d'autres appareils de son sous-réseau"
+  pl_PL: "Ogranicz urządzenie do wskazanych portów innych urządzeń w jego podsieci"
 
 about.list-addresses-for-host:
   en_US: "List addresses for a host"

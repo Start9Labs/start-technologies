@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
 use std::str::FromStr;
 
@@ -13,14 +14,15 @@ use crate::db::model::public::NetworkInterfaceType;
 use crate::net::dns_update::rfc2136::InjectedRecord;
 use crate::net::forward::nft_rule;
 use crate::net::port_map::server::GatewayBackend;
-use crate::net::transport::Transport;
+use crate::net::transport::{Transport, TransportProtocol};
 use crate::prelude::*;
 use crate::tunnel::context::TunnelContext;
 use crate::tunnel::db::{DnsRecordEntry, PortForward, TunnelDatabase};
 use crate::tunnel::forward::address::ForwardAddress;
 use crate::tunnel::forward::pinhole;
 use crate::tunnel::wg::{
-    DnsConfig, WIREGUARD_INTERFACE_NAME, WgClientKind, WgConfig, WgSubnetClients, WgSubnetConfig,
+    AllowedPort, DnsConfig, WIREGUARD_INTERFACE_NAME, WgClientKind, WgConfig, WgSubnetClients,
+    WgSubnetConfig,
 };
 use crate::tunnel::wg6;
 use crate::util::serde::{HandlerExtSerde, display_serializable};
@@ -267,9 +269,20 @@ pub fn device_api<C: Context>() -> ParentHandler<C> {
                     }
 
                     let mut table = Table::new();
-                    table.add_row(row![bc => "NAME", "IP", "PUBLIC KEY"]);
+                    table.add_row(row![bc => "NAME", "IP", "PUBLIC KEY", "ALLOWED PORTS"]);
                     for (ip, config) in res.clients.0 {
-                        table.add_row(row![config.name, ip, config.key.verifying_key()]);
+                        let allowed = match config.allowed_ports {
+                            None => t!("tunnel.api.allowed-ports-all").to_string(),
+                            Some(ports) if ports.is_empty() => {
+                                t!("tunnel.api.allowed-ports-none").to_string()
+                            }
+                            Some(ports) => ports
+                                .iter()
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                        };
+                        table.add_row(row![config.name, ip, config.key.verifying_key(), allowed]);
                     }
 
                     print_table(&table)?;
@@ -322,6 +335,14 @@ pub fn device_api<C: Context>() -> ParentHandler<C> {
                 .with_metadata("sync_db", Value::Bool(true))
                 .no_display()
                 .with_about("about.promote-or-demote-device-kind")
+                .with_call_remote::<CliContext>(),
+        )
+        .subcommand(
+            "set-allowed-ports",
+            from_fn_async(set_allowed_ports)
+                .with_metadata("sync_db", Value::Bool(true))
+                .no_display()
+                .with_about("about.limit-device-to-allowed-ports")
                 .with_call_remote::<CliContext>(),
         )
 }
@@ -451,6 +472,83 @@ pub async fn set_device_kind(
         crate::tunnel::forward::clear_for_peer(&ctx, ip, false).await?;
     }
     Ok(())
+}
+
+pub(crate) fn parse_allowed_port(value: &str) -> Result<AllowedPort, String> {
+    let (target, protocol) = match value.rsplit_once('/') {
+        None => (value, TransportProtocol::Tcp),
+        Some((target, "tcp")) => (target, TransportProtocol::Tcp),
+        Some((target, "udp")) => (target, TransportProtocol::Udp),
+        Some(_) => return Err(t!("tunnel.api.allowed-port-syntax").to_string()),
+    };
+    let target = target
+        .parse()
+        .map_err(|_| t!("tunnel.api.allowed-port-syntax").to_string())?;
+    Ok(AllowedPort { target, protocol })
+}
+
+#[derive(Deserialize, Serialize, Parser, VisitFields)]
+#[group(skip)]
+#[serde(rename_all = "camelCase")]
+pub struct SetAllowedPortsParams {
+    subnet: Ipv4Net,
+    ip: Ipv4Addr,
+    #[arg(long, value_name = "IP:PORT[/udp]", help = "help.arg.allowed-port", value_parser = parse_allowed_port)]
+    #[serde(default)]
+    allow: Vec<AllowedPort>,
+    #[arg(long, help = "help.arg.clear-allowed-ports", conflicts_with = "allow")]
+    #[serde(default)]
+    clear: bool,
+}
+
+rpc_toolkit::reflect_ts!(SetAllowedPortsParams);
+rpc_toolkit::ts_export!(SetAllowedPortsParams, namespaces = ["tunnel"]);
+
+pub async fn set_allowed_ports(
+    ctx: TunnelContext,
+    SetAllowedPortsParams {
+        subnet,
+        ip,
+        allow,
+        clear,
+    }: SetAllowedPortsParams,
+) -> Result<(), Error> {
+    if clear == !allow.is_empty() {
+        return Err(Error::new(
+            eyre!("{}", t!("tunnel.api.allowed-ports-required")),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    ctx.db
+        .mutate(|db| {
+            let clients = db
+                .as_wg_mut()
+                .as_subnets_mut()
+                .as_idx_mut(&subnet)
+                .or_not_found(&subnet)?
+                .as_clients_mut();
+            if let Some(port) = allow.iter().find(|p| {
+                *p.target.ip() == ip
+                    || p.target.port() == 0
+                    || clients.as_idx(p.target.ip()).is_none()
+            }) {
+                return Err(Error::new(
+                    eyre!(
+                        "{}",
+                        t!("tunnel.api.invalid-allowed-port", port = port.to_string())
+                    ),
+                    ErrorKind::InvalidRequest,
+                ));
+            }
+            clients
+                .as_idx_mut(&ip)
+                .or_not_found(&ip)?
+                .as_allowed_ports_mut()
+                .ser(&(!clear).then(|| allow.iter().copied().collect::<BTreeSet<_>>()))
+        })
+        .await
+        .result?;
+    ctx.resync_subnet_forward().await
 }
 
 pub fn dns_api<C: Context>() -> ParentHandler<C> {
@@ -1081,13 +1179,23 @@ pub async fn remove_device(
     crate::tunnel::forward::clear_for_peer(&ctx, ip, false).await?;
     let gc = ctx
         .update_wireguard(move |db| {
-            db.as_wg_mut()
+            let clients = db
+                .as_wg_mut()
                 .as_subnets_mut()
                 .as_idx_mut(&subnet)
                 .or_not_found(&subnet)?
-                .as_clients_mut()
-                .remove(&ip)?
-                .or_not_found(&ip)?;
+                .as_clients_mut();
+            clients.remove(&ip)?.or_not_found(&ip)?;
+            clients.mutate(|clients| {
+                for ports in clients
+                    .0
+                    .values_mut()
+                    .filter_map(|d| d.allowed_ports.as_mut())
+                {
+                    ports.retain(|p| *p.target.ip() != ip);
+                }
+                Ok(())
+            })?;
             db.gc_forwards()
         })
         .await?;
@@ -2019,6 +2127,20 @@ pub async fn list_http_redirects(ctx: TunnelContext) -> Result<Vec<HttpRedirectS
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn allowed_ports_parse_and_print_as_ip_port_protocol() {
+        for (input, shown) in [
+            ("10.59.0.2:443", "10.59.0.2:443/tcp"),
+            ("10.59.0.2:443/tcp", "10.59.0.2:443/tcp"),
+            ("10.59.0.2:53/udp", "10.59.0.2:53/udp"),
+        ] {
+            assert_eq!(parse_allowed_port(input).unwrap().to_string(), shown);
+        }
+        for bad in ["10.59.0.2", "10.59.0.2:53/sctp", "device:443", "[::1]:443"] {
+            assert!(parse_allowed_port(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn names_reject_control_characters_blanks_and_overlong_input() {

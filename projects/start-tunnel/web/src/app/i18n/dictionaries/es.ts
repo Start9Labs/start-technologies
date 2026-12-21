@@ -147,6 +147,15 @@ const es: Record<number, string> = {
   142: 'Rotar claves',
   143: '¿Rotar claves?',
   144: 'Todos los pares se desconectan brevemente mientras StartTunnel aplica el cambio. Este dispositivo seguirá desconectado hasta que importe su nueva configuración. Se conservan sus puertos publicados y pinholes.',
+  145: 'Puertos permitidos',
+  146: 'Este dispositivo solo puede conectarse a otros dispositivos de su subred a través de los puertos indicados aquí y de los que publiquen. Su acceso a internet no cambia.',
+  147: 'Puerto permitido',
+  148: 'Puerto',
+  149: 'Añadir puerto',
+  150: 'Quitar límite',
+  151: 'Introduce un puerto del 1 al 65535',
+  152: 'TCP',
+  153: 'UDP',
 }
 
 export default es
