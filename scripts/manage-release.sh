@@ -2022,7 +2022,7 @@ generated_sections() {
             if [ "${#apks[@]}" -gt 0 ]; then
                 echo "$WRT_PACKAGES_HEADING"
                 echo
-                echo "For a 64-bit ARM router already running OpenWrt 25.12 or newer, the \`startwrt-*.apk\` packages are attached to this release, one per OpenWrt package architecture. The [install guide](${WRT_PACKAGES_GUIDE}) says which one a router takes."
+                echo "For a 64-bit ARM or x86 router already running OpenWrt 25.12 or newer, the \`startwrt-*.apk\` packages are attached to this release, one per OpenWrt package architecture. The [install guide](${WRT_PACKAGES_GUIDE}) says which one a router takes."
                 echo
             fi
             mapfile -t imgs < <(wrt_images)

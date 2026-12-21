@@ -98,10 +98,10 @@ jobs:
           path: target/riscv64gc-unknown-linux-musl/release/startwrt
           retention-days: 14
 
-  # The apk packages for stock OpenWrt routers: the aarch64 binary, packaged by
-  # the pinned upstream OpenWrt SDK once per package architecture. A release
-  # takes them from the dispatch that deployed its images, so that run keeps
-  # them for 90 days. Pull requests build them when they touch the packages'
+  # The apk packages for stock OpenWrt routers: the aarch64 and x86_64 binaries,
+  # packaged by the pinned upstream OpenWrt SDK once per package architecture. A
+  # release takes them from the dispatch that deployed its images, so that run
+  # keeps them for 90 days. Pull requests build them when they touch the packages'
   # inputs beyond the Rust and web sources (WRT_APK_PATHS); `compile` covers the Rust.
   apk:
     name: Build OpenWrt packages
