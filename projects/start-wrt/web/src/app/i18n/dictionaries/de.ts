@@ -190,7 +190,6 @@ export default {
   192: 'Do',
   193: 'Di',
   194: 'Gerät wird aktualisiert',
-  195: 'Upload',
   196: 'WAN-Einstellungen angewendet',
   197: 'Mi',
   198: 'Woche',
@@ -627,4 +626,6 @@ export default {
   677: 'Vorschau der Übernahme konnte nicht geladen werden',
   678: 'Beim Bestätigen ändert sich die LAN-Adresse, daher bricht diese Verbindung ab. Verbinden Sie sich danach erneut mit dem Netzwerk und öffnen Sie die unten stehende Adresse.',
   679: 'Der Router hat die Änderungen nicht vollständig angewendet. Prüfen Sie sie erneut und bestätigen Sie dann.',
+  721: 'Heruntergeladen',
+  722: 'Hochgeladen',
 } satisfies i18n
