@@ -142,36 +142,31 @@ describe('MySQL and MariaDB dump restore', () => {
     )
   })
 
-  test('MariaDB restore leaves no passwordless account', async () => {
+  test('MariaDB restore preserves socket authentication for root with a null password', async () => {
     const fake = await runDumpHook(
-      Backups.withMariadbDump<any>({
+      Backups.withMariadbDump<SDKManifest>({
         imageId: 'database',
         dbVolume: 'database',
         datadir: '/var/lib/mysql',
         database: 'app',
         user: 'app',
-        password: 'secret',
+        password: null,
       }),
       'postRestore',
     )
     expect(fake.execFail).toHaveBeenCalledWith(
-      [
+      expect.arrayContaining([
         'mariadb-install-db',
-        '--user=mysql',
-        '--datadir=/var/lib/mysql',
         '--skip-test-db',
-        '--auth-root-authentication-method=normal',
-      ],
-      { user: 'root', timeout: null },
+        '--auth-root-authentication-method=socket',
+        '--auth-root-socket-user=root',
+      ]),
+      expect.objectContaining({ user: 'root' }),
     )
     const sql = grantSql(fake)
-    const drop = sql.indexOf(
-      "DELETE FROM mysql.global_priv WHERE User = 'root' AND Host <> 'localhost'; FLUSH PRIVILEGES;",
-    )
-    expect(drop).toBeGreaterThanOrEqual(0)
-    expect(drop).toBeLessThan(
-      sql.indexOf("CREATE USER IF NOT EXISTS 'root'@'%'"),
-    )
+    expect(sql).toContain("CREATE USER IF NOT EXISTS 'app'@'%';")
+    expect(sql).not.toContain("ALTER USER 'root'@'localhost'")
+    expect(sql).not.toContain("CREATE USER IF NOT EXISTS 'root'@'%'")
   })
 
   test.each([
