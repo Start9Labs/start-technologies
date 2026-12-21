@@ -384,8 +384,7 @@ pub fn remove_main_end(cfgs: &mut Configs, access_point: &str) -> Result<(), Err
     }
     let ty = peer_type(&interface);
     cfgs["network"].sections.retain(|s| {
-        s.ty() != ty
-            && !(s.ty() == "interface" && s.name().as_deref() == Some(interface.as_str()))
+        s.ty() != ty && !(s.ty() == "interface" && s.name().as_deref() == Some(interface.as_str()))
     });
     let rule_id = wireguard_rule_section_name(&interface);
     let rule_name = wireguard_rule_name(&interface);
