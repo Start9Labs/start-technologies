@@ -190,7 +190,6 @@ export default {
   192: 'jue',
   193: 'mar',
   194: 'Actualizando el dispositivo',
-  195: 'Subida',
   196: 'Configuración WAN aplicada',
   197: 'mié',
   198: 'Semana',
@@ -627,4 +626,6 @@ export default {
   677: 'No se pudo cargar la vista previa de la adopción',
   678: 'Al confirmar cambia la dirección LAN, por lo que esta conexión se perderá. Después, vuelva a conectarse a la red y abra la dirección de abajo.',
   679: 'El router no terminó de aplicar los cambios. Revíselos de nuevo y luego confirme.',
+  721: 'Descargado',
+  722: 'Subido',
 } satisfies i18n

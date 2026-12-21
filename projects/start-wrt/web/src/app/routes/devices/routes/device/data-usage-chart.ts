@@ -76,8 +76,8 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
       </div>
     } @else {
       <div class="chart-legend">
-        <span tuiStatus="#3b82f6">{{ 'Download' | i18n }}</span>
-        <span tuiStatus="#10b981">{{ 'Upload' | i18n }}</span>
+        <span tuiStatus="#3b82f6">{{ 'Downloaded' | i18n }}</span>
+        <span tuiStatus="#10b981">{{ 'Uploaded' | i18n }}</span>
       </div>
       <tui-axes
         [axisXLabels]="xLabels()"
