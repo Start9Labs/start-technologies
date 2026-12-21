@@ -10,18 +10,22 @@ StartWRT can be installed as a package on a router already running stock upstrea
 - A router running **stock upstream OpenWrt 25.12 or newer** (the `apk` package manager — older opkg-based releases are not supported)
 - An **aarch64** (64-bit ARM) or **x86_64** (64-bit x86) device — for example anything on OpenWrt's `mediatek/filogic` target, such as the GL.iNet Flint 2, or a PC on its `x86/64` target
 - SSH access to the router
-- The StartWRT package for your router's package architecture, downloaded from the StartWRT release on [GitHub](https://github.com/Start9Labs/start-technologies/releases). `cat /etc/apk/arch` on the router prints the architecture — `aarch64_cortex-a53` on the Flint 2, which takes `startwrt-…_aarch64_cortex-a53.apk`, and `x86_64` on an x86 router, which takes `startwrt-…_x86_64.apk`
+- Internet access on the router: StartWRT installs from Start9's package feed, and its dependencies from OpenWrt's
 
 ## Install
 
-1.  Copy the package to the router and install it:
+1.  Over SSH (`ssh root@192.168.1.1`), add Start9's package feed and its signing key, then install StartWRT:
 
     ```
-    scp -O startwrt-<version>-<build>_<architecture>.apk root@192.168.1.1:/tmp/startwrt.apk
-    ssh root@192.168.1.1 'apk add --allow-untrusted /tmp/startwrt.apk'
+    wget -O /etc/apk/keys/startwrt.pem https://startwrt-images.nyc3.cdn.digitaloceanspaces.com/apk/stable/startwrt.pem
+    echo "https://startwrt-images.nyc3.cdn.digitaloceanspaces.com/apk/stable/$(cat /etc/apk/arch)/packages.adb" > /etc/apk/repositories.d/startwrt.list
+    apk update
+    apk add startwrt
     ```
 
-    `-O` makes `scp` use the protocol OpenWrt's SSH server supports. Dependencies (SmartDNS, WireGuard, and others) are installed automatically from your router's normal OpenWrt package feeds, so the router needs internet access during the install. `--allow-untrusted` is required because the package is not signed by a key your router already trusts.
+    `apk` checks the feed against that key, and refuses it signed by any other. Dependencies (SmartDNS, WireGuard, and others) are installed automatically from your router's normal OpenWrt package feeds.
+
+    Each StartWRT release also attaches the packages to its [GitHub release](https://github.com/Start9Labs/start-technologies/releases), one per package architecture: `cat /etc/apk/arch` names the one your router takes. Installing a downloaded package with `apk add --allow-untrusted startwrt-…_<architecture>.apk` skips the feed and its signature check, and leaves the router without the feed to update from.
 
 1.  The install moves LuCI behind StartWRT (so StartWRT can answer on port 80) and starts StartWRT in **guest mode**: it is not managing anything yet. LuCI keeps serving at the router's usual address — `http://192.168.1.1` or `http://openwrt.lan` on a default setup — exactly as before.
 
@@ -145,22 +149,24 @@ Your board's radio definitions are kept, apart from the off switch moved under [
 
 ## Updating
 
-Registry-based OTA updates do not apply in this install mode — the [Updating](updating.md) flow is for Start9 firmware images, and StartWRT will not offer one here: a firmware update would flash a different device's image onto your board. To update, install the newer package the same way:
+Registry-based OTA updates do not apply in this install mode — the [Updating](updating.md) flow is for Start9 firmware images, and StartWRT will not offer one here: a firmware update would flash a different device's image onto your board. To update, upgrade the package from Start9's feed:
 
 ```
-scp -O startwrt-<new version>-<build>_<architecture>.apk root@192.168.1.1:/tmp/startwrt.apk
-ssh root@192.168.1.1 'apk add --allow-untrusted /tmp/startwrt.apk'
+apk update
+apk upgrade startwrt
 ```
 
 Your configuration is preserved; the adopt step recognizes an already-adopted router and only repairs anything missing. If a requirement above no longer holds, for example because a firewall rule added since admits SSH from the WAN, the repair changes nothing and `startwrt-cli adopt --dry-run` lists the conflict; StartWRT keeps managing the router.
 
 ## OpenWrt firmware upgrades
 
-An OpenWrt `sysupgrade` keeps your configuration (the install lists StartWRT's state files in `/etc/sysupgrade.conf`) but **removes installed packages**, StartWRT included — this is how OpenWrt package management works on all squashfs devices. The kept configuration has LuCI listening only on the router itself, behind StartWRT, so until StartWRT is back the router has no web interface, and on an adopted router whose profiles use custom DNS servers, devices get no DNS answers. Reinstall the package over SSH, the same way as the first install:
+An OpenWrt `sysupgrade` keeps your configuration (the install lists StartWRT's state files in `/etc/sysupgrade.conf`) but **removes installed packages**, StartWRT included — this is how OpenWrt package management works on all squashfs devices. The kept configuration has LuCI listening only on the router itself, behind StartWRT, so until StartWRT is back the router has no web interface, and on an adopted router whose profiles use custom DNS servers, devices get no DNS answers. The upgrade removes Start9's feed and key with the package, so reinstall over SSH the same way as the [first install](#install):
 
 ```
-scp -O startwrt-<version>-<build>_<architecture>.apk root@192.168.1.1:/tmp/startwrt.apk
-ssh root@192.168.1.1 'apk add --allow-untrusted /tmp/startwrt.apk'
+wget -O /etc/apk/keys/startwrt.pem https://startwrt-images.nyc3.cdn.digitaloceanspaces.com/apk/stable/startwrt.pem
+echo "https://startwrt-images.nyc3.cdn.digitaloceanspaces.com/apk/stable/$(cat /etc/apk/arch)/packages.adb" > /etc/apk/repositories.d/startwrt.list
+apk update
+apk add startwrt
 ```
 
 Your settings are picked up as-is.

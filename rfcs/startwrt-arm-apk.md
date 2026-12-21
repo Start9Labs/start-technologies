@@ -193,7 +193,7 @@ last.
 - **SmartDNS service name.** Firmware images and stock sideloads use
   `/etc/init.d/startwrt-smartdns`.
 
-### Feed + publishing — deferred
+### Feed + publishing
 
 Descoped for now (2026-08-19): no feed infrastructure, no CI matrix, no
 publishing pipeline in this iteration. Testing and dev iteration use
@@ -211,6 +211,17 @@ production promotion via `manage-release.sh`), plus the `compile` job in
 `.github/workflows/start-wrt.yaml` becoming an arch matrix — with the
 coupled-changes rules honored (workflow `paths:` ↔ `build.mk`; workflow
 publish constants ↔ `manage-release.sh`).
+
+Decided 2026-12-21: the signed feed follows that channel pattern. CI's
+release dispatch signs each build's packages with a CI key into
+`apk/beta/` of the StartWRT bucket; `manage-release.sh feed` signs the
+release's packages with the production key into `apk/stable/`. Each
+architecture has its own directory and `packages.adb`, and every package
+installs the production public key in `/etc/apk/keys` and its architecture's
+stable index in `/etc/apk/repositories.d`, so `apk upgrade` updates a router.
+No package trusts the CI key: a beta tester adds it. Packages from CI carry
+the run number as their release (`1.6.0-r<run>`), so a rebuilt version
+upgrades its predecessor.
 
 ### Docs + changelog
 

@@ -155,6 +155,14 @@ jobs:
         env:
           SCCACHE_GHA_ENABLED: on
           SCCACHE_GHA_VERSION: 0
+          # A later build of the same version then upgrades this one.
+          STARTWRT_PKG_RELEASE: ${{ github.run_number }}
+
+      - name: Check the packages sign into a feed
+        run: |
+          key="$RUNNER_TEMP/throwaway.key.pem"
+          openssl ecparam -name prime256v1 -genkey -noout -out "$key"
+          projects/start-wrt/build/apk-feed.sh "$key" "$RUNNER_TEMP/feed" results/startwrt-*.apk
 
       # Mirrors build.mk's STARTWRT_APK_PREFIX: startwrt-<version>-<githash7>_<architecture>.apk.
       - uses: ./.github/actions/upload-each
@@ -313,6 +321,7 @@ jobs:
             /package.json
             /.prettierrc.json
             projects/start-wrt/backend/ctrl/Cargo.toml
+            projects/start-wrt/build/
             projects/start-wrt/release-notes/*
             projects/start-wrt/changelog/*
             scripts/
@@ -387,6 +396,40 @@ jobs:
             "$GITHUB_WORKSPACE/scripts/s3-put-once.sh" "$file" "$S3_BUCKET/v$VERSION/$file" || status=1
           done
           exit "$status"
+
+      # The packages, signed with the CI key into the beta feed beside the stable one
+      # (build.mk's STARTWRT_FEED_URL). No package trusts that key; a beta tester
+      # adds it. manage-release.sh's `feed` signs releases with the production key.
+      - name: Download packages
+        if: needs.apk.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: startwrt-*.apk
+          merge-multiple: true
+          path: packages/
+
+      - name: Restore the OpenWrt SDK download
+        if: needs.apk.result == 'success'
+        uses: actions/cache/restore@v4
+        with:
+          path: projects/start-wrt/sdk/dl
+          key: openwrt-sdk-${{ hashFiles('projects/start-wrt/build/openwrt-sdk-version') }}
+
+      - name: Publish the beta feed
+        if: needs.apk.result == 'success'
+        env:
+          APK_KEY: ${{ secrets.STARTWRT_APK_BETA_KEY }}
+          FORCE_OVERWRITE: ${{ github.event.inputs.force-overwrite == 'true' }}
+        run: |
+          if [ -z "$APK_KEY" ]; then
+            echo "::error::The STARTWRT_APK_BETA_KEY secret is unset."
+            exit 1
+          fi
+          key="$RUNNER_TEMP/startwrt-apk-beta.key.pem"
+          (umask 077; printf '%s\n' "$APK_KEY" > "$key")
+          trap 'rm -f "$key"' EXIT
+          projects/start-wrt/build/apk-feed.sh "$key" "$RUNNER_TEMP/feed" packages/startwrt-*.apk
+          scripts/s3-put-apk-feed.sh "$RUNNER_TEMP/feed" "$S3_BUCKET/apk/beta"
 
       # `registry os asset add` rejects a write whose blake3 differs from the one
       # already committed to that platform slot, so re-indexing a version that

@@ -739,3 +739,151 @@ cmd_create_gh_release`,
   assert.ok(!actions[2].includes(PACKAGES[0]), stderr)
   assert.ok(actions[3].includes('release-notes.json'), stderr)
 })
+
+// A key pair as openssl writes it, under the test's own directory.
+function keyPair(t, name) {
+  const dir = mkdtempSync(join(tmpdir(), 'wrt-feed-key-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const key = join(dir, `${name}.key.pem`)
+  const gen = spawnSync('openssl', [
+    'ecparam',
+    '-name',
+    'prime256v1',
+    '-genkey',
+    '-noout',
+    '-out',
+    key,
+  ])
+  assert.equal(gen.status, 0, String(gen.stderr))
+  const pub = spawnSync('openssl', ['ec', '-in', key, '-pubout'], {
+    encoding: 'utf8',
+  })
+  assert.equal(pub.status, 0, pub.stderr)
+  return { key, pub: pub.stdout }
+}
+
+// A tree that builds packages, trusting the given feed key when there is one.
+function feedTree(t, pub) {
+  const { repo, git } = history(t, BUILDS_PACKAGES)
+  if (pub !== undefined) {
+    const files = join(repo, 'projects/start-wrt/package/startwrt/files')
+    mkdirSync(files, { recursive: true })
+    writeFileSync(join(files, 'startwrt.pem'), pub)
+    git('add', '.')
+    git('commit', '-qm', 'feed key')
+  }
+  const sha = git('rev-parse', 'HEAD').stdout.trim()
+  const packages = ARCHES.split(' ').map(
+    arch => `startwrt-1.6.0-${sha.slice(0, 7)}_${arch}.apk`,
+  )
+  return { repo, sha, packages }
+}
+
+const FEED_STUBS = `
+wrt_sign_feed() { echo "sign $1 \${*:3}" >&2; mkdir -p "$2"; }
+wrt_upload_feed() { echo "upload $2" >&2; }`
+
+test('a release publishes its feed between promoting the images and signing', t => {
+  const { status, stdout, stderr } = release(t, [], 'release_steps')
+  assert.equal(status, 0, stderr)
+  assert.match(stdout, /\bindex feed sign\b/)
+})
+
+test('a tree whose packages trust no feed key publishes none and needs none', t => {
+  const { repo } = feedTree(t)
+  const { status, stdout, stderr } = release(
+    t,
+    [],
+    `REPO_ROOT=${repo}${FEED_STUBS}
+cmd_feed
+wrt_feed_published && echo published`,
+  )
+  assert.equal(status, 0, stderr)
+  assert.match(stdout, /Skipping feed/)
+  assert.match(stdout, /^published$/m)
+  assert.doesNotMatch(stderr, /sign|upload/)
+})
+
+test('only the key the packages trust signs their feed', t => {
+  const trusted = keyPair(t, 'trusted')
+  const other = keyPair(t, 'other')
+  const { repo, packages } = feedTree(t, trusted.pub)
+  for (const [key, message] of [
+    [other.key, /is not the key start-wrt\/v1\.6\.0's packages trust/],
+    [join(tmpdir(), 'no-such-key.pem'), /No feed signing key at/],
+  ]) {
+    const { status, stderr } = release(
+      t,
+      packages,
+      `REPO_ROOT=${repo}${FEED_STUBS}
+STARTWRT_APK_KEY=${key}
+cmd_feed`,
+    )
+    assert.notEqual(status, 0)
+    assert.match(stderr, message)
+    assert.doesNotMatch(stderr, /^(sign|upload) /m)
+  }
+  const { status, stderr, dir } = release(
+    t,
+    packages,
+    `REPO_ROOT=${repo}${FEED_STUBS}
+STARTWRT_APK_KEY=${trusted.key}
+cmd_feed`,
+  )
+  assert.equal(status, 0, stderr)
+  assert.match(
+    stderr,
+    new RegExp(
+      `^sign ${trusted.key} ${packages.map(p => join(dir, p)).join(' ')}$`,
+      'm',
+    ),
+  )
+  assert.match(stderr, /^upload s3:\/\/startwrt-images\/apk\/stable$/m)
+})
+
+test('the feed waits for every package of the release', t => {
+  const { key, pub } = keyPair(t, 'trusted')
+  const { repo, packages } = feedTree(t, pub)
+  const { status, stderr } = release(
+    t,
+    packages.slice(1),
+    `REPO_ROOT=${repo}${FEED_STUBS}
+STARTWRT_APK_KEY=${key}
+cmd_feed`,
+  )
+  assert.notEqual(status, 0)
+  assert.match(stderr, new RegExp(`${packages[0]} is missing; run pull first`))
+  assert.doesNotMatch(stderr, /^(sign|upload) /m)
+})
+
+test('the feed counts as published once every architecture lists the version', t => {
+  const { pub } = keyPair(t, 'trusted')
+  const { repo } = feedTree(t, pub)
+  const [a53, generic] = ARCHES.split(' ')
+  for (const [indexes, published] of [
+    [{ [a53]: 'x1.6.0-r9x', [generic]: 'x1.6.0-r9x' }, true],
+    [{ [a53]: 'x1.6.0-r9x', [generic]: 'x1.5.0-r3x' }, false],
+    [{ [a53]: 'x1.6.0-r9x' }, false],
+  ]) {
+    const cases = Object.entries(indexes)
+      .map(
+        ([arch, body]) =>
+          `*/apk/stable/${arch}/packages.adb) echo '${body}' ;;`,
+      )
+      .join('\n    ')
+    const { status, stdout, stderr } = release(
+      t,
+      [],
+      `REPO_ROOT=${repo}
+curl() {
+  case "$2" in
+    ${cases}
+    *) return 22 ;;
+  esac
+}
+if wrt_feed_published; then echo published; else echo unpublished; fi`,
+    )
+    assert.equal(status, 0, stderr)
+    assert.equal(stdout.trim(), published ? 'published' : 'unpublished')
+  }
+})
