@@ -17,6 +17,11 @@ use crate::CtrlContext;
 
 pub const DEFAULT_LAN_BRIDGE: &str = "br-lan";
 
+/// The VLAN a bridge's VLAN device names: 5 for `br-lan.5` on `br-lan`.
+pub(crate) fn bridge_vlan(device: &str, bridge: &str) -> Option<u16> {
+    device.strip_prefix(bridge)?.strip_prefix('.')?.parse().ok()
+}
+
 /// Find the LAN bridge device in the network config.
 /// Prefers the device named `br-lan`; falls back to any bridge.
 pub fn find_lan_bridge(cfgs: &Configs) -> Result<Option<NetworkDevice>, Error> {
@@ -450,7 +455,7 @@ pub async fn set<C: CtrlContext>(
                     // profiles) because set_config rewrites every
                     // bridge-vlan section on br-lan: netifd then tears
                     // down and rebuilds the entire bridge VLAN filter
-                    // table.  During that window wlan0's VLAN 1
+                    // table.  During that window wlan0's Admin VLAN
                     // membership briefly disappears and packets between
                     // WiFi clients and br-lan are dropped — including
                     // this RPC's response if we blocked here.
@@ -758,18 +763,19 @@ fn set_config(
     }
 
     let has_trunk = layout.values().any(|p| p.trunk);
-    let lan_uses_vlan1 = cfgs["network"].sections.iter().any(|section| {
+    let admin = profiles::admin_vlan(&cfgs["startwrt"]);
+    let lan_on_admin_vlan = cfgs["network"].sections.iter().any(|section| {
         section.name().as_deref() == Some("lan")
             && section
                 .get::<NetworkInterface>()
-                .is_ok_and(|iface| iface.device == format!("{}.1", bridge.name))
+                .is_ok_and(|iface| iface.device == format!("{}.{admin}", bridge.name))
     });
-    // VLAN 1 stays while `lan` uses its VLAN device, even after the last trunk
-    // or non-Admin profile is gone: dropping it would strand the gateway.
+    // The Admin VLAN stays while `lan` uses its VLAN device, even after the last
+    // trunk or other profile is gone: dropping it would strand the gateway.
     let needs_vlan_filtering =
-        has_trunk || lan_uses_vlan1 || lookup.list().iter().any(|p| p.vlan_tag != 1);
+        has_trunk || lan_on_admin_vlan || lookup.list().iter().any(|p| p.vlan_tag != admin);
     if has_trunk {
-        profiles::attach_lan_to_vlan1(cfgs, &bridge.name)?;
+        profiles::attach_lan_to_vlan(cfgs, &bridge.name, admin)?;
     }
 
     for profile in lookup.list() {
@@ -784,7 +790,7 @@ fn set_config(
             }
             let assigned = port.profile.as_ref() == Some(profile);
             let default_to_admin =
-                needs_vlan_filtering && port.profile.is_none() && profile.vlan_tag == 1;
+                needs_vlan_filtering && port.profile.is_none() && profile.vlan_tag == admin;
             if assigned || default_to_admin {
                 ports.push(crate::trunk::member(port_name, false));
             }
@@ -792,9 +798,9 @@ fn set_config(
 
         // Non-ethernet bridge ports (WiFi, etc.) need a VLAN assignment when
         // filtering is active, otherwise `network reload` ejects them from the
-        // bridge.  Place them in VLAN 1 (the admin VLAN), matching the behavior
-        // of ensure_vlan_filtering() and profiles::create_config().
-        if profile.vlan_tag == 1 && needs_vlan_filtering {
+        // bridge.  Place them in the Admin VLAN, matching the behavior of
+        // ensure_vlan_filtering() and profiles::create_config().
+        if profile.vlan_tag == admin && needs_vlan_filtering {
             for port_name in &non_ethernet_ports {
                 ports.push(NetworkVlanPort {
                     port: port_name.clone(),
@@ -805,11 +811,11 @@ fn set_config(
 
         let vlan = profile.vlan_tag;
         // Only a flat bridge, with `lan` on the bridge itself, skips an empty
-        // VID-1 section. Once filtering is on, that section is what keeps the
-        // Admin VLAN on the bridge: it carries the router's own `br-lan.1`
+        // Admin section. Once filtering is on, that section is what keeps the
+        // Admin VLAN on the bridge: it carries the router's own LAN device
         // and the Admin SSID, whose AP ports hostapd attaches at runtime and
         // which never appear in `ethernet.ports`.
-        if ports.is_empty() && vlan == 1 && !needs_vlan_filtering {
+        if ports.is_empty() && vlan == admin && !needs_vlan_filtering {
             continue;
         }
         cfgs["network"].append(
@@ -1797,6 +1803,108 @@ config interface 'wan'
             after.ports["eth1"].profile.as_ref().unwrap().interface,
             "lan",
             "unassigned port should default to admin profile"
+        );
+    }
+
+    /// Admin on VLAN 10 of br-lan, as adoption keeps a tagged stock LAN, with
+    /// a Wi-Fi port on the bridge.
+    fn setup_tagged_admin(dir: &std::path::Path) {
+        setup_basic(dir);
+        let rewrite = |name: &str, edits: &[(&str, &str)]| {
+            let path = dir.join(name);
+            let mut text = std::fs::read_to_string(&path).unwrap();
+            for (from, to) in edits {
+                assert!(text.contains(from), "{name}: {from}");
+                text = text.replacen(from, to, 1);
+            }
+            std::fs::write(path, text).unwrap();
+        };
+        rewrite(
+            "startwrt",
+            &[("option vlan_tag '1'\n", "option vlan_tag '10'\n")],
+        );
+        rewrite(
+            "network",
+            &[
+                (
+                    "\tlist ports 'eth1'\n",
+                    "\tlist ports 'eth1'\n\tlist ports 'wlan0'\n",
+                ),
+                ("option vlan '1'\n", "option vlan '10'\n"),
+                ("'br-lan.1'", "'br-lan.10'"),
+            ],
+        );
+    }
+
+    async fn bridge_vlan_members(dir: &std::path::Path) -> BTreeMap<u16, Vec<String>> {
+        let arena = Arena::new();
+        let cfgs = parse_all(dir, &arena, &["network"]).await.unwrap();
+        let mut members = BTreeMap::new();
+        cfgs["network"]
+            .try_each(|_, vlan: NetworkBridgeVlan| {
+                assert!(vlan
+                    .ports
+                    .iter()
+                    .all(|p| p.tagging == Some(NetworkVlanPortTagging::PRIMARY)));
+                members.insert(
+                    vlan.vlan,
+                    vlan.ports.into_iter().map(|p| p.port).collect::<Vec<_>>(),
+                );
+                Ok::<_, Error>(())
+            })
+            .unwrap();
+        members
+    }
+
+    #[tokio::test]
+    async fn set_keeps_unassigned_and_wifi_ports_on_a_tagged_admin_vlan() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_tagged_admin(dir.path());
+        let ctx = TestContext(dir.path().to_path_buf());
+
+        set(
+            ctx.clone(),
+            DeserializeStdin(Ethernet {
+                wan_ipv6: false,
+                wan_port: None,
+                ports: BTreeMap::from([
+                    (
+                        "eth0".into(),
+                        Port {
+                            profile: Some(ProfileIdOpt {
+                                fullname: None,
+                                interface: Some("guest".into()),
+                                vlan_tag: None,
+                            }),
+                            trunk: false,
+                        },
+                    ),
+                    (
+                        "eth1".into(),
+                        Port {
+                            profile: None,
+                            trunk: false,
+                        },
+                    ),
+                ]),
+            }),
+        )
+        .await
+        .unwrap();
+
+        let network = std::fs::read_to_string(dir.path().join("network")).unwrap();
+        assert!(network.contains("option device 'br-lan.10'"), "{network}");
+        assert_eq!(
+            bridge_vlan_members(dir.path()).await,
+            BTreeMap::from([
+                (3, vec!["eth0".to_owned()]),
+                (10, vec!["eth1".to_owned(), "wlan0".to_owned()]),
+            ])
+        );
+        let after = get(ctx).await.unwrap();
+        assert_eq!(
+            after.ports["eth1"].profile.as_ref().unwrap().interface,
+            "lan"
         );
     }
 

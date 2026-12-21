@@ -17,7 +17,7 @@ use uciedit::{
 };
 
 use crate::dns::{self, DnsServer};
-use crate::ethernet::find_lan_bridge;
+use crate::ethernet::{find_lan_bridge, DEFAULT_LAN_BRIDGE};
 use crate::invoke::Invoke;
 use crate::prelude::*;
 use crate::system::UciPreferences;
@@ -1398,7 +1398,7 @@ async fn reapply_schedules_after_reload() {
 }
 
 /// When the first bridge-vlan is about to be created on a bridge, we must also create
-/// a VLAN 1 entry with all existing bridge ports. Once VLAN filtering is active, any
+/// an Admin VLAN entry with all existing bridge ports. Once VLAN filtering is active, any
 /// port without an explicit VLAN entry loses all traffic.
 fn ensure_vlan_filtering(cfgs: &mut Configs, bridge_name: &str) -> Result<(), Error> {
     let has_any = cfgs["network"].sections.iter().any(|s| {
@@ -1423,12 +1423,13 @@ fn ensure_vlan_filtering(cfgs: &mut Configs, bridge_name: &str) -> Result<(), Er
         .next()
         .unwrap_or_default();
 
-    // Create VLAN 1 with all bridge ports as PRIMARY (untagged + PVID)
+    let admin = admin_vlan(&cfgs["startwrt"]);
+    // All bridge ports join the Admin VLAN as PRIMARY (untagged + PVID).
     if !bridge_ports.is_empty() {
         cfgs["network"].append(
             &NetworkBridgeVlan {
                 device: bridge_name.to_string(),
-                vlan: 1,
+                vlan: admin,
                 ports: bridge_ports
                     .into_iter()
                     .map(|port| NetworkVlanPort {
@@ -1441,16 +1442,20 @@ fn ensure_vlan_filtering(cfgs: &mut Configs, bridge_name: &str) -> Result<(), Er
         )?;
     }
 
-    attach_lan_to_vlan1(cfgs, bridge_name)
+    attach_lan_to_vlan(cfgs, bridge_name, admin)
 }
 
-/// Moves the `lan` interface from the bare bridge onto its VLAN 1 device,
-/// where a filtering bridge delivers the Admin VLAN.
-pub(crate) fn attach_lan_to_vlan1(cfgs: &mut Configs, bridge_name: &str) -> Result<(), Error> {
+/// Moves the `lan` interface from the bare bridge onto the bridge's device for
+/// a VLAN, where a filtering bridge delivers it.
+pub(crate) fn attach_lan_to_vlan(
+    cfgs: &mut Configs,
+    bridge_name: &str,
+    vlan: u16,
+) -> Result<(), Error> {
     for section in &mut cfgs["network"].sections {
         if let Ok(mut iface) = section.get::<NetworkInterface>() {
             if section.name().as_deref() == Some("lan") && iface.device == bridge_name {
-                iface.device = format!("{bridge_name}.1");
+                iface.device = format!("{bridge_name}.{vlan}");
                 section.set(&iface)?;
             }
         }
@@ -1790,7 +1795,7 @@ fn set_config<C: CtrlContext>(
         let bridge_name = found_bridge
             .as_ref()
             .ok_or_else(|| Error::new(eyre!("missing LAN bridge"), ErrorKind::MissingLanBridge))?;
-        // Transition to VLAN filtering: ensure VLAN 1 exists for existing bridge ports
+        // Transition to VLAN filtering: ensure the Admin VLAN exists for existing bridge ports
         ensure_vlan_filtering(cfgs, bridge_name)?;
         let has_bridge_vlan = cfgs["network"].sections.iter().any(|s| {
             s.get::<NetworkBridgeVlan>()
@@ -2106,7 +2111,7 @@ fn create_config(
             },
             Some(&interface),
         )?;
-        // Transition to VLAN filtering: ensure VLAN 1 exists for existing bridge ports
+        // Transition to VLAN filtering: ensure the Admin VLAN exists for existing bridge ports
         ensure_vlan_filtering(cfgs, &found_bridge)?;
         // Create the bridge-vlan so br-lan.<vlan> can exist; only trunks are members
         let ports = crate::trunk::trunk_ports(cfgs, &found_bridge, &profile_vlans(&ctx, cfgs)?)?
@@ -3372,7 +3377,33 @@ pub(crate) fn admin_allows_unrestricted_wan(startwrt: &uciedit::Config<'_>) -> R
     Ok(outbound == DEFAULT_WAN_ZONE && matches!(profile.wan_access(), WanAccess::All))
 }
 
-/// Registers the LAN as Admin in `startwrt` alone. An existing LAN owner stays unchanged.
+fn recorded_vlan(section: &Section<'_>) -> Option<u16> {
+    section.option("vlan_tag")?.parse().ok()
+}
+
+/// The Admin profile's VLAN, else 1.
+pub(crate) fn admin_vlan(startwrt: &uciedit::Config<'_>) -> u16 {
+    startwrt
+        .sections
+        .iter()
+        .find(|section| owns_admin_lan(section))
+        .and_then(recorded_vlan)
+        .unwrap_or(1)
+}
+
+/// The VLAN of the LAN bridge that the `lan` interface rides; 1 on the bare bridge.
+fn lan_vlan(network: &uciedit::Config<'_>) -> u16 {
+    network
+        .sections
+        .iter()
+        .find(|section| section.name().as_deref() == Some(crate::lan::LAN_INTERFACE))
+        .and_then(|section| section.option("device"))
+        .and_then(|device| crate::ethernet::bridge_vlan(&device, DEFAULT_LAN_BRIDGE))
+        .unwrap_or(1)
+}
+
+/// Registers the LAN as Admin in `startwrt` alone, on the VLAN the LAN rides.
+/// An existing LAN owner stays unchanged.
 pub async fn bootstrap_admin_profile(uci_root: impl AsRef<Path>) -> Result<(), Error> {
     let uci_root = uci_root.as_ref();
     let arena = Arena::new();
@@ -3380,10 +3411,37 @@ pub async fn bootstrap_admin_profile(uci_root: impl AsRef<Path>) -> Result<(), E
     if cfgs["startwrt"].sections.iter().any(owns_admin_lan) {
         return Ok(());
     }
-    cfgs["startwrt"].append(&default_admin_profile(), Some(crate::lan::LAN_INTERFACE))?;
+    let network = parse_all(uci_root, &arena, &["network"]).await?;
+    let admin = UciProfile {
+        vlan_tag: lan_vlan(&network["network"]),
+        ..default_admin_profile()
+    };
+    cfgs["startwrt"].append(&admin, Some(crate::lan::LAN_INTERFACE))?;
     cfgs["startwrt"].append(&UciPreferences::default(), Some("preferences"))?;
     dump_all(uci_root, cfgs).await?;
     Ok(())
+}
+
+/// Records the VLAN the LAN rides on the Admin profile, unless another
+/// profile holds that tag. Changes no other setting.
+pub(crate) fn admin_on_lan_vlan(cfgs: &mut Configs) -> Result<bool, Error> {
+    let vlan = lan_vlan(&cfgs["network"]);
+    let sections = &cfgs["startwrt"].sections;
+    let Some(admin) = sections.iter().position(owns_admin_lan) else {
+        return Ok(false);
+    };
+    if recorded_vlan(&sections[admin]) == Some(vlan) {
+        return Ok(false);
+    }
+    let held = sections.iter().enumerate().any(|(i, section)| {
+        i != admin && section.ty() == UciProfile::TY && recorded_vlan(section) == Some(vlan)
+    });
+    if held {
+        tracing::warn!("the LAN rides VLAN {vlan}, which another profile holds; the Admin profile keeps its tag");
+        return Ok(false);
+    }
+    cfgs["startwrt"].sections[admin].set_option("vlan_tag", &vlan.to_string());
+    Ok(true)
 }
 
 /// Stores the LAN Access mode of every profile saved before the mode was
@@ -4305,6 +4363,109 @@ config dhcp 'iot'
             .unwrap();
         let after = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
         assert!(after.contains("option remote_access 'never'"), "{after}");
+    }
+
+    #[tokio::test]
+    async fn bootstrap_registers_admin_on_the_vlan_the_lan_rides() {
+        for (device, vlan) in [("br-lan", 1), ("br-lan.1", 1), ("br-lan.10", 10)] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("startwrt"), "").unwrap();
+            std::fs::write(
+                dir.path().join("network"),
+                format!(
+                    "config interface 'lan'\n\toption device '{device}'\n\toption proto 'static'\n"
+                ),
+            )
+            .unwrap();
+            bootstrap_admin_profile(dir.path()).await.unwrap();
+            let after = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
+            assert!(
+                after.contains(&format!("option vlan_tag '{vlan}'\n")),
+                "{device}: {after}"
+            );
+        }
+    }
+
+    const TAGGED_LAN_STARTWRT: &str = "\
+config profile 'lan'
+\toption fullname 'Admin'
+\toption interface 'lan'
+\toption vlan_tag '1'
+\toption outbound 'wan'
+\toption lan_access 'all'
+
+config profile 'guest'
+\toption fullname 'Guest'
+\toption interface 'guest'
+\toption vlan_tag '101'
+";
+
+    async fn admin_on_lan_vlan_for(device: &str, startwrt: &str) -> (bool, String) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("network"),
+            format!("config interface 'lan'\n\toption device '{device}'\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("startwrt"), startwrt).unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
+            .await
+            .unwrap();
+        let changed = admin_on_lan_vlan(&mut cfgs).unwrap();
+        (changed, cfgs["startwrt"].dump_str())
+    }
+
+    #[tokio::test]
+    async fn the_admin_profile_takes_the_lans_tag_and_nothing_else_changes() {
+        let (changed, after) = admin_on_lan_vlan_for("br-lan.10", TAGGED_LAN_STARTWRT).await;
+        assert!(changed);
+        assert_eq!(
+            after,
+            TAGGED_LAN_STARTWRT.replacen("option vlan_tag '1'\n", "option vlan_tag '10'\n", 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_admin_profile_already_on_the_lans_vlan_is_left_alone() {
+        for (device, startwrt) in [
+            ("br-lan", TAGGED_LAN_STARTWRT.to_owned()),
+            ("br-lan.1", TAGGED_LAN_STARTWRT.to_owned()),
+            (
+                "br-lan.10",
+                TAGGED_LAN_STARTWRT.replacen("vlan_tag '1'", "vlan_tag '10'", 1),
+            ),
+        ] {
+            let (changed, after) = admin_on_lan_vlan_for(device, &startwrt).await;
+            assert!(!changed, "{device}");
+            assert_eq!(after, startwrt, "{device}");
+        }
+    }
+
+    #[test]
+    fn the_admin_vlan_is_the_lan_owners_tag_else_1() {
+        let tagged = |tag: &str| {
+            TAGGED_LAN_STARTWRT.replacen("vlan_tag '1'", &format!("vlan_tag '{tag}'"), 1)
+        };
+        for (startwrt, vlan) in [
+            (String::new(), 1),
+            (tagged("1"), 1),
+            (tagged("10"), 10),
+            (tagged("one"), 1),
+        ] {
+            let arena = Arena::new();
+            let config = uciedit::Config::parse_str(&arena, &startwrt).unwrap();
+            assert_eq!(admin_vlan(&config), vlan, "{startwrt}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tag_another_profile_holds_is_not_given_to_admin() {
+        let (changed, after) = admin_on_lan_vlan_for("br-lan.101", TAGGED_LAN_STARTWRT).await;
+        assert!(!changed);
+        assert_eq!(after, TAGGED_LAN_STARTWRT);
+        let (changed, _) = admin_on_lan_vlan_for("br-lan.10", "").await;
+        assert!(!changed, "no profile owns the LAN");
     }
 
     #[tokio::test]

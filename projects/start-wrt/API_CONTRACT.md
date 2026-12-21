@@ -2587,7 +2587,9 @@ session (the router's root password), and a StartWRT firmware image refuses both
 with `InvalidRequest`. Neither has a CLI subcommand of its own: `startwrt-cli
 adopt [--dry-run] [--resolve-conflicts]` runs the same adopt in its own process,
 then restarts the daemon. Guest mode keeps LuCI on plain HTTP; adoption turns on
-the HTTP→HTTPS redirect. For the LuCI proxy, the package enforces uhttpd's RFC1918
+the HTTP→HTTPS redirect. A LAN on a VLAN of `br-lan` stays there, and the Admin
+profile records that VLAN's ID; device placement, port forwards, the
+router-advertisement guard and Ethernet saves take Admin's VLAN from that record. For the LuCI proxy, the package enforces uhttpd's RFC1918
 filter against the original connection addresses.
 
 ### `adopt.status`

@@ -61,6 +61,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::StoreVpnClientMtus,
     Migration::RouteVpnChainsByParent,
     Migration::ScopeIpv6Names,
+    Migration::AdminProfileOnLanVlan,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -112,6 +113,9 @@ enum Migration {
     /// Earlier images had odhcpd write its DHCPv6 names where every profile's
     /// dnsmasq instance reads them.
     ScopeIpv6Names,
+    /// Earlier releases registered the Admin profile on VLAN 1 when adoption
+    /// kept the LAN on another VLAN of `br-lan`.
+    AdminProfileOnLanVlan,
 }
 
 impl Migration {
@@ -146,6 +150,7 @@ impl Migration {
             Migration::StoreVpnClientMtus => store_vpn_client_mtus(root).await,
             Migration::RouteVpnChainsByParent => route_vpn_chains_by_parent(root).await,
             Migration::ScopeIpv6Names => scope_ipv6_names(root).await,
+            Migration::AdminProfileOnLanVlan => admin_profile_on_lan_vlan(root).await,
         }
     }
 
@@ -176,6 +181,7 @@ impl Migration {
             | Migration::StoreVpnClientMtus
             | Migration::RouteVpnChainsByParent
             | Migration::ScopeIpv6Names => false,
+            Migration::AdminProfileOnLanVlan => true,
         }
     }
 
@@ -229,6 +235,7 @@ impl Migration {
             Migration::ScopeIpv6Names => {
                 "serve each device's IPv6 name only to profiles that can reach it"
             }
+            Migration::AdminProfileOnLanVlan => "keep the Admin profile on the VLAN the LAN uses",
         }
     }
 }
@@ -758,6 +765,15 @@ async fn name_profile_firewall_sections(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+async fn admin_profile_on_lan_vlan(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt"]).await?;
+    if crate::profiles::admin_on_lan_vlan(&mut cfgs)? {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
 async fn store_vpn_client_mtus(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt"]).await?;
@@ -1209,7 +1225,28 @@ config forwarding
         run(dir.path()).await.unwrap();
         assert_eq!(record(&dir), current());
         assert_eq!(wan_ipv6(&dir), None);
-        assert!(MIGRATIONS.iter().all(|m| !m.on_package_installs()));
+        assert!(!Migration::PppoeWanIpv6.on_package_installs());
+    }
+
+    #[tokio::test]
+    async fn an_adopted_package_install_keeps_admin_on_its_tagged_lan() {
+        let dir = router(Some(&pending(Migration::AdminProfileOnLanVlan)), true);
+        crate::adopt::stage_package(dir.path());
+        write(
+            &dir,
+            "etc/config/network",
+            "config interface 'lan'\n\toption device 'br-lan.10'\n\toption proto 'static'\n",
+        );
+        write(
+            &dir,
+            "etc/config/startwrt",
+            "config install 'install'\n\toption mode 'apk'\n\toption adopted '1'\n\n\
+             config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '1'\n",
+        );
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), current());
+        let startwrt = read(&dir, "etc/config/startwrt");
+        assert!(startwrt.contains("option vlan_tag '10'\n"), "{startwrt}");
     }
 
     #[tokio::test]
