@@ -1834,6 +1834,8 @@ struct Wifi {
     passwords: Vec<Password>,
 }
 // Response: Wifi
+// A router whose wireless config declares no radio has no radios, no passwords
+// and an empty `ssid`. A radio without an access point is `CorruptedWifi`.
 ```
 
 ### `wifi.set`
@@ -1858,6 +1860,8 @@ struct WifiSetResult {
     /// `DeviceLeavingProfile` (see ethernet.set).
     leaving_profile: Vec<DeviceLeavingProfile>,  // `leavingProfile`
 }
+// A router without a radio refuses every request, preview included, with
+// `InvalidRequest` before anything is written.
 // Backend: a profile losing its last WiFi password is "vacated"; its WiFi devices
 // (matched by current profile, since per-SSID mapping isn't available) move off
 // that subnet. A preview applies nothing and returns those with a reservation or
