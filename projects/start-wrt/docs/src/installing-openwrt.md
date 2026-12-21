@@ -25,7 +25,7 @@ StartWRT can be installed as a package on a router already running stock upstrea
 
     `apk` checks the feed against that key, and refuses it signed by any other. Dependencies (SmartDNS, WireGuard, and others) are installed automatically from your router's normal OpenWrt package feeds.
 
-    Each StartWRT release also attaches the packages to its [GitHub release](https://github.com/Start9Labs/start-technologies/releases), one per package architecture: `cat /etc/apk/arch` names the one your router takes. Installing a downloaded package with `apk add --allow-untrusted startwrt-…_<architecture>.apk` skips the feed and its signature check, and leaves the router without the feed to update from.
+    Each StartWRT release also attaches the packages to its [GitHub release](https://github.com/Start9Labs/start-technologies/releases), one per package architecture: `cat /etc/apk/arch` names the one your router takes. Installing a downloaded package with `apk add --allow-untrusted startwrt-…_<architecture>.apk` skips the signature check for that install; the package still adds Start9's feed and key, which later updates come from.
 
 1.  The install moves LuCI behind StartWRT (so StartWRT can answer on port 80) and starts StartWRT in **guest mode**: it is not managing anything yet. LuCI keeps serving at the router's usual address — `http://192.168.1.1` or `http://openwrt.lan` on a default setup — exactly as before.
 
@@ -52,14 +52,14 @@ startwrt-cli adopt --resolve-conflicts  # apply, replacing the listed conflicts 
 
 The root password is also StartWRT's login. When the root account has none, `startwrt-cli adopt` run from a terminal asks you to set one (at least 12 characters) before it applies.
 
-To skip guest mode entirely — take the router over during the install — set the opt-in before installing:
+To skip guest mode entirely — take the router over during the install — set the opt-in before `apk add startwrt` in the first step:
 
 ```
 touch /etc/config/startwrt
 uci set startwrt.install=install
 uci set startwrt.install.auto_adopt=1
 uci commit startwrt
-apk add --allow-untrusted /tmp/startwrt.apk
+apk add startwrt
 ```
 
 The setting applies to that one install. When the router has a conflict or its root account has no password, the install stays in guest mode, and the setup screen or `startwrt-cli adopt` finishes it.
