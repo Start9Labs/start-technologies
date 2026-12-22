@@ -4401,7 +4401,11 @@ config wifi-iface 'default_radio0'
             .to_string()
             .contains("set the main router's Wi-Fi country"));
 
-        std::fs::write(&wireless, format!("{radio}\toption country 'US'\n\n{iface}")).unwrap();
+        std::fs::write(
+            &wireless,
+            format!("{radio}\toption country 'US'\n\n{iface}"),
+        )
+        .unwrap();
         require_access_point_policy(ctx).await.unwrap();
     }
 
