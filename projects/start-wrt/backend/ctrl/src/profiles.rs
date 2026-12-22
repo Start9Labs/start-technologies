@@ -693,17 +693,36 @@ fn lan_forwarding_name(interface: &str, dest_zone: &str) -> String {
     owned_name(interface, &format!("to_{dest}"))
 }
 
+/// UCI section names share a namespace across types.
+fn named_section_index<'a, T: TypedSection<'a>>(
+    config: &uciedit::Config<'a>,
+    name: &str,
+) -> Result<Option<usize>, Error> {
+    let Some((index, section)) = config
+        .sections
+        .iter()
+        .enumerate()
+        .find(|(_, s)| s.name().as_deref() == Some(name))
+    else {
+        return Ok(None);
+    };
+    let ty = section.ty();
+    if !T::is_type(&ty) {
+        return Err(Error::new(
+            eyre!("UCI section {name:?} already exists with type {ty:?}"),
+            ErrorKind::Duplicate,
+        ));
+    }
+    Ok(Some(index))
+}
+
 pub(crate) fn upsert_named<'a, T: TypedSection<'a>>(
     config: &mut uciedit::Config<'a>,
     name: &str,
     value: &T,
 ) -> Result<(), Error> {
-    match config
-        .sections
-        .iter_mut()
-        .find(|s| T::is_type(&s.ty()) && s.name().as_deref() == Some(name))
-    {
-        Some(section) => section.set(value)?,
+    match named_section_index::<T>(config, name)? {
+        Some(index) => config.sections[index].set(value)?,
         None => config.append(value, Some(name))?,
     }
     Ok(())
@@ -725,7 +744,7 @@ fn reconcile_owned<'a, T: TypedSection<'a>>(
     let mut cursor = config.sections.iter().position(|s| owned(s) || wanted(s));
     config.sections.retain(|s| !owned(s) || wanted(s));
     for (name, value) in desired {
-        let found = config.sections.iter().position(|s| named(s, name));
+        let found = named_section_index::<T>(config, name)?;
         cursor = Some(match (found, cursor) {
             (Some(index), Some(cursor)) if index < cursor => {
                 let mut section = config.sections.remove(index);
@@ -2701,24 +2720,26 @@ pub(crate) fn rewrite_routing(
 
     let octets = profile.gateway_ip.octets();
     let network_addr = format!("{}.{}.{}.0/24", octets[0], octets[1], octets[2]);
-    cfgs["network"].append(
+    upsert_named(
+        &mut cfgs["network"],
+        &local_route,
         &NetworkRoute {
             interface: profile.id.interface.clone(),
             target: network_addr.clone(),
             table: Some(table),
             ..Default::default()
         },
-        Some(&local_route),
     )?;
 
-    cfgs["network"].append(
+    upsert_named(
+        &mut cfgs["network"],
+        &rule,
         &NetworkRule {
             src: Some(network_addr),
             lookup: Some(table),
             priority: Some(VPN_ROUTING_PRIORITY),
             ..Default::default()
         },
-        Some(&rule),
     )?;
 
     // 5b. IPv6 policy routing. Installed for EVERY VPN-routed profile (mirrors
@@ -2744,7 +2765,9 @@ pub(crate) fn rewrite_routing(
     //     netifd matches `in: <logical_iface>` against logical interface names
     //     (iprule.c:194) and substitutes the kernel netdev at install time
     //     (iprule.c:134), so we pass the profile interface name directly.
-    cfgs["network"].append(
+    upsert_named(
+        &mut cfgs["network"],
+        &local6_rule,
         &NetworkRule6 {
             in_iface: Some(profile.id.interface.clone()),
             lookup: Some(254), // main
@@ -2752,16 +2775,16 @@ pub(crate) fn rewrite_routing(
             priority: Some(VPN_ROUTING_V6_LOCAL_PRIORITY),
             ..Default::default()
         },
-        Some(&local6_rule),
     )?;
-    cfgs["network"].append(
+    upsert_named(
+        &mut cfgs["network"],
+        &rule6,
         &NetworkRule6 {
             in_iface: Some(profile.id.interface.clone()),
             lookup: Some(table),
             priority: Some(VPN_ROUTING_PRIORITY),
             ..Default::default()
         },
-        Some(&rule6),
     )?;
 
     // 6. DNAT-return marking: replies to inbound port-forwarded connections must
@@ -2809,7 +2832,9 @@ pub(crate) fn append_fail_closed_defaults(
     carries_ipv6: bool,
     names: FailClosedDefaults,
 ) -> Result<(), Error> {
-    cfgs["network"].append(
+    upsert_named(
+        &mut cfgs["network"],
+        names.route,
         &NetworkRoute {
             interface: outbound.to_string(),
             target: "0.0.0.0/0".to_string(),
@@ -2817,9 +2842,10 @@ pub(crate) fn append_fail_closed_defaults(
             table: Some(table),
             ..Default::default()
         },
-        Some(names.route),
     )?;
-    cfgs["network"].append(
+    upsert_named(
+        &mut cfgs["network"],
+        names.block,
         &NetworkRoute {
             interface: "loopback".to_string(),
             target: "0.0.0.0/0".to_string(),
@@ -2828,10 +2854,11 @@ pub(crate) fn append_fail_closed_defaults(
             kind: Some("unreachable".to_string()),
             ..Default::default()
         },
-        Some(names.block),
     )?;
     if carries_ipv6 {
-        cfgs["network"].append(
+        upsert_named(
+            &mut cfgs["network"],
+            names.route6,
             &NetworkRoute6 {
                 interface: outbound.to_string(),
                 target: "::/0".to_string(),
@@ -2839,10 +2866,11 @@ pub(crate) fn append_fail_closed_defaults(
                 table: Some(table),
                 ..Default::default()
             },
-            Some(names.route6),
         )?;
     }
-    cfgs["network"].append(
+    upsert_named(
+        &mut cfgs["network"],
+        names.block6,
         &NetworkRoute6 {
             interface: "loopback".to_string(),
             target: "::/0".to_string(),
@@ -2851,7 +2879,6 @@ pub(crate) fn append_fail_closed_defaults(
             kind: Some("unreachable".to_string()),
             ..Default::default()
         },
-        Some(names.block6),
     )?;
     Ok(())
 }
@@ -6059,6 +6086,45 @@ config dhcp 'lan'
             result.outbound, "wg_test",
             "outbound should persist through set_config"
         );
+    }
+
+    #[tokio::test]
+    async fn profile_save_preserves_network_config_on_a_routing_name_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        let network_path = dir.path().join("network");
+        let mut network = std::fs::read_to_string(&network_path).unwrap();
+        network.push_str(
+            "\nconfig interface 'prt_lan'\n\toption proto 'dhcp'\n\toption device 'eth2'\n",
+        );
+        std::fs::write(&network_path, &network).unwrap();
+        let mut profile: Profile<ProfileIdOpt> = get(
+            ctx.clone(),
+            ProfileIdOpt {
+                fullname: None,
+                interface: Some("lan".into()),
+                vlan_tag: None,
+            },
+        )
+        .await
+        .unwrap()
+        .into();
+        profile.outbound = "wg_test".into();
+
+        let error = set(
+            ctx,
+            DeserializeStdin(ProfileSetRequest {
+                profile,
+                force: false,
+            }),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Duplicate);
+        assert!(error.to_string().contains("prt_lan"));
+        assert_eq!(std::fs::read_to_string(network_path).unwrap(), network);
     }
 
     #[tokio::test]

@@ -604,14 +604,15 @@ pub(crate) fn sync_peer_policy_routes(
     // 4. Add a /32 route for each peer in the policy routing table
     for ip in get_vpn_peer_ips(cfgs, &wg_interface_name) {
         let route_name = format!("{PEER_ROUTE_PREFIX}{profile_interface}_{}", ip.octets()[3]);
-        cfgs["network"].append(
+        profiles::upsert_named(
+            &mut cfgs["network"],
+            &route_name,
             &NetworkRoute {
                 interface: wg_interface_name.clone(),
                 target: format!("{}/32", ip),
                 table: Some(table),
                 ..Default::default()
             },
-            Some(&route_name),
         )?;
     }
 
@@ -630,7 +631,9 @@ pub(crate) fn sync_peer_policy_routes(
     //    drops it on the kill-switch). v6 reachability needs no per-table peer
     //    routes (unlike v4's vpr_): the escape rule + the /128-in-main beat any
     //    /64, and no proxy_ndp is needed because the peer lives on a dedicated /64.
-    cfgs["network"].append(
+    profiles::upsert_named(
+        &mut cfgs["network"],
+        &vsl6_name,
         &NetworkRule6 {
             in_iface: Some(wg_interface_name.clone()),
             lookup: Some(254), // main
@@ -638,16 +641,16 @@ pub(crate) fn sync_peer_policy_routes(
             priority: Some(crate::profiles::VPN_ROUTING_V6_LOCAL_PRIORITY),
             ..Default::default()
         },
-        Some(&vsl6_name),
     )?;
-    cfgs["network"].append(
+    profiles::upsert_named(
+        &mut cfgs["network"],
+        &vsr6_name,
         &NetworkRule6 {
             in_iface: Some(wg_interface_name.clone()),
             lookup: Some(table),
             priority: Some(crate::profiles::VPN_ROUTING_PRIORITY),
             ..Default::default()
         },
-        Some(&vsr6_name),
     )?;
 
     Ok(())
@@ -4225,6 +4228,36 @@ config zone
         assert_eq!(vsr6.in_iface.as_deref(), Some("wg_guest"));
         assert_eq!(vsr6.lookup, Some(101), "captures to the per-VLAN table");
         assert_eq!(vsr6.priority, Some(200), "must match prr6_ priority");
+    }
+
+    #[tokio::test]
+    async fn peer_policy_routes_reject_a_name_held_by_another_section_type() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_v6_configs(dir.path());
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
+            .await
+            .unwrap();
+        cfgs["network"]
+            .append(
+                &NetworkRoute {
+                    interface: "lan".into(),
+                    target: "192.0.2.0/24".into(),
+                    ..Default::default()
+                },
+                Some("vsl6_guest"),
+            )
+            .unwrap();
+
+        let error = sync_peer_policy_routes(&mut cfgs, "guest").unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Duplicate);
+        let mut named_sections = cfgs["network"]
+            .sections
+            .iter()
+            .filter(|s| s.name().as_deref() == Some("vsl6_guest"));
+        assert_eq!(named_sections.next().unwrap().ty(), NetworkRoute::TY);
+        assert!(named_sections.next().is_none());
     }
 
     #[tokio::test]
