@@ -146,7 +146,7 @@ const es: Record<number, string> = {
   141: "El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo",
   142: 'Rotar claves',
   143: '¿Rotar claves?',
-  144: 'Todos los pares se desconectan brevemente mientras StartTunnel aplica el cambio. Este dispositivo seguirá desconectado hasta que importe su nueva configuración. Se conservan sus puertos publicados y pinholes.',
+  162: 'Este dispositivo se desconecta hasta que importe su nueva configuración. Se conservan sus puertos publicados y pinholes.',
 }
 
 export default es

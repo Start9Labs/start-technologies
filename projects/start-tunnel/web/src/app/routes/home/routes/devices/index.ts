@@ -454,7 +454,7 @@ export default class Devices {
         label: 'Rotate keys?',
         data: {
           content:
-            'All peers briefly disconnect while StartTunnel applies the change. This device stays disconnected until you import its new config. Its published ports and pinholes are kept.',
+            'This device disconnects until you import its new config. Its published ports and pinholes are kept.',
           yes: 'Rotate keys',
           no: 'Cancel',
         },
