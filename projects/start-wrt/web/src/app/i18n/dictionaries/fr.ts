@@ -627,5 +627,6 @@ export default {
   677: 'Impossible de charger l’aperçu de l’adoption',
   678: 'La confirmation change l’adresse du LAN : cette connexion sera coupée. Ensuite, reconnectez-vous au réseau et ouvrez l’adresse ci-dessous.',
   679: 'Le routeur n’a pas fini d’appliquer les modifications. Vérifiez-les à nouveau, puis confirmez.',
-  680: 'Le routeur n’est pas revenu depuis la mise à jour. Cette page se rechargera dès qu’il répondra.',
+  680: 'Aucune radio Wi-Fi détectée',
+  681: 'Le routeur n’est pas revenu depuis la mise à jour. Cette page se rechargera dès qu’il répondra.',
 } satisfies i18n
