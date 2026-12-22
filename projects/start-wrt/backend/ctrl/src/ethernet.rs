@@ -711,7 +711,11 @@ fn set_config(
 
     let admin = profiles::admin_vlan(&cfgs["startwrt"]);
     let lan_tagged = lan_tagged_on_ports(cfgs, &bridge.name, admin);
-    let profile_vlans = lookup.list().iter().map(|profile| profile.vlan_tag).collect();
+    let profile_vlans = lookup
+        .list()
+        .iter()
+        .map(|profile| profile.vlan_tag)
+        .collect();
     let old_trunks = crate::trunk::trunk_ports(cfgs, &bridge.name, &profile_vlans)?;
     let inherited_admin = lan_bridge_vlans(cfgs)?
         .into_iter()
@@ -833,8 +837,8 @@ fn set_config(
             if assigned {
                 ports.push(crate::trunk::member(port_name, false));
             } else if default_to_admin {
-                let tagged = (lan_tagged && is_wired_port(port_name))
-                    || inherited_admin.contains(port_name);
+                let tagged =
+                    (lan_tagged && is_wired_port(port_name)) || inherited_admin.contains(port_name);
                 ports.push(crate::trunk::member(port_name, tagged));
             }
         }
@@ -853,12 +857,13 @@ fn set_config(
         }
 
         let vlan = profile.vlan_tag;
-        // Only a flat bridge, with `lan` on the bridge itself, skips an empty
-        // Admin section. Once filtering is on, that section is what keeps the
-        // Admin VLAN on the bridge: it carries the router's own LAN device
-        // and the Admin SSID, whose AP ports hostapd attaches at runtime and
-        // which never appear in `ethernet.ports`.
-        if ports.is_empty() && vlan == admin && !needs_vlan_filtering {
+        // A flat bridge, with `lan` on the bridge itself, gets no Admin
+        // section: any section would turn on filtering for its ports alone.
+        // Once filtering is on, that section is what keeps the Admin VLAN on
+        // the bridge: it carries the router's own LAN device and the Admin
+        // SSID, whose AP ports hostapd attaches at runtime and which never
+        // appear in `ethernet.ports`.
+        if vlan == admin && !needs_vlan_filtering {
             continue;
         }
         cfgs["network"].append(
@@ -2055,6 +2060,53 @@ config interface 'wan'
                 ["eth0:t".to_owned(), "eth1:t".to_owned()]
             );
         }
+    }
+
+    #[tokio::test]
+    async fn choosing_admin_on_a_flat_bridge_keeps_it_flat() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("startwrt"),
+            "config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '1'\n",
+        )
+        .unwrap();
+        let network = "config device\n\toption name 'br-lan'\n\toption type 'bridge'\n\tlist ports 'eth0'\n\tlist ports 'eth1'\n\tlist ports 'wlan0'\n\n\
+                       config interface 'lan'\n\toption device 'br-lan'\n\toption proto 'static'\n\toption ipaddr '192.168.1.1/24'\n";
+        std::fs::write(dir.path().join("network"), network).unwrap();
+
+        set(
+            TestContext(dir.path().to_path_buf()),
+            DeserializeStdin(Ethernet {
+                wan_ipv6: false,
+                wan_port: None,
+                ports: BTreeMap::from([
+                    (
+                        "eth0".into(),
+                        Port {
+                            profile: Some(ProfileIdOpt {
+                                fullname: None,
+                                interface: Some("lan".into()),
+                                vlan_tag: None,
+                            }),
+                            trunk: false,
+                        },
+                    ),
+                    (
+                        "eth1".into(),
+                        Port {
+                            profile: None,
+                            trunk: false,
+                        },
+                    ),
+                ]),
+            }),
+        )
+        .await
+        .unwrap();
+
+        let after = std::fs::read_to_string(dir.path().join("network")).unwrap();
+        assert!(!after.contains("bridge-vlan"), "{after}");
+        assert!(after.contains("option device 'br-lan'\n"), "{after}");
     }
 
     #[tokio::test]

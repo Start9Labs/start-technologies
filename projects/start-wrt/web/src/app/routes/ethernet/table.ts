@@ -60,7 +60,8 @@ const TRUNK = ''
             @if (item.wan) {
               -
             } @else {
-              @let selected = item.trunk ? TRUNK : (item.profile?.fullname ?? null);
+              @let selected =
+                item.trunk ? TRUNK : (item.profile?.fullname ?? null);
               <button
                 #model="ngModel"
                 tuiLink

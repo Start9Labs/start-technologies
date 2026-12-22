@@ -8444,7 +8444,8 @@ config dhcp 'guest'
             let mut profile = profile_with_tag(None);
             profile.id.fullname = Some(interface.into());
             profile.gateway_ip = Ipv4Addr::new(192, 168, subnet, 1);
-            let id = create_config(ctx.clone(), &mut cfgs, &profile, Some(interface.into())).unwrap();
+            let id =
+                create_config(ctx.clone(), &mut cfgs, &profile, Some(interface.into())).unwrap();
             let vlan = cfgs["network"]
                 .sections
                 .iter()

@@ -24,8 +24,7 @@ struct TrunkDelegation {
 
 fn recorded(startwrt: &Config<'_>, bridge: &str) -> Result<Option<BTreeSet<String>>, Error> {
     let Some(section) = startwrt.sections.iter().find(|section| {
-        section.name().as_deref() == Some(DELEGATION_SECTION)
-            && section.ty() == TrunkDelegation::TY
+        section.name().as_deref() == Some(DELEGATION_SECTION) && section.ty() == TrunkDelegation::TY
     }) else {
         return Ok(None);
     };

@@ -865,7 +865,9 @@ struct EthernetSetResult {
 // Trunks: a port with `trunk: true` joins every profile's bridge VLAN tagged,
 // including Admin's, and a profile created later joins it too. Carrying the
 // inherited Admin VLAN tagged does not delegate a port. Unassigned ports keep
-// that tagging; an explicit profile assignment makes the port untagged.
+// that tagging; an explicit profile assignment makes the port untagged. On a
+// bridge without VLAN filtering every port is Admin's, and assigning one to
+// Admin writes no bridge VLAN.
 // A trunk turns on bridge VLAN filtering even when Admin is the only profile.
 // A port becoming a trunk is not a profile change (its devices keep the VLAN
 // the switch gives them); a trunk returning to a profile is, and the preview

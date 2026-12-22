@@ -1265,7 +1265,10 @@ config forwarding
                 .unwrap();
             let tags = std::collections::BTreeSet::from([tag]);
             let trunks = crate::trunk::trunk_ports(&cfgs, "br-lan", &tags).unwrap();
-            assert_eq!(trunks, std::collections::BTreeSet::from(["eth0".to_owned()]));
+            assert_eq!(
+                trunks,
+                std::collections::BTreeSet::from(["eth0".to_owned()])
+            );
         }
     }
 
