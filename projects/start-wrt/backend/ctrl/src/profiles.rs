@@ -4257,13 +4257,21 @@ mod tests {
             ),
             ap("Attic", &[("eth0", Some(102))]),
         ];
-        assert!(crate::access_points::replace_port_vlan(&mut registry, 102, None));
+        assert!(crate::access_points::replace_port_vlan(
+            &mut registry,
+            102,
+            None
+        ));
         assert_eq!(
             registry[0].ports,
             ap("", &[("eth0", None), ("eth2", Some(101)), ("eth3", None)]).ports
         );
         assert_eq!(registry[1].ports, ap("", &[("eth0", None)]).ports);
-        assert!(!crate::access_points::replace_port_vlan(&mut registry, 102, None));
+        assert!(!crate::access_points::replace_port_vlan(
+            &mut registry,
+            102,
+            None
+        ));
     }
 
     /// Write a network/dhcp/startwrt fixture, run the config half of the IPv6
