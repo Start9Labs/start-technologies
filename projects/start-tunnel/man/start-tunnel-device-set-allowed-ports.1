@@ -1,0 +1,25 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH start-tunnel-device-set-allowed-ports 1  "set-allowed-ports "
+.SH NAME
+start\-tunnel\-device\-set\-allowed\-ports \- Limit a device to listed ports on other devices of its subnet
+.SH SYNOPSIS
+\fBstart\-tunnel device set\-allowed\-ports\fR [\fB\-\-allow\fR] [\fB\-\-clear\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fISUBNET\fR> <\fIIP\fR>
+.SH DESCRIPTION
+Limit a device to listed ports on other devices of its subnet
+.SH OPTIONS
+.TP
+\fB\-\-allow\fR \fI<IP:PORT[/udp]>\fR
+A port the device may connect to, as IP:PORT for TCP or IP:PORT/udp; repeat for more
+.TP
+\fB\-\-clear\fR
+Remove the limit, so the device can reach its whole subnet
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fISUBNET\fR>
+
+.TP
+<\fIIP\fR>
+

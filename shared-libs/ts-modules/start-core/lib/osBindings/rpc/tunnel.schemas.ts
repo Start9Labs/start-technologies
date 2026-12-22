@@ -864,6 +864,15 @@ export const AddKeyParams: z.ZodObject<{
 }).meta({
   id: 'AddKeyParams',
 })
+export const AllowedPort: z.ZodObject<{
+  target: z.ZodString
+  protocol: typeof TransportProtocol
+}> = /* @__PURE__ */ object({
+  target: z.string(),
+  protocol: TransportProtocol,
+}).meta({
+  id: 'AllowedPort',
+})
 export const ApplyWithPathParams: z.ZodIntersection<
   z.ZodObject<{ path: z.ZodDefault<z.ZodNullable<z.ZodString>> }>,
   typeof ApplyParams
@@ -1260,6 +1269,106 @@ export const UpdatePortForwardLabelParams: z.ZodObject<{
 }).meta({
   id: 'UpdatePortForwardLabelParams',
 })
+export const DumpParams: z.ZodIntersection<
+  z.ZodObject<{ pointer: z.ZodDefault<z.ZodNullable<z.ZodString>> }>,
+  typeof ProjectionParams
+> = /* @__PURE__ */ z
+  .intersection(
+    object({
+      pointer: z
+        .string()
+        .nullable()
+        .default(() => null),
+    }),
+    ProjectionParams,
+  )
+  .meta({
+    id: 'DumpParams',
+  })
+
+/**
+ * Enrolled keys, including ephemeral ones, and the caller's own.
+ */
+export const KeyList: z.ZodObject<{
+  current: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  keys: typeof AuthKeys
+}> = /* @__PURE__ */ object({
+  current: z
+    .string()
+    .nullable()
+    .default(() => null),
+  keys: AuthKeys,
+}).meta({
+  id: 'KeyList',
+  description: "Enrolled keys, including ephemeral ones, and the caller's own.",
+})
+
+/**
+ * Representation of JSON Patch (list of patch operations)
+ */
+export const Patch: z.ZodArray<typeof PatchOperation> = /* @__PURE__ */ z
+  .array(PatchOperation)
+  .meta({
+    id: 'Patch',
+    description: 'Representation of JSON Patch (list of patch operations)',
+  })
+export const SetAllowedPortsParams: z.ZodObject<{
+  subnet: z.ZodString
+  ip: z.ZodString
+  allow: z.ZodDefault<z.ZodArray<typeof AllowedPort>>
+  clear: z.ZodDefault<z.ZodBoolean>
+}> = /* @__PURE__ */ object({
+  subnet: z.string(),
+  ip: z.string(),
+  allow: z.array(AllowedPort).default(() => []),
+  clear: z.boolean().default(() => false),
+}).meta({
+  id: 'SetAllowedPortsParams',
+})
+export const SubscribeParams: z.ZodIntersection<
+  z.ZodObject<{
+    pointer: z.ZodDefault<z.ZodNullable<z.ZodString>>
+    /**
+     * The subscriber's last revision; resumes only within the epoch that reported it.
+     */
+    since: z.ZodDefault<z.ZodNullable<typeof DbCursor>>
+  }>,
+  typeof ProjectionParams
+> = /* @__PURE__ */ z
+  .intersection(
+    object({
+      pointer: z
+        .string()
+        .nullable()
+        .default(() => null),
+      /**
+       * The subscriber's last revision; resumes only within the epoch that reported it.
+       */
+      since: DbCursor.nullable()
+        .default(() => null)
+        .meta({
+          description:
+            "The subscriber's last revision; resumes only within the epoch that reported it.",
+        }),
+    }),
+    ProjectionParams,
+  )
+  .meta({
+    id: 'SubscribeParams',
+  })
+
+/**
+ * Non-empty selected transports, serialized as a sorted, deduplicated array.
+ * A protocol string is accepted as a singleton. Omission selects TCP and UDP.
+ */
+export const Transport: z.ZodCodec<
+  typeof TransportWire,
+  z.ZodArray<typeof TransportProtocol>
+> = /* @__PURE__ */ wire(TransportWire, z.array(TransportProtocol)).meta({
+  id: 'Transport',
+  description:
+    'Non-empty selected transports, serialized as a sorted, deduplicated array.\nA protocol string is accepted as a singleton. Omission selects TCP and UDP.',
+})
 export const WgConfig: z.ZodObject<{
   name: z.ZodString
   key: typeof literal_0
@@ -1286,6 +1395,10 @@ export const WgConfig: z.ZodObject<{
    * `wan_ip` / the default masquerade. `None` falls back to the subnet rule.
    */
   wanIp: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * Ports on other devices of its subnet this device may connect to. `None` allows its whole subnet.
+   */
+  allowedPorts: z.ZodDefault<z.ZodNullable<z.ZodArray<typeof AllowedPort>>>
 }> = /* @__PURE__ */ object({
   name: z.string(),
   key: literal_0,
@@ -1334,100 +1447,20 @@ export const WgConfig: z.ZodObject<{
       description:
         "SNAT this device's egress to this WAN IP, overriding the subnet's\n`wan_ip` / the default masquerade. `None` falls back to the subnet rule.",
     }),
+  /**
+   * Ports on other devices of its subnet this device may connect to. `None` allows its whole subnet.
+   */
+  allowedPorts: z
+    .array(AllowedPort)
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Ports on other devices of its subnet this device may connect to. `None` allows its whole subnet.',
+    }),
 }).meta({
   id: 'WgConfig',
 })
-export const DumpParams: z.ZodIntersection<
-  z.ZodObject<{ pointer: z.ZodDefault<z.ZodNullable<z.ZodString>> }>,
-  typeof ProjectionParams
-> = /* @__PURE__ */ z
-  .intersection(
-    object({
-      pointer: z
-        .string()
-        .nullable()
-        .default(() => null),
-    }),
-    ProjectionParams,
-  )
-  .meta({
-    id: 'DumpParams',
-  })
-
-/**
- * Enrolled keys, including ephemeral ones, and the caller's own.
- */
-export const KeyList: z.ZodObject<{
-  current: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  keys: typeof AuthKeys
-}> = /* @__PURE__ */ object({
-  current: z
-    .string()
-    .nullable()
-    .default(() => null),
-  keys: AuthKeys,
-}).meta({
-  id: 'KeyList',
-  description: "Enrolled keys, including ephemeral ones, and the caller's own.",
-})
-
-/**
- * Representation of JSON Patch (list of patch operations)
- */
-export const Patch: z.ZodArray<typeof PatchOperation> = /* @__PURE__ */ z
-  .array(PatchOperation)
-  .meta({
-    id: 'Patch',
-    description: 'Representation of JSON Patch (list of patch operations)',
-  })
-export const SubscribeParams: z.ZodIntersection<
-  z.ZodObject<{
-    pointer: z.ZodDefault<z.ZodNullable<z.ZodString>>
-    /**
-     * The subscriber's last revision; resumes only within the epoch that reported it.
-     */
-    since: z.ZodDefault<z.ZodNullable<typeof DbCursor>>
-  }>,
-  typeof ProjectionParams
-> = /* @__PURE__ */ z
-  .intersection(
-    object({
-      pointer: z
-        .string()
-        .nullable()
-        .default(() => null),
-      /**
-       * The subscriber's last revision; resumes only within the epoch that reported it.
-       */
-      since: DbCursor.nullable()
-        .default(() => null)
-        .meta({
-          description:
-            "The subscriber's last revision; resumes only within the epoch that reported it.",
-        }),
-    }),
-    ProjectionParams,
-  )
-  .meta({
-    id: 'SubscribeParams',
-  })
-
-/**
- * Non-empty selected transports, serialized as a sorted, deduplicated array.
- * A protocol string is accepted as a singleton. Omission selects TCP and UDP.
- */
-export const Transport: z.ZodCodec<
-  typeof TransportWire,
-  z.ZodArray<typeof TransportProtocol>
-> = /* @__PURE__ */ wire(TransportWire, z.array(TransportProtocol)).meta({
-  id: 'Transport',
-  description:
-    'Non-empty selected transports, serialized as a sorted, deduplicated array.\nA protocol string is accepted as a singleton. Omission selects TCP and UDP.',
-})
-export const WgSubnetClients: z.ZodRecord<z.ZodString, typeof WgConfig> =
-  /* @__PURE__ */ z.record(z.string(), WgConfig).meta({
-    id: 'WgSubnetClients',
-  })
 
 /**
  * Database-generated patches contain only add, remove and replace operations.
@@ -1477,6 +1510,14 @@ export const UpdatePinholeLabelParams: z.ZodObject<{
 }).meta({
   id: 'UpdatePinholeLabelParams',
 })
+export const WgSubnetClients: z.ZodRecord<z.ZodString, typeof WgConfig> =
+  /* @__PURE__ */ z.record(z.string(), WgConfig).meta({
+    id: 'WgSubnetClients',
+  })
+export const Revision: z.ZodObject<{ id: z.ZodInt; patch: typeof DiffPatch }> =
+  /* @__PURE__ */ object({ id: z.int(), patch: DiffPatch }).meta({
+    id: 'Revision',
+  })
 export const WgSubnetConfig: z.ZodObject<{
   name: z.ZodString
   clients: typeof WgSubnetClients
@@ -1534,10 +1575,6 @@ export const WgSubnetConfig: z.ZodObject<{
 }).meta({
   id: 'WgSubnetConfig',
 })
-export const Revision: z.ZodObject<{ id: z.ZodInt; patch: typeof DiffPatch }> =
-  /* @__PURE__ */ object({ id: z.int(), patch: DiffPatch }).meta({
-    id: 'Revision',
-  })
 
 /**
  * A dump when `revisions` is null; otherwise the revisions since the cursor, current as of `id`.
@@ -1693,6 +1730,12 @@ export const Api = {
         'rotate-keys': {
           _PARAMS: /* @__PURE__ */ ShowConfigParams,
           _RETURN: /* @__PURE__ */ z.string(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+        'set-allowed-ports': {
+          _PARAMS: /* @__PURE__ */ SetAllowedPortsParams,
+          _RETURN: /* @__PURE__ */ z.null(),
           _ITEM: /* @__PURE__ */ z.never(),
           _FINAL: /* @__PURE__ */ z.null(),
         },

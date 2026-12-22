@@ -748,6 +748,15 @@ export const AddDeviceParams: z.ZodObject<{
 }).meta({
   id: 'AddDeviceParams',
 })
+export const AllowedPort: z.ZodObject<{
+  target: z.ZodString
+  protocol: typeof TransportProtocol
+}> = /* @__PURE__ */ object({
+  target: z.string(),
+  protocol: TransportProtocol,
+}).meta({
+  id: 'AllowedPort',
+})
 
 /**
  * Enrolled sign-ins indexed by canonical DER64 SPKI.
@@ -1115,83 +1124,6 @@ export const WebserverInfo: z.ZodObject<{
 }).meta({
   id: 'WebserverInfo',
 })
-export const WgConfig: z.ZodObject<{
-  name: z.ZodString
-  key: typeof literal_0
-  psk: typeof literal_0
-  /**
-   * Client (no autoconfig) vs Server (a StartOS box). Sticky; defaulted by the
-   * migration from the capability flags.
-   */
-  kind: z.ZodCodec<z.ZodOptional<typeof WgClientKind>, typeof WgClientKind>
-  /**
-   * Whether this device may inject DNS records via RFC 2136 into its
-   * subnet's catalog. Off by default.
-   */
-  allowDnsInjection: z.ZodDefault<z.ZodBoolean>
-  /**
-   * Whether this device may auto-create port forwards via PCP/IGD. Off by
-   * default — paired with `allow_dns_injection` under one "Gateway
-   * Autoconfiguration" toggle, but tracked separately so each capability is
-   * gated on its own.
-   */
-  allowAutoPortForward: z.ZodDefault<z.ZodBoolean>
-  /**
-   * SNAT this device's egress to this WAN IP, overriding the subnet's
-   * `wan_ip` / the default masquerade. `None` falls back to the subnet rule.
-   */
-  wanIp: z.ZodDefault<z.ZodNullable<z.ZodString>>
-}> = /* @__PURE__ */ object({
-  name: z.string(),
-  key: literal_0,
-  psk: literal_0,
-  /**
-   * Client (no autoconfig) vs Server (a StartOS box). Sticky; defaulted by the
-   * migration from the capability flags.
-   */
-  kind: wire(WgClientKind.optional(), WgClientKind).meta({
-    description:
-      'Client (no autoconfig) vs Server (a StartOS box). Sticky; defaulted by the\nmigration from the capability flags.',
-  }),
-  /**
-   * Whether this device may inject DNS records via RFC 2136 into its
-   * subnet's catalog. Off by default.
-   */
-  allowDnsInjection: z
-    .boolean()
-    .default(() => false)
-    .meta({
-      description:
-        "Whether this device may inject DNS records via RFC 2136 into its\nsubnet's catalog. Off by default.",
-    }),
-  /**
-   * Whether this device may auto-create port forwards via PCP/IGD. Off by
-   * default — paired with `allow_dns_injection` under one "Gateway
-   * Autoconfiguration" toggle, but tracked separately so each capability is
-   * gated on its own.
-   */
-  allowAutoPortForward: z
-    .boolean()
-    .default(() => false)
-    .meta({
-      description:
-        'Whether this device may auto-create port forwards via PCP/IGD. Off by\ndefault — paired with `allow_dns_injection` under one "Gateway\nAutoconfiguration" toggle, but tracked separately so each capability is\ngated on its own.',
-    }),
-  /**
-   * SNAT this device's egress to this WAN IP, overriding the subnet's
-   * `wan_ip` / the default masquerade. `None` falls back to the subnet rule.
-   */
-  wanIp: z
-    .string()
-    .nullable()
-    .default(() => null)
-    .meta({
-      description:
-        "SNAT this device's egress to this WAN IP, overriding the subnet's\n`wan_ip` / the default masquerade. `None` falls back to the subnet rule.",
-    }),
-}).meta({
-  id: 'WgConfig',
-})
 export const NetworkInterfaceInfo: z.ZodCodec<
   z.ZodObject<{
     /**
@@ -1289,6 +1221,19 @@ export const PortForwards: z.ZodRecord<z.ZodString, typeof PortForward> =
   /* @__PURE__ */ z.record(z.string(), PortForward).meta({
     id: 'PortForwards',
   })
+export const SetAllowedPortsParams: z.ZodObject<{
+  subnet: z.ZodString
+  ip: z.ZodString
+  allow: z.ZodDefault<z.ZodArray<typeof AllowedPort>>
+  clear: z.ZodDefault<z.ZodBoolean>
+}> = /* @__PURE__ */ object({
+  subnet: z.string(),
+  ip: z.string(),
+  allow: z.array(AllowedPort).default(() => []),
+  clear: z.boolean().default(() => false),
+}).meta({
+  id: 'SetAllowedPortsParams',
+})
 
 /**
  * Non-empty selected transports, serialized as a sorted, deduplicated array.
@@ -1302,10 +1247,98 @@ export const Transport: z.ZodCodec<
   description:
     'Non-empty selected transports, serialized as a sorted, deduplicated array.\nA protocol string is accepted as a singleton. Omission selects TCP and UDP.',
 })
-export const WgSubnetClients: z.ZodRecord<z.ZodString, typeof WgConfig> =
-  /* @__PURE__ */ z.record(z.string(), WgConfig).meta({
-    id: 'WgSubnetClients',
-  })
+export const WgConfig: z.ZodObject<{
+  name: z.ZodString
+  key: typeof literal_0
+  psk: typeof literal_0
+  /**
+   * Client (no autoconfig) vs Server (a StartOS box). Sticky; defaulted by the
+   * migration from the capability flags.
+   */
+  kind: z.ZodCodec<z.ZodOptional<typeof WgClientKind>, typeof WgClientKind>
+  /**
+   * Whether this device may inject DNS records via RFC 2136 into its
+   * subnet's catalog. Off by default.
+   */
+  allowDnsInjection: z.ZodDefault<z.ZodBoolean>
+  /**
+   * Whether this device may auto-create port forwards via PCP/IGD. Off by
+   * default — paired with `allow_dns_injection` under one "Gateway
+   * Autoconfiguration" toggle, but tracked separately so each capability is
+   * gated on its own.
+   */
+  allowAutoPortForward: z.ZodDefault<z.ZodBoolean>
+  /**
+   * SNAT this device's egress to this WAN IP, overriding the subnet's
+   * `wan_ip` / the default masquerade. `None` falls back to the subnet rule.
+   */
+  wanIp: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * Ports on other devices of its subnet this device may connect to. `None` allows its whole subnet.
+   */
+  allowedPorts: z.ZodDefault<z.ZodNullable<z.ZodArray<typeof AllowedPort>>>
+}> = /* @__PURE__ */ object({
+  name: z.string(),
+  key: literal_0,
+  psk: literal_0,
+  /**
+   * Client (no autoconfig) vs Server (a StartOS box). Sticky; defaulted by the
+   * migration from the capability flags.
+   */
+  kind: wire(WgClientKind.optional(), WgClientKind).meta({
+    description:
+      'Client (no autoconfig) vs Server (a StartOS box). Sticky; defaulted by the\nmigration from the capability flags.',
+  }),
+  /**
+   * Whether this device may inject DNS records via RFC 2136 into its
+   * subnet's catalog. Off by default.
+   */
+  allowDnsInjection: z
+    .boolean()
+    .default(() => false)
+    .meta({
+      description:
+        "Whether this device may inject DNS records via RFC 2136 into its\nsubnet's catalog. Off by default.",
+    }),
+  /**
+   * Whether this device may auto-create port forwards via PCP/IGD. Off by
+   * default — paired with `allow_dns_injection` under one "Gateway
+   * Autoconfiguration" toggle, but tracked separately so each capability is
+   * gated on its own.
+   */
+  allowAutoPortForward: z
+    .boolean()
+    .default(() => false)
+    .meta({
+      description:
+        'Whether this device may auto-create port forwards via PCP/IGD. Off by\ndefault — paired with `allow_dns_injection` under one "Gateway\nAutoconfiguration" toggle, but tracked separately so each capability is\ngated on its own.',
+    }),
+  /**
+   * SNAT this device's egress to this WAN IP, overriding the subnet's
+   * `wan_ip` / the default masquerade. `None` falls back to the subnet rule.
+   */
+  wanIp: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "SNAT this device's egress to this WAN IP, overriding the subnet's\n`wan_ip` / the default masquerade. `None` falls back to the subnet rule.",
+    }),
+  /**
+   * Ports on other devices of its subnet this device may connect to. `None` allows its whole subnet.
+   */
+  allowedPorts: z
+    .array(AllowedPort)
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Ports on other devices of its subnet this device may connect to. `None` allows its whole subnet.',
+    }),
+}).meta({
+  id: 'WgConfig',
+})
 export const RemovePinholeParams: z.ZodObject<{
   gua: z.ZodString
   externalPort: z.ZodInt
@@ -1346,6 +1379,10 @@ export const UpdatePinholeLabelParams: z.ZodObject<{
 }).meta({
   id: 'UpdatePinholeLabelParams',
 })
+export const WgSubnetClients: z.ZodRecord<z.ZodString, typeof WgConfig> =
+  /* @__PURE__ */ z.record(z.string(), WgConfig).meta({
+    id: 'WgSubnetClients',
+  })
 export const WgSubnetConfig: z.ZodObject<{
   name: z.ZodString
   clients: typeof WgSubnetClients
