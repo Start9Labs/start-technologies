@@ -61,6 +61,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::StoreVpnClientMtus,
     Migration::RouteVpnChainsByParent,
     Migration::ScopeIpv6Names,
+    Migration::AdminProfileOnLanVlan,
     Migration::RestoreWanRouteMetric,
 ];
 
@@ -113,6 +114,9 @@ enum Migration {
     /// Earlier images had odhcpd write its DHCPv6 names where every profile's
     /// dnsmasq instance reads them.
     ScopeIpv6Names,
+    /// Earlier releases registered the Admin profile on VLAN 1 when adoption
+    /// kept the LAN on another VLAN of `br-lan`.
+    AdminProfileOnLanVlan,
     /// Earlier releases recreated the WAN without a metric on an Ethernet save.
     RestoreWanRouteMetric,
 }
@@ -151,6 +155,7 @@ impl Migration {
             Migration::StoreVpnClientMtus => store_vpn_client_mtus(root).await,
             Migration::RouteVpnChainsByParent => route_vpn_chains_by_parent(root).await,
             Migration::ScopeIpv6Names => scope_ipv6_names(root).await,
+            Migration::AdminProfileOnLanVlan => admin_profile_on_lan_vlan(root).await,
         }
     }
 
@@ -182,6 +187,7 @@ impl Migration {
             | Migration::RouteVpnChainsByParent
             | Migration::ScopeIpv6Names
             | Migration::RestoreWanRouteMetric => false,
+            Migration::AdminProfileOnLanVlan => true,
         }
     }
 
@@ -235,6 +241,7 @@ impl Migration {
             Migration::ScopeIpv6Names => {
                 "serve each device's IPv6 name only to profiles that can reach it"
             }
+            Migration::AdminProfileOnLanVlan => "keep the Admin profile on the VLAN the LAN uses",
             Migration::RestoreWanRouteMetric => {
                 "restore the default WAN route metric where it is missing"
             }
@@ -767,6 +774,31 @@ async fn name_profile_firewall_sections(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+async fn admin_profile_on_lan_vlan(root: &Path) -> Result<(), Error> {
+    if !crate::adopt::package_install_under(root) {
+        return Ok(());
+    }
+    let uci_root = uci_root(root);
+    let arena = Arena::new();
+    let mut cfgs = parse_all(&uci_root, &arena, &["network", "startwrt"]).await?;
+    let Some((old, new)) = crate::profiles::repair_legacy_admin_vlan(&mut cfgs)? else {
+        return Ok(());
+    };
+    cfgs.extend(parse_all(&uci_root, &arena, &["wireless"]).await?);
+    let repaired = crate::wifi::repair_admin_wifi_vlan(&mut cfgs, old, new)?;
+    // The old Admin tag keeps an interrupted Wi-Fi repair pending.
+    if repaired.changed {
+        cfgs["wireless"].dump(uci_root.join("wireless")).await?;
+    }
+    if root == Path::new("/") && repaired.has_corrected_bindings {
+        crate::wifi::reload_wifi_if_netifd_ready().await?;
+    }
+    cfgs.remove("wireless");
+    cfgs.remove("network");
+    dump_all(uci_root, cfgs).await?;
+    Ok(())
+}
+
 async fn store_vpn_client_mtus(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt"]).await?;
@@ -1218,7 +1250,165 @@ config forwarding
         run(dir.path()).await.unwrap();
         assert_eq!(record(&dir), current());
         assert_eq!(wan_ipv6(&dir), None);
-        assert!(MIGRATIONS.iter().all(|m| !m.on_package_installs()));
+        assert!(!Migration::PppoeWanIpv6.on_package_installs());
+    }
+
+    #[tokio::test]
+    async fn only_an_adopted_package_install_repairs_the_legacy_admin_vlan() {
+        for image in [false, true] {
+            let dir = router(Some(&pending(Migration::AdminProfileOnLanVlan)), true);
+            crate::adopt::stage_package(dir.path());
+            if image {
+                crate::adopt::stage_image(dir.path());
+            }
+            let network = "\nconfig interface 'lan'\n\toption device 'br-lan.10'\n\toption proto 'static'\n\n\
+                           config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '1'\n\tlist ports 'eth0:t'\n\n\
+                           config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '10'\n\tlist ports 'eth1:t'\n";
+            write(&dir, "etc/config/network", network);
+            write(
+                &dir,
+                "etc/config/startwrt",
+                "config install 'install'\n\toption mode 'apk'\n\toption adopted '1'\n\n\
+                 config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '1'\n",
+            );
+            run(dir.path()).await.unwrap();
+            assert_eq!(record(&dir), current());
+            assert_eq!(read(&dir, "etc/config/network"), network);
+            assert!(!dir.path().join("etc/config/wireless").exists());
+            let startwrt = read(&dir, "etc/config/startwrt");
+            let tag = if image { 1 } else { 10 };
+            assert!(
+                startwrt.contains(&format!("option vlan_tag '{tag}'\n")),
+                "{startwrt}"
+            );
+            let arena = Arena::new();
+            let cfgs = parse_all(uci_root(dir.path()), &arena, &["network", "startwrt"])
+                .await
+                .unwrap();
+            let tags = std::collections::BTreeSet::from([tag]);
+            let trunks = crate::trunk::trunk_ports(&cfgs, "br-lan", &tags).unwrap();
+            assert_eq!(
+                trunks,
+                std::collections::BTreeSet::from(["eth0".to_owned()])
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_admin_wifi_bindings_follow_the_lan_vlan() {
+        use uciedit::openwrt::{WifiStation, WifiVlan};
+
+        let pending = pending(Migration::AdminProfileOnLanVlan);
+        let dir = router(Some(&pending), true);
+        crate::adopt::stage_package(dir.path());
+        let startwrt = "config install 'install'\n\toption mode 'apk'\n\toption adopted '1'\n\n\
+                        config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '1'\n";
+        write(&dir, "etc/config/startwrt", startwrt);
+        write(
+            &dir,
+            "etc/config/network",
+            "config interface 'lan'\n\toption device 'br-lan.10'\n\toption proto 'static'\n\n\
+             config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '10'\n",
+        );
+        write(
+            &dir,
+            "etc/config/wireless",
+            "\
+config wifi-device 'radio0'
+\toption type 'mac80211'
+\toption band '2g'
+\toption channel '1'
+
+config wifi-iface 'main'
+\toption device 'radio0'
+\toption mode 'ap'
+\toption ssid 'Main'
+\toption network 'lan'
+
+config wifi-iface 'second'
+\toption device 'radio0'
+\toption mode 'ap'
+\toption ssid 'Second'
+\toption network 'lan'
+
+config wifi-iface 'stock'
+\toption device 'radio0'
+\toption mode 'ap'
+\toption ssid 'Other'
+\toption network 'other'
+
+config wifi-vlan
+\toption name 'lan'
+\toption network 'lan'
+\toption iface 'main'
+\toption vid '1'
+
+config wifi-vlan
+\toption name 'other'
+\toption network 'other'
+\toption iface 'stock'
+\toption vid '1'
+
+config wifi-station
+\toption label 'Explicit'
+\toption iface 'main'
+\toption key 'fixture-password'
+\toption vid '1'
+
+config wifi-station
+\toption label 'Additional'
+\toption iface 'second'
+\toption key 'fixture-password'
+\toption vid '1'
+
+config wifi-station
+\toption label 'Default'
+\toption iface 'main'
+\toption key 'fixture-default'
+
+config wifi-station
+\toption iface 'stock'
+\toption key 'fixture-other'
+\toption vid '1'
+",
+        );
+        run(dir.path()).await.unwrap();
+        let wireless = read(&dir, "etc/config/wireless");
+        let arena = Arena::new();
+        let cfg = uciedit::Config::parse_str(&arena, &wireless).unwrap();
+        let tag_for = |label: &str| {
+            cfg.sections
+                .iter()
+                .filter_map(|section| section.get::<WifiStation>().ok())
+                .find(|station| station.label.as_deref() == Some(label))
+                .unwrap()
+                .vid
+        };
+        assert_eq!(tag_for("Explicit"), Some(10));
+        assert_eq!(tag_for("Additional"), Some(10));
+        assert_eq!(tag_for("Default"), None);
+        let stock = cfg
+            .sections
+            .iter()
+            .filter_map(|section| section.get::<WifiStation>().ok())
+            .find(|station| station.iface.as_deref() == Some("stock"))
+            .unwrap();
+        assert_eq!(stock.vid, Some(1));
+        let bindings: std::collections::BTreeMap<_, _> = cfg
+            .sections
+            .iter()
+            .filter_map(|section| section.get::<WifiVlan>().ok())
+            .map(|vlan| (vlan.iface.unwrap(), (vlan.network, vlan.vid)))
+            .collect();
+        assert_eq!(bindings["main"], ("lan".to_owned(), 10));
+        assert_eq!(bindings["second"], ("lan".to_owned(), 10));
+        assert_eq!(bindings["stock"], ("other".to_owned(), 1));
+
+        write(&dir, "etc/config/startwrt", startwrt);
+        write(&dir, RECORD, &pending);
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), current());
+        assert_eq!(read(&dir, "etc/config/wireless"), wireless);
     }
 
     #[tokio::test]
