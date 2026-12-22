@@ -438,8 +438,8 @@ export default class Devices {
       .subscribe()
   }
 
-  protected onConfig({ subnet, ip }: MappedDevice) {
-    this.openConfig({ subnet: subnet.range, ip })
+  protected onConfig({ subnet, ip, kind }: MappedDevice) {
+    this.openConfig({ subnet: subnet.range, ip, kind })
   }
 
   private openConfig(data: DeviceConfigData) {
@@ -448,7 +448,7 @@ export default class Devices {
       .subscribe()
   }
 
-  protected onRotateKeys({ subnet, ip }: MappedDevice): void {
+  protected onRotateKeys({ subnet, ip, kind }: MappedDevice): void {
     this.configDialogs
       .openConfirm({
         label: 'Rotate keys?',
@@ -468,7 +468,7 @@ export default class Devices {
             ...device,
             endpoint,
           })
-          this.openConfig({ ...device, initial: { endpoint, config } })
+          this.openConfig({ ...device, kind, initial: { endpoint, config } })
         }),
       )
   }

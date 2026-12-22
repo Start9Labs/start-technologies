@@ -111,6 +111,7 @@ Remove a device from a subnet.
 Generate a new key pair and preshared key for a device and print its new WireGuard configuration. The device keeps its IP addresses, published ports, and pinholes; its old configuration stops working after the change is applied. See [Rotating a device's keys](./devices.md#rotating-a-devices-keys) for the effect on connected devices and how to import the configuration.
 
 - `--endpoint <HOST>` — As for `show-config`.
+- `--all-traffic` — As for `show-config`.
 
 ### `start-tunnel device set-wan <SUBNET> <IP>`
 
@@ -124,6 +125,7 @@ its subnet's setting.
 Display the WireGuard configuration file for a device.
 
 - `--endpoint <HOST>` — An IPv4 address, IPv6 address, or DNS name used only for the returned config's WireGuard `Endpoint`. Supply the host without a scheme, port, or path; the configured WireGuard port is retained. This does not change the device's WAN assignment, SNAT, or published ports.
+- `--all-traffic` — Route all of the device's traffic through the tunnel instead of only its subnet's. Applies to the returned config only; StartOS servers ignore it. See [Sending all traffic through the tunnel](./devices.md#sending-all-traffic-through-the-tunnel).
 
 Without `--endpoint`, a public device or subnet WAN override supplies the
 endpoint. With neither override, StartTunnel uses a suitable address from the

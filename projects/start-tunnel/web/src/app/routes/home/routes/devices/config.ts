@@ -12,6 +12,7 @@ import { TaskService } from '@start9labs/shared'
 import { T } from '@start9labs/start-core'
 import {
   TuiButton,
+  TuiCheckbox,
   TuiDialogContext,
   TuiIcon,
   TuiInput,
@@ -30,6 +31,7 @@ import { ApiService } from 'src/app/services/api/api.service'
 type DeviceAddress = Pick<T.Tunnel.ShowConfigParamsInput, 'subnet' | 'ip'>
 
 export type DeviceConfigData = DeviceAddress & {
+  kind: T.Tunnel.WgClientKind
   initial?: { endpoint: string; config: string }
 }
 
@@ -71,6 +73,18 @@ export const DEFAULT_DEVICE_ENDPOINT = new InjectionToken('Device endpoint', {
             | i18n
         }}
       </p>
+      @if (context.data.kind === 'client') {
+        <label tuiLabel>
+          <input
+            tuiCheckbox
+            type="checkbox"
+            name="allTraffic"
+            [(ngModel)]="allTraffic"
+            [disabled]="generating()"
+          />
+          {{ 'Send all traffic through the tunnel' | i18n }}
+        </label>
+      }
       <footer>
         <button tuiButton [disabled]="!endpoint() || generating()">
           {{ 'Generate config' | i18n }}
@@ -107,6 +121,7 @@ export const DEFAULT_DEVICE_ENDPOINT = new InjectionToken('Device endpoint', {
     FormsModule,
     QrCodeComponent,
     TuiButton,
+    TuiCheckbox,
     TuiForm,
     TuiHeader,
     TuiIcon,
@@ -129,8 +144,10 @@ export class DevicesConfig {
   protected readonly endpoint = signal(
     this.context.data.initial?.endpoint ?? inject(DEFAULT_DEVICE_ENDPOINT),
   )
+  protected readonly allTraffic = signal(false)
   protected readonly config = linkedSignal(() => {
     this.endpoint()
+    this.allTraffic()
     return ''
   })
   protected readonly generating = signal(false)
@@ -159,6 +176,7 @@ export class DevicesConfig {
             subnet,
             ip,
             endpoint: this.endpoint(),
+            allTraffic: this.allTraffic(),
           }),
         )
       })

@@ -30,6 +30,20 @@ Every device on a StartTunnel subnet gets its own WireGuard configuration. Devic
 > [!NOTE]
 > The **WireGuard endpoint** in the config dialog defaults to the host in your browser's URL, independently of the [outbound IP](#outbound-ip). Edit it to an IPv4 address, IPv6 address, or DNS name reachable from the device, then click **Generate config**. The file, clipboard copy, and QR code use the same generated config. An HTTPS reverse proxy may not forward WireGuard UDP: choose the tunnel host's reachable address in that case. The configured WireGuard port is retained; the browser's HTTP port is not used. The endpoint affects only the generated config, not WAN assignments or forwarding. For CLI use, supply `device show-config --endpoint <HOST>`; see [Hosting behind NAT](#hosting-behind-nat).
 
+## Sending all traffic through the tunnel
+
+A client's config normally carries only the subnet's IPv4 traffic, plus all IPv6 traffic if the subnet has an [IPv6 prefix](/start-tunnel/ipv6.html). Everything else uses the device's own connection. To send all of a phone's or laptop's Internet traffic through your VPS instead:
+
+1. Open the device's config and check **Send all traffic through the tunnel**.
+
+1. Click **Generate config**, then import the new config on the device in place of the old one.
+
+From the CLI, add `--all-traffic` to `device show-config`. Websites then see the device's [outbound IP](#outbound-ip) rather than its own address, and the traffic counts toward your VPS's [monthly transfer](/start-tunnel/installing.html#network-speed-and-monthly-transfer). If the subnet has no IPv6 prefix, the device cannot reach IPv6-only sites while connected.
+
+On Windows, the WireGuard app also blocks everything outside the tunnel while such a config is active, including your local network. To allow it, edit the tunnel in the app and uncheck **Block untunneled traffic (kill-switch)**. The same applies to configs from a subnet with an IPv6 prefix.
+
+The choice applies only to the config you generate. It is not saved, so the next config you open or rotate starts without it. StartOS servers do not need it: choose StartTunnel as their [outbound gateway](/start-os/outbound-vpn.html).
+
 ## Server capabilities
 
 A Server has two independently-toggleable capabilities, shown as switches in the Servers table:

@@ -53,7 +53,7 @@ Traffic routed through StartTunnel enters and leaves the VPS. Check how your pro
 - If it counts only outbound transfer, plan for roughly your expected uploads plus downloads.
 - If it counts both inbound and outbound transfer, plan for roughly twice that amount.
 
-Leave extra capacity for network overhead. Selecting StartTunnel as a StartOS system or per-service [outbound gateway](/start-os/outbound-vpn.html) adds that Internet traffic to your estimate. Standard IPv4 device configurations leave unrelated Internet traffic on the device's normal connection.
+Leave extra capacity for network overhead. Selecting StartTunnel as a StartOS system or per-service [outbound gateway](/start-os/outbound-vpn.html) adds that Internet traffic to your estimate. So does a device config that [sends all traffic through the tunnel](/start-tunnel/devices.html#sending-all-traffic-through-the-tunnel); standard IPv4 device configs leave unrelated Internet traffic on the device's normal connection.
 
 Use your provider's dashboard to monitor monthly transfer. To compare current usage between WireGuard peers, connect to the VPS over SSH and run:
 

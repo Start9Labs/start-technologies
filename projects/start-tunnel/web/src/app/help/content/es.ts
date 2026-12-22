@@ -103,6 +103,8 @@ La configuración de WireGuard de este dispositivo: úsala para conectarlo al t�
 
 **Endpoint de WireGuard** comienza con el host de la URL de tu navegador. Cámbialo por una dirección IP o un nombre DNS accesible desde el dispositivo y pulsa **Generar configuración**. Se conserva el puerto configurado de WireGuard. Si la interfaz usa un proxy inverso HTTPS que no reenvía UDP de WireGuard, usa la dirección accesible del servidor del túnel. Esto solo cambia la configuración generada, no el reenvío ni SNAT.
 
+**Enviar todo el tráfico por el túnel** (solo clientes) dirige todo el tráfico de Internet del dispositivo por tu VPS, no solo el de su subred. Vuelve a pulsar **Generar configuración** después de cambiarlo. La opción no se guarda.
+
 ### Archivo
 
 La configuración como texto. **Cópiala** al portapapeles o **descárgala** como archivo <code>start-tunnel.conf</code> para importarla en un cliente de WireGuard.

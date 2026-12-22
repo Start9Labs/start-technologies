@@ -147,6 +147,7 @@ const es: Record<number, string> = {
   142: 'Rotar claves',
   143: '¿Rotar claves?',
   144: 'Todos los pares se desconectan brevemente mientras StartTunnel aplica el cambio. Este dispositivo seguirá desconectado hasta que importe su nueva configuración. Se conservan sus puertos publicados y pinholes.',
+  159: 'Enviar todo el tráfico por el túnel',
 }
 
 export default es

@@ -102,8 +102,10 @@ export class MockApiService extends ApiService {
 
       return null
     },
-    'device.show-config': async ({ endpoint }) => mockConfig(endpoint),
-    'device.rotate-keys': async ({ endpoint }) => mockConfig(endpoint),
+    'device.show-config': async ({ endpoint, allTraffic }) =>
+      mockConfig(endpoint, allTraffic),
+    'device.rotate-keys': async ({ endpoint, allTraffic }) =>
+      mockConfig(endpoint, allTraffic),
     'device.set-dns-injection': async params => {
       await pauseFor(1000)
 
@@ -641,7 +643,10 @@ AllowedIPs = 10.59.0.0/24
 Endpoint = 203.0.113.42:51820
 PersistentKeepalive = 25`
 
-async function mockConfig(endpoint?: string | null): Promise<string> {
+async function mockConfig(
+  endpoint?: string | null,
+  allTraffic = false,
+): Promise<string> {
   await pauseFor(1000)
 
   endpoint ??= '203.0.113.42'
@@ -649,5 +654,8 @@ async function mockConfig(endpoint?: string | null): Promise<string> {
     endpoint.includes(':') && !endpoint.startsWith('[')
       ? `[${endpoint}]`
       : endpoint
-  return MOCK_CONFIG.replace('203.0.113.42:51820', `${host}:51820`)
+  const config = MOCK_CONFIG.replace('203.0.113.42:51820', `${host}:51820`)
+  return allTraffic
+    ? config.replace(/AllowedIPs = .*/, 'AllowedIPs = 0.0.0.0/0, ::/0')
+    : config
 }

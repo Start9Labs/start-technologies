@@ -156,6 +156,7 @@ export const ENGLISH: Record<string, number> = {
   'Rotate keys': 142,
   'Rotate keys?': 143,
   'All peers briefly disconnect while StartTunnel applies the change. This device stays disconnected until you import its new config. Its published ports and pinholes are kept.': 144,
+  'Send all traffic through the tunnel': 159,
 }
 
 export default ENGLISH

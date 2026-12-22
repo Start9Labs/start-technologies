@@ -300,7 +300,7 @@ export class DevicesAdd {
       if (!device) {
         this.dialogs
           .open(DEVICES_CONFIG, {
-            data: { subnet: data.subnet, ip },
+            data: { subnet: data.subnet, ip, kind },
             closable: false,
             size: 'm',
           })

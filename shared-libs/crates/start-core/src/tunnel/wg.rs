@@ -291,6 +291,7 @@ impl WgConfig {
         server_pubkey: Base64<PublicKey>,
         server_addr: String,
         client_v6: Option<Ipv6Net>,
+        all_traffic: bool,
     ) -> ClientConfig {
         ClientConfig {
             client_config: self,
@@ -299,6 +300,7 @@ impl WgConfig {
             server_pubkey,
             server_addr,
             client_v6,
+            all_traffic,
         }
     }
 }
@@ -347,6 +349,8 @@ pub struct ClientConfig {
     server_addr: String,
     #[serde(default)]
     client_v6: Option<Ipv6Net>,
+    #[serde(default)]
+    all_traffic: bool,
 }
 impl std::fmt::Display for ClientConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -366,9 +370,11 @@ impl std::fmt::Display for ClientConfig {
         // IPv6 is full-tunnel (`::/0`): replies sourced from the VPS-delegated
         // global address must return through the tunnel, and a plain WireGuard
         // peer can't source-route otherwise. IPv4 stays split (subnet only).
-        let allowed = match self.client_v6 {
-            Some(_) => format!("{}, ::/0", self.subnet.trunc()),
-            None => self.subnet.trunc().to_string(),
+        // All traffic claims `::/0` without a prefix too.
+        let allowed = match (self.all_traffic, self.client_v6) {
+            (true, _) => "0.0.0.0/0, ::/0".to_owned(),
+            (false, Some(_)) => format!("{}, ::/0", self.subnet.trunc()),
+            (false, None) => self.subnet.trunc().to_string(),
         };
         write!(
             f,
@@ -406,6 +412,7 @@ mod tests {
                 Base64(WgKey::generate()).verifying_key(),
                 "1.2.3.4:51820".parse().unwrap(),
                 None,
+                false,
             )
             .to_string();
         assert!(cfg.contains("# StartTunnel config for phone"));
@@ -415,6 +422,22 @@ mod tests {
         assert!(cfg.contains("AllowedIPs = 10.59.0.0/24"));
         assert!(cfg.contains("MTU = 1280"));
         assert!(!cfg.contains("::"));
+    }
+
+    #[test]
+    fn all_traffic_config_claims_ipv6_without_a_prefix() {
+        let cfg = client()
+            .client_config(
+                "10.59.0.2".parse().unwrap(),
+                "10.59.0.1/24".parse().unwrap(),
+                Base64(WgKey::generate()).verifying_key(),
+                "1.2.3.4:51820".parse().unwrap(),
+                None,
+                true,
+            )
+            .to_string();
+        assert!(cfg.contains("Address = 10.59.0.2/24\n"));
+        assert!(cfg.contains("AllowedIPs = 0.0.0.0/0, ::/0"));
     }
 
     #[test]
@@ -434,6 +457,7 @@ mod tests {
                 Base64(WgKey::generate()).verifying_key(),
                 "1.2.3.4:51820".parse().unwrap(),
                 Some(v6),
+                false,
             )
             .to_string();
         assert!(cfg.contains("Address = 10.59.0.2/24, 2001:db8:abcd::a3b:2/64"));

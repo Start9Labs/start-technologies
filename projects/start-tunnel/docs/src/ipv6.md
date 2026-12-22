@@ -132,7 +132,8 @@ For devices with an IPv6 assignment, all IPv6 traffic is carried through the
 tunnel (`AllowedIPs = ::/0`). This is required: replies sent from a device's
 global address have to return through the tunnel, since that address belongs to
 your VPS, not the device's local network. IPv4 remains split-tunnel (only the
-subnet is routed).
+subnet is routed) unless the config
+[sends all traffic through the tunnel](/start-tunnel/devices.html#sending-all-traffic-through-the-tunnel).
 
 ## DNS
 

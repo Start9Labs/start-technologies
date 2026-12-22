@@ -1137,6 +1137,10 @@ pub struct ShowConfigParams {
     #[serde(default)]
     #[arg(long, value_name = "HOST", help = "help.arg.endpoint", value_parser = parse_endpoint_host)]
     endpoint: Option<String>,
+    /// Routes all of the device's traffic through the tunnel. Applies to the returned config only.
+    #[serde(default)]
+    #[arg(long, help = "help.arg.all-traffic")]
+    all_traffic: bool,
     #[serde(rename = "__ConnectInfo_local_addr")]
     #[arg(skip)]
     #[visit(ts(skip))]
@@ -1195,6 +1199,7 @@ fn render_device_config(
         subnet,
         ip,
         endpoint,
+        all_traffic,
         local_addr,
     }: ShowConfigParams,
     interface_wan: impl FnOnce() -> Option<IpAddr>,
@@ -1251,6 +1256,7 @@ fn render_device_config(
             server_addr,
             subnet_v6
                 .map(|p| Ipv6Net::new_assert(crate::tunnel::wg6::host_v6(p, ip), p.prefix_len())),
+            all_traffic,
         )
         .to_string())
 }
@@ -2070,6 +2076,7 @@ mod tests {
             subnet: "10.59.0.1/24".parse().unwrap(),
             ip: "10.59.0.2".parse().unwrap(),
             endpoint: endpoint.map(str::to_owned),
+            all_traffic: false,
             local_addr: local.map(|addr| addr.parse().unwrap()),
         }
     }
@@ -2334,12 +2341,32 @@ mod tests {
     }
 
     #[test]
+    fn show_config_routes_all_traffic_only_on_request() {
+        let snapshot = Model::new(&config_fixture(Some("9.9.9.9"), None)).unwrap();
+        let allowed_ips = |all_traffic| {
+            let params = ShowConfigParams {
+                all_traffic,
+                ..config_params(None, None)
+            };
+            render_device_config(&snapshot, params, || panic!("unexpected discovery"))
+                .unwrap()
+                .lines()
+                .find(|line| line.starts_with("AllowedIPs"))
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(allowed_ips(false), "AllowedIPs = 10.59.0.0/24, ::/0");
+        assert_eq!(allowed_ips(true), "AllowedIPs = 0.0.0.0/0, ::/0");
+    }
+
+    #[test]
     fn show_config_old_json_omits_endpoint() {
         let params: ShowConfigParams = serde_json::from_value(serde_json::json!({
             "subnet": "10.59.0.1/24", "ip": "10.59.0.2"
         }))
         .unwrap();
         assert!(params.endpoint.is_none());
+        assert!(!params.all_traffic);
         assert!(params.local_addr.is_none());
         let snapshot = Model::new(&config_fixture(Some("9.9.9.9"), None)).unwrap();
         assert!(
