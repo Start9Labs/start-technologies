@@ -1255,10 +1255,7 @@ config bridge-vlan
 
     #[tokio::test]
     async fn a_managed_package_gives_its_saved_trunk_a_backhaul_without_image_replay() {
-        for count in [
-            Migration::ReservedTrunkReplay,
-            Migration::AddTrunkBackhaul,
-        ] {
+        for count in [Migration::ReservedTrunkReplay, Migration::AddTrunkBackhaul] {
             let prior = pending(count);
             let dir = router(Some(&prior), true);
             crate::adopt::stage_package(dir.path());
