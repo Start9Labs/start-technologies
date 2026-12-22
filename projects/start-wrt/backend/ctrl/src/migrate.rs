@@ -782,7 +782,7 @@ async fn admin_profile_on_lan_vlan(root: &Path) -> Result<(), Error> {
         cfgs["wireless"].dump(uci_root.join("wireless")).await?;
     }
     if root == Path::new("/") && repaired.has_corrected_bindings {
-        crate::wifi::reload_wifi_if_running(&uci_root).await?;
+        crate::wifi::reload_wifi_if_netifd_ready().await?;
     }
     cfgs.remove("wireless");
     cfgs.remove("network");

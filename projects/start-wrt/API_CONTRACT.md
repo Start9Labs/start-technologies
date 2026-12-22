@@ -2601,8 +2601,9 @@ unassigned ports keep carrying the tagged Admin VLAN without being delegated.
 Correcting that record on an already adopted router preserves existing VPN
 routing tables and issued peer addresses. Explicit tagged Admin Wi-Fi passwords
 follow the corrected tag together with the mappings they select; default
-passwords, other Wi-Fi networks, and access points where the tag is ambiguous
-keep their bindings. For the LuCI proxy, the package enforces uhttpd's RFC1918
+passwords and unrelated, shared or ambiguous bindings stay unchanged. Live
+netifd reloads the bindings before the corrected Admin tag is saved, without
+forcing radios on. For the LuCI proxy, the package enforces uhttpd's RFC1918
 filter against the original connection addresses.
 
 ### `adopt.status`
