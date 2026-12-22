@@ -863,11 +863,15 @@ struct EthernetSetResult {
 // `wan_port` fails with InvalidValue.
 //
 // Trunks: a port with `trunk: true` joins every profile's bridge VLAN tagged,
-// including Admin's, and a profile created later joins it too. A trunk turns
-// on bridge VLAN filtering even when Admin is the only profile. A port becoming
-// a trunk is not a profile change (its devices keep the VLAN the switch gives
-// them); a trunk returning to a profile is, and the preview places each device
-// behind it in the VLAN the switch tagged it with.
+// including Admin's, and a profile created later joins it too. Carrying the
+// inherited Admin VLAN tagged does not delegate a port. Unassigned ports keep
+// that tagging; an explicit profile assignment makes the port untagged. On a
+// bridge without VLAN filtering every port is Admin's, and assigning one to
+// Admin writes no bridge VLAN.
+// A trunk turns on bridge VLAN filtering even when Admin is the only profile.
+// A port becoming a trunk is not a profile change (its devices keep the VLAN
+// the switch gives them); a trunk returning to a profile is, and the preview
+// places each device behind it in the VLAN the switch tagged it with.
 // Errors: `InvalidTrunkPort` (1027) for a trunk with a profile, on the WAN
 // port, or on a USB port.
 ```
@@ -1837,6 +1841,8 @@ struct Wifi {
     passwords: Vec<Password>,
 }
 // Response: Wifi
+// A router whose wireless config declares no radio has no radios, no passwords
+// and an empty `ssid`. A radio without an access point is `CorruptedWifi`.
 ```
 
 ### `wifi.set`
@@ -1861,6 +1867,8 @@ struct WifiSetResult {
     /// `DeviceLeavingProfile` (see ethernet.set).
     leaving_profile: Vec<DeviceLeavingProfile>,  // `leavingProfile`
 }
+// A router without a radio refuses every request, preview included, with
+// `InvalidRequest` before anything is written.
 // Backend: a profile losing its last WiFi password is "vacated"; its WiFi devices
 // (matched by current profile, since per-SSID mapping isn't available) move off
 // that subnet. A preview applies nothing and returns those with a reservation or
@@ -2590,7 +2598,15 @@ session (the router's root password), and a StartWRT firmware image refuses both
 with `InvalidRequest`. Neither has a CLI subcommand of its own: `startwrt-cli
 adopt [--dry-run] [--resolve-conflicts]` runs the same adopt in its own process,
 then restarts the daemon. Guest mode keeps LuCI on plain HTTP; adoption turns on
-the HTTP→HTTPS redirect. For the LuCI proxy, the package enforces uhttpd's RFC1918
+the HTTP→HTTPS redirect. A LAN on a VLAN of `br-lan` stays there, and the Admin
+profile records that VLAN's ID. When filtering starts on an unfiltered bridge,
+unassigned ports keep carrying the tagged Admin VLAN without being delegated.
+Correcting that record on an already adopted router preserves existing VPN
+routing tables and issued peer addresses. Explicit tagged Admin Wi-Fi passwords
+follow the corrected tag together with the mappings they select; default
+passwords and unrelated, shared or ambiguous bindings stay unchanged. Live
+netifd reloads the bindings before the corrected Admin tag is saved, without
+forcing radios on. For the LuCI proxy, the package enforces uhttpd's RFC1918
 filter against the original connection addresses.
 
 ### `adopt.status`

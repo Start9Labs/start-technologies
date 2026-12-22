@@ -75,7 +75,7 @@ Das Sicherheitsprofil, dem die an den Port angeschlossenen Geräte beitreten. Ei
 
 Überlässt die Wahl des Profils einem Managed Switch, der an den Port angeschlossen ist. Der Port überträgt jedes Sicherheitsprofil als getaggtes VLAN, und die Einstellungen des Switches entscheiden, zu welchem Profil jeder seiner Ports gehört. Wer sich am Switch anmelden kann, erreicht daher jedes Profil. Datenverkehr, der ohne VLAN-Tag am Port ankommt, erhält keinen Zugang. Für USB-Ports nicht verfügbar.
 
-Ein delegierter Port zeigt **Managed Switch** an, und seine Schaltfläche **VLAN-IDs** listet die VLAN-ID jedes Profils auf. Richten Sie den Switch mit diesen IDs ein; Admin ist immer VLAN 1.
+Ein delegierter Port zeigt **Managed Switch** an, und seine Schaltfläche **VLAN-IDs** listet die VLAN-ID jedes Profils auf. Richten Sie den Switch mit diesen IDs ein.
 
 ### WAN-Port ändern
 

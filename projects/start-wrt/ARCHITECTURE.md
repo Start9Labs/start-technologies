@@ -6,7 +6,7 @@ StartWRT is an OpenWrt-based router OS for home self-hosting. It pairs a Rust ba
 
 - **Backend:** Rust (async/Tokio, Axum web framework)
 - **Frontend:** Angular + TypeScript + Taiga UI
-- **Router OS:** OpenWrt (SpacemiT K1 / BananaPi F3 target)
+- **Router OS:** OpenWrt: a firmware image for the SpacemiT K1 / BananaPi F3, or a package on stock aarch64 and x86_64 OpenWrt
 - **Config storage:** UCI files (`/etc/config/`) — no separate database
 - **API:** JSON-RPC 2.0 over encrypted WebSocket sessions at `/rpc/v2`, with HTTP compatibility at `/rpc/v1`
 - **Auth:** Password login enrolls an Ed25519 key used for signed ephemeral-DH admission and live per-call authorization; CLI calls use the same encrypted transport, with unpersisted proof identities for local-token and absent-key callers
@@ -148,7 +148,7 @@ toolchain pinned to the SpaceMiT K1 ISA (`build/build-rust.sh` + `build/zigcc-k1
 | `make start-wrt-image`                          | Full build: packages → OpenWrt image → `results/`                                  |
 | `make start-wrt-openwrt-setup`                  | Fetch/reset the pinned OpenWrt tree, apply the Start9 delta, feeds/config/download |
 | `make start-wrt-update STARTWRT_REMOTE=root@IP` | Deploy binary over SSH (atomic: temp → sync → rename → restart)                    |
-| `make start-wrt-apk`                            | aarch64 binary → one apk per aarch64 package architecture (`build/build-apk.sh`)   |
+| `make start-wrt-apk`                            | aarch64 and x86_64 binaries → one apk per package architecture (`build-apk.sh`)    |
 | `make start-wrt-update-apk STARTWRT_REMOTE=…`   | Build and install the router's apk on stock OpenWrt or K1 firmware                 |
 | `make start-wrt-clean`                          | Delete start-wrt build artifacts                                                   |
 

@@ -1829,7 +1829,7 @@ config interface 'wan6'
             let frozen = {
                 let arena = Arena::new();
                 let mut cfgs = bytes.parse(&arena).unwrap();
-                crate::profiles::attach_lan_to_vlan1(&mut cfgs, "br-lan").unwrap();
+                crate::profiles::attach_lan_to_vlan(&mut cfgs, "br-lan", 1).unwrap();
                 cfgs.freeze()
             };
             uciedit::write_all(&uci_root, frozen).await.unwrap();

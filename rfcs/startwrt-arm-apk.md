@@ -49,8 +49,8 @@ as the unbrick path).
 ### Decisions already made
 
 - **armv8-only launch.** armv7 waits on a spike (32-bit musl C-deps —
-  aws-lc-sys/ring — and the builder image lacks the Rust target); x86_64 is a
-  future one-row addition (triple already in the builder image).
+  aws-lc-sys/ring — and the builder image lacks the Rust target); x86_64
+  followed the launch as one more row (triple already in the builder image).
 - **apk only, OpenWrt 25.12 minimum** (matches our pinned upstream release).
   No opkg/24.10 support.
 - **Opt-in takeover.** Installing starts StartWRT in guest mode; an idempotent
@@ -73,7 +73,7 @@ per-target CPU tunings, and the aarch64 space enumerated from the pinned
 | `aarch64_cortex-a76`          | `aarch64-unknown-linux-musl`     | yes                     |
 | `aarch64_generic`             | `aarch64-unknown-linux-musl`     | yes                     |
 | `arm_cortex-a15_neon-vfpv4` … | `armv7-unknown-linux-musleabihf` | later (spike-gated)     |
-| `x86_64`                      | `x86_64-unknown-linux-musl`      | later                   |
+| `x86_64`                      | `x86_64-unknown-linux-musl`      | after launch            |
 
 The binary is a static baseline build, so all rows sharing a triple share one
 payload, packaged once per row under that row's label. apk installs a package
