@@ -75,7 +75,7 @@ Le profil de sécurité que rejoignent les appareils branchés sur le port. Le c
 
 Confie le choix du profil à un switch administrable branché sur le port. Le port transporte chaque profil de sécurité sous forme de VLAN étiqueté, et la configuration du switch décide à quel profil appartient chacun de ses ports : quiconque peut se connecter au switch peut donc atteindre tous les profils. Le trafic qui atteint le port sans étiquette VLAN n’obtient aucun accès. Non disponible sur les ports USB.
 
-Un port délégué affiche **Switch administrable**, et son bouton **ID de VLAN** liste l’ID de VLAN de chaque profil. Configurez le switch avec ces ID ; Admin est toujours le VLAN 1.
+Un port délégué affiche **Switch administrable**, et son bouton **ID de VLAN** liste l’ID de VLAN de chaque profil. Configurez le switch avec ces ID.
 
 ### Changer le port WAN
 
