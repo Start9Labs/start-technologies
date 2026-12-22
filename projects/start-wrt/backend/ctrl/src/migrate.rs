@@ -62,6 +62,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::RouteVpnChainsByParent,
     Migration::ScopeIpv6Names,
     Migration::AdminProfileOnLanVlan,
+    Migration::RemoveOrphanedProfileRouting,
     Migration::MoveVpnDnsOffInterfaces,
 ];
 
@@ -117,6 +118,8 @@ enum Migration {
     /// Earlier releases registered the Admin profile on VLAN 1 when adoption
     /// kept the LAN on another VLAN of `br-lan`.
     AdminProfileOnLanVlan,
+    /// Earlier releases left most of a deleted profile's policy routing behind.
+    RemoveOrphanedProfileRouting,
     /// Earlier releases kept an outbound VPN's DNS servers in its interface's
     /// `dns` list, which netifd also gives the router's own resolver.
     MoveVpnDnsOffInterfaces,
@@ -155,6 +158,7 @@ impl Migration {
             Migration::RouteVpnChainsByParent => route_vpn_chains_by_parent(root).await,
             Migration::ScopeIpv6Names => scope_ipv6_names(root).await,
             Migration::AdminProfileOnLanVlan => admin_profile_on_lan_vlan(root).await,
+            Migration::RemoveOrphanedProfileRouting => remove_orphaned_profile_routing(root).await,
             Migration::MoveVpnDnsOffInterfaces => move_vpn_dns_off_interfaces(root).await,
         }
     }
@@ -187,7 +191,8 @@ impl Migration {
             | Migration::ConfigureDnsListenerAddress
             | Migration::StoreVpnClientMtus
             | Migration::RouteVpnChainsByParent
-            | Migration::ScopeIpv6Names => false,
+            | Migration::ScopeIpv6Names
+            | Migration::RemoveOrphanedProfileRouting => false,
             Migration::AdminProfileOnLanVlan => true,
         }
     }
@@ -243,6 +248,9 @@ impl Migration {
                 "serve each device's IPv6 name only to profiles that can reach it"
             }
             Migration::AdminProfileOnLanVlan => "keep the Admin profile on the VLAN the LAN uses",
+            Migration::RemoveOrphanedProfileRouting => {
+                "remove routes left behind by deleted Security Profiles"
+            }
             Migration::MoveVpnDnsOffInterfaces => {
                 "use each outbound VPN's DNS servers only through its tunnel"
             }
@@ -766,6 +774,15 @@ async fn scope_ipv6_names(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+async fn remove_orphaned_profile_routing(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt"]).await?;
+    if crate::profiles::remove_orphaned_routing(&mut cfgs)? {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
 /// Each list is saved under `startwrt` before it leaves `network`.
 async fn move_vpn_dns_off_interfaces(root: &Path) -> Result<(), Error> {
     {
@@ -1240,6 +1257,27 @@ config forwarding
 
         migration.apply(dir.path()).await.unwrap();
         assert_eq!(read(&dir, "etc/config/network"), once);
+    }
+
+    #[tokio::test]
+    async fn upgrade_removes_routing_left_by_deleted_profiles() {
+        let migration = Migration::RemoveOrphanedProfileRouting;
+        let dir = router(Some(&pending(migration)), true);
+        write(&dir, "etc/config/startwrt", LEGACY_PROFILES);
+        let live = "config route6 'prt6_guest'\n\toption interface 'wg_new'\n\toption target '::/0'\n\toption table '101'\n\nconfig rule6 'prr6_guest'\n\toption in 'guest'\n\toption lookup '101'\n\toption priority '200'\n";
+        write(
+            &dir,
+            "etc/config/network",
+            &format!("{live}\nconfig route6 'prt6_old'\n\toption interface 'wg_old'\n\toption target '::/0'\n\toption table '101'\n\nconfig rule6 'vsr6_old'\n\toption in 'wg_old'\n\toption lookup '101'\n\toption priority '200'\n"),
+        );
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), current());
+        let network = read(&dir, "etc/config/network");
+        assert!(!network.contains("_old'"), "{network}");
+        assert!(network.contains("prt6_guest") && network.contains("prr6_guest"));
+
+        migration.apply(dir.path()).await.unwrap();
+        assert_eq!(read(&dir, "etc/config/network"), network);
     }
 
     #[tokio::test]
