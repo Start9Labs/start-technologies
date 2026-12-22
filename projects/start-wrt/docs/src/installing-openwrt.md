@@ -1,6 +1,6 @@
 # Installing on Your Own OpenWrt Router
 
-StartWRT can be installed as a package on a router already running stock upstream OpenWrt, instead of flashing a Start9 firmware image. This brings StartWRT to any ARM (aarch64) router that OpenWrt supports — the board support comes from your OpenWrt firmware; StartWRT arrives as an `apk` package on top of it.
+StartWRT can be installed as a package on a router already running stock upstream OpenWrt, instead of flashing a Start9 firmware image. This brings StartWRT to any 64-bit ARM (aarch64) or x86 (x86_64) router that OpenWrt supports — the board support comes from your OpenWrt firmware; StartWRT arrives as an `apk` package on top of it.
 
 > [!WARNING]
 > This install method is **experimental**. Installing the package moves LuCI behind StartWRT's web server, turns off LuCI's own HTTPS listener, and announces `http://router.lan/` to devices on the LAN. Handing management of DNS, DHCP and the firewall to StartWRT is a separate, explicit step you confirm from the setup screen; until then LuCI keeps serving at its usual address.
@@ -8,9 +8,9 @@ StartWRT can be installed as a package on a router already running stock upstrea
 ## Requirements
 
 - A router running **stock upstream OpenWrt 25.12 or newer** (the `apk` package manager — older opkg-based releases are not supported)
-- An **aarch64** (64-bit ARM) device — for example anything on OpenWrt's `mediatek/filogic` target, such as the GL.iNet Flint 2
+- An **aarch64** (64-bit ARM) or **x86_64** (64-bit x86) device — for example anything on OpenWrt's `mediatek/filogic` target, such as the GL.iNet Flint 2, or a PC on its `x86/64` target
 - SSH access to the router
-- The StartWRT package for your router's package architecture, downloaded from the StartWRT release on [GitHub](https://github.com/Start9Labs/start-technologies/releases). `cat /etc/apk/arch` on the router prints the architecture — `aarch64_cortex-a53` on the Flint 2, which takes `startwrt-…_aarch64_cortex-a53.apk`
+- The StartWRT package for your router's package architecture, downloaded from the StartWRT release on [GitHub](https://github.com/Start9Labs/start-technologies/releases). `cat /etc/apk/arch` on the router prints the architecture — `aarch64_cortex-a53` on the Flint 2, which takes `startwrt-…_aarch64_cortex-a53.apk`, and `x86_64` on an x86 router, which takes `startwrt-…_x86_64.apk`
 
 ## Install
 
@@ -104,7 +104,7 @@ Where the router's layout contradicts one of these, the setup screen lists it as
 | A static LAN address (a DHCP-addressed, dumb-AP LAN is not supported)                         | The LAN becomes static `192.168.0.1/24`; devices reconnect and the router moves to `http://192.168.0.1/`.                                                                                    |
 | A private (RFC1918) LAN address                                                               | Same: `192.168.0.1/24`.                                                                                                                                                                      |
 | A /24 LAN (profiles are /24s inside the LAN's /16)                                            | The netmask becomes `255.255.255.0`; the address is kept.                                                                                                                                    |
-| The LAN on `br-lan` or a VLAN of `br-lan`                                                     | A `br-lan` bridge is created over a bare LAN port. Another bridge in use, or the name already taken: no automatic fix.                                                                       |
+| The LAN on `br-lan` or a VLAN of `br-lan`, whose VLAN ID the Admin profile keeps              | A `br-lan` bridge is created over a bare LAN port. Another bridge in use, or the name already taken: no automatic fix.                                                                       |
 | Exactly one main dnsmasq instance                                                             | None: one is created with OpenWrt's defaults. Several: the first is kept and the others removed.                                                                                             |
 | dnsmasq serving DNS and DHCP on the LAN                                                       | A `port 0` (DNS off), `ignore 1` (pool off) or an incompatible pool `instance` binding is removed. A LAN without a pool gets .100 to .249 with 12-hour leases.                               |
 | A firewall zone named `wan` for the WAN                                                       | The zone covering the WAN is renamed `wan`, along with the rules, forwardings and redirects that name it.                                                                                    |
@@ -124,6 +124,20 @@ The first adopt also asks before overriding settings of your own:
 | A DHCP event script (`dhcpscript`) on dnsmasq                                                                                           | Your script is removed; StartWRT installs its own there.                                         |
 | A forward rule that blocks forwarded traffic                                                                                            | The rule stays, but no longer applies to connections that arrive through a port forward.         |
 | A SmartDNS configuration of your own at `/etc/smartdns/smartdns.conf`                                                                   | StartWRT writes its own there. Yours is saved with the snapshot and put back when you uninstall. |
+
+## Ethernet ports
+
+StartWRT's Ethernet page lists the ports in the LAN bridge, `br-lan`, and the WAN port. On a generic x86 router, OpenWrt puts only `eth0` in that bridge and `eth1` on the WAN, and leaves any other port unconfigured, so StartWRT can't give it a profile. To use another port, add it to the bridge, in LuCI under **Network › Interfaces › Devices** by configuring `br-lan`'s bridge ports, or over SSH, here for `eth2`:
+
+```
+uci add_list network.@device[0].ports='eth2'
+uci commit network
+service network reload
+```
+
+On a default setup `network.@device[0]` is `br-lan`; `uci show network | grep "name='br-lan'"` shows which section holds it. The port then appears on the Ethernet page in the Admin profile, and you can assign it another.
+
+Bring the ports in before you create a profile besides Admin. After that, a port added to the bridge carries no traffic until you assign it a profile on the Ethernet page, although the page lists it in Admin. To keep it in Admin, assign it another profile first, then Admin.
 
 ## Wi-Fi
 
