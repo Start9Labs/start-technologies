@@ -350,7 +350,7 @@ fn netifd_names(cfgs: &Configs) -> Result<BTreeSet<String>, Error> {
 
 /// Rekeys ports an earlier release keyed by their SuperSpeed chain behind a hub.
 /// Where the new key already has a record, one record stays: the later one if it
-/// has left [`FIRST_SEEN_VLAN`], else the earlier one.
+/// has left the Admin VLAN, where a first-seen port joins, else the earlier one.
 pub async fn rekey_superspeed_ports(sys: &Sys, uci_root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root, &arena, &["network", "startwrt"]).await?;
@@ -369,6 +369,7 @@ fn rekey_superspeed_config(sys: &Sys, cfgs: &mut Configs) -> Result<bool, Error>
         Ok::<_, Error>(())
     })?;
     let vlans = crate::ethernet::port_vlans(cfgs)?;
+    let admin = crate::profiles::admin_vlan(&cfgs["startwrt"]);
     let mut changed = false;
     for (i, (name, path)) in ordered.iter().enumerate() {
         let Some(key) = sys.usb2_key(path) else {
@@ -380,7 +381,7 @@ fn rekey_superspeed_config(sys: &Sys, cfgs: &mut Configs) -> Result<bool, Error>
                 let (earlier, later) = (i.min(j), i.max(j));
                 let moved = vlans
                     .get(&ordered[later].0)
-                    .is_some_and(|vlan| *vlan != FIRST_SEEN_VLAN);
+                    .is_some_and(|vlan| *vlan != admin);
                 let (keep, drop) = if moved {
                     (later, earlier)
                 } else {
@@ -404,9 +405,6 @@ fn rekey_superspeed_config(sys: &Sys, cfgs: &mut Configs) -> Result<bool, Error>
     }
     Ok(changed)
 }
-
-/// The VLAN a port joins when first seen.
-const FIRST_SEEN_VLAN: u16 = 1;
 
 #[derive(Debug, PartialEq, Eq)]
 struct Registered {
@@ -444,6 +442,7 @@ fn register_config(cfgs: &mut Configs, path: &str) -> Result<Registered, Error> 
     };
     let joined_bridge = !lan.ports.contains(&name);
     if joined_bridge {
+        let admin = crate::profiles::admin_vlan(&cfgs["startwrt"]);
         for section in &mut cfgs["network"].sections {
             if let Some(mut dev) = section.get_typed::<NetworkDevice>()? {
                 if dev.name == lan.name {
@@ -453,7 +452,7 @@ fn register_config(cfgs: &mut Configs, path: &str) -> Result<Registered, Error> 
             }
             if let Some(mut vlan) = section.get_typed::<NetworkBridgeVlan>()? {
                 if vlan.device == lan.name
-                    && vlan.vlan == FIRST_SEEN_VLAN
+                    && vlan.vlan == admin
                     && !vlan.ports.iter().any(|p| p.port == name)
                 {
                     vlan.ports.push(NetworkVlanPort {
@@ -1324,6 +1323,28 @@ config bridge-vlan
             std::fs::read_to_string(dir.path().join("network")).unwrap(),
             network
         );
+    }
+
+    #[tokio::test]
+    async fn first_sight_joins_a_tagged_admin_vlan() {
+        let dir = tempfile::tempdir().unwrap();
+        configs(
+            dir.path(),
+            &FILTERING.replace("option vlan '1'", "option vlan '10'"),
+            "config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '10'\n",
+        );
+        register(dir.path(), "c:1.4").await.unwrap();
+        let network = std::fs::read_to_string(dir.path().join("network")).unwrap();
+        let admin = network
+            .split("config ")
+            .find(|s| s.contains("option vlan '10'"))
+            .unwrap();
+        assert!(admin.contains("list ports 'usb_eth0:u*'"), "{network}");
+        let other = network
+            .split("config ")
+            .find(|s| s.contains("option vlan '20'"))
+            .unwrap();
+        assert!(!other.contains("usb_eth0"), "{network}");
     }
 
     #[tokio::test]
