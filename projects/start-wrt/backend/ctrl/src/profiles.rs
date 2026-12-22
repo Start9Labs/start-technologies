@@ -9802,6 +9802,35 @@ config forwarding
     }
 
     #[tokio::test]
+    async fn profile_save_rejects_a_firewall_name_held_by_another_section_type() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        append(
+            dir.path(),
+            "firewall",
+            "\nconfig redirect 'profile_guest_wan_reject'\n\toption name 'Mine'\n\toption src 'lan'\n\toption target 'DNAT'\n",
+        );
+        let arena = Arena::new();
+        let mut cfgs = parse_all(
+            ctx.uci_root(),
+            &arena,
+            &["startwrt", "network", "firewall", "dhcp"],
+        )
+        .await
+        .unwrap();
+
+        let error =
+            set_config(ctx.clone(), &mut cfgs, &whitelisted_guest(&["1.1.1.1/32"])).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Duplicate);
+        assert!(
+            error.to_string().contains("profile_guest_wan_reject"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
     async fn profile_save_updates_its_own_sections_in_place() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = TestContext(dir.path().to_path_buf());
