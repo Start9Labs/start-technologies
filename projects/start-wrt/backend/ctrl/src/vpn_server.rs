@@ -403,18 +403,10 @@ fn derive_server_address(gateway_ip: Ipv4Addr) -> Ipv4Addr {
 /// non-deterministically) and WireGuard client configs are issued once and
 /// static — so peers need a STABLE address. We carve a dedicated /64 from the
 /// device ULA /48 (`network.globals.ula_prefix`, concrete and stable
-/// post-first-boot) using a high subnet-id band (`0xf000 | vlan_tag`) that stays
-/// clear of odhcpd's low sequential per-profile assignments. The peer is reached
-/// purely via the /128 that `route_allowed_ips` installs in the main table plus
-/// the v6 escape rules — so no proxy_ndp and no per-table peer routes are needed.
+/// post-first-boot) using a high subnet-id band (`0xf000 | vpn_slot`) outside
+/// odhcpd's low sequential assignments. The peer's /128 lives in the main table.
 fn wg_server_v6_groups(cfgs: &Configs, profile_interface: &str) -> Option<[u16; 4]> {
-    use crate::profiles::UciProfile;
-
-    let profile = cfgs["startwrt"]
-        .sections
-        .iter()
-        .filter_map(|s| s.get::<UciProfile>().ok())
-        .find(|p| p.interface == profile_interface)?;
+    let profile = crate::profiles::uci_profile(&cfgs["startwrt"], profile_interface)?;
 
     // Only hand out a v6 address when the profile actually serves v6 to clients.
     if !crate::profiles::is_ipv6_enabled(cfgs) {
@@ -438,7 +430,7 @@ fn wg_server_v6_groups(cfgs: &Configs, profile_interface: &str) -> Option<[u16; 
     if g[0] & 0xfe00 != 0xfc00 {
         return None;
     }
-    Some([g[0], g[1], g[2], 0xf000 | profile.vlan_tag])
+    Some([g[0], g[1], g[2], 0xf000 | profile.vpn_slot()])
 }
 
 /// Server address in the WG /64: `<wg64>::1`.
@@ -561,8 +553,6 @@ pub(crate) fn sync_peer_policy_routes(
     cfgs: &mut Configs,
     profile_interface: &str,
 ) -> Result<(), Error> {
-    use crate::profiles::UciProfile;
-
     let wg_interface_name = format!("wg_{}", profile_interface);
     let route_prefix = format!("vpr_{}_", profile_interface);
     let vsl6_name = format!("vsl6_{}", profile_interface);
@@ -578,23 +568,13 @@ pub(crate) fn sync_peer_policy_routes(
             None => true,
         });
 
-    // 2. Find the profile's outbound and vlan_tag
-    let profile = cfgs["startwrt"]
-        .sections
-        .iter()
-        .filter_map(|s| s.get::<UciProfile>().ok())
-        .find(|p| p.interface == profile_interface);
-
-    let Some(profile) = profile else {
+    let Some(profile) = crate::profiles::uci_profile(&cfgs["startwrt"], profile_interface) else {
         return Ok(());
     };
-
-    let outbound = profile.outbound.unwrap_or_else(|| "wan".to_string());
-    if outbound == "wan" {
+    if profile.outbound.as_deref().unwrap_or("wan") == "wan" {
         return Ok(());
     }
-
-    let vlan_tag = profile.vlan_tag;
+    let table = u32::from(profile.vpn_slot());
 
     // 3. Check if a VPN server exists for this profile
     let vpn_exists = cfgs["startwrt"]
@@ -614,7 +594,7 @@ pub(crate) fn sync_peer_policy_routes(
             &NetworkRoute {
                 interface: wg_interface_name.clone(),
                 target: format!("{}/32", ip),
-                table: Some(vlan_tag as u32),
+                table: Some(table),
                 ..Default::default()
             },
             Some(&route_name),
@@ -630,9 +610,7 @@ pub(crate) fn sync_peer_policy_routes(
     //        /64 routes in main and the peer /128s route_allowed_ips installs
     //        there). Suppressing the default route keeps it from sending public v6
     //        to wan6.
-    //      * vsr6_: lookup <vlan_tag> — captures the rest to the per-VLAN tunnel
-    //        default (prt6_) or the unreachable kill-switch (prt6b_). This closes
-    //        the leak and gives the peer public v6 via the tunnel's NAT66.
+    //      * vsr6_: the profile's VPN default or unreachable route.
     //    Installed whenever an inbound server exists on a vpn-routed profile,
     //    independent of v6 capability, so peer v6 can never leak (a v4-only tunnel
     //    drops it on the kill-switch). v6 reachability needs no per-table peer
@@ -651,7 +629,7 @@ pub(crate) fn sync_peer_policy_routes(
     cfgs["network"].append(
         &NetworkRule6 {
             in_iface: Some(wg_interface_name.clone()),
-            lookup: Some(vlan_tag as u32),
+            lookup: Some(table),
             priority: Some(crate::profiles::VPN_ROUTING_PRIORITY),
             ..Default::default()
         },
@@ -679,26 +657,11 @@ pub(crate) fn sync_peer_policy_routes(
 /// rules (driven by `lan_access`) — these routes only correct the L3 path and
 /// grant no reachability the firewall does not already permit.
 pub(crate) fn sync_vpn_peer_cross_routes(cfgs: &mut Configs) -> Result<(), Error> {
-    use crate::profiles::UciProfile;
-
-    // 1. Drop stale routes for an idempotent recompute.
     cfgs["network"]
         .sections
         .retain(|s| !s.name().as_deref().map_or(false, |n| n.starts_with("vxr_")));
 
-    // 2. vpn-routed profiles are the destination tables that need the /32s.
-    let vpn_profiles: Vec<(String, u16)> = cfgs["startwrt"]
-        .sections
-        .iter()
-        .filter_map(|s| {
-            let p = s.get::<UciProfile>().ok()?;
-            if p.outbound.as_deref().unwrap_or("wan") != "wan" {
-                Some((p.interface, p.vlan_tag))
-            } else {
-                None
-            }
-        })
-        .collect();
+    let vpn_profiles = crate::profiles::vpn_routing_tables(&cfgs["startwrt"]);
     if vpn_profiles.is_empty() {
         return Ok(());
     }
@@ -717,9 +680,9 @@ pub(crate) fn sync_vpn_peer_cross_routes(cfgs: &mut Configs) -> Result<(), Error
         if peer_ips.is_empty() {
             continue;
         }
-        for (table_iface, vlan_tag) in &vpn_profiles {
+        for (table_iface, table) in &vpn_profiles {
             if table_iface == server_iface {
-                continue; // own table is handled by sync_peer_policy_routes
+                continue;
             }
             for ip in &peer_ips {
                 let route_name = format!("vxr_{}_{}_{}", server_iface, table_iface, ip.octets()[3]);
@@ -727,7 +690,7 @@ pub(crate) fn sync_vpn_peer_cross_routes(cfgs: &mut Configs) -> Result<(), Error
                     &NetworkRoute {
                         interface: wg_iface.clone(),
                         target: format!("{}/32", ip),
-                        table: Some(*vlan_tag as u32),
+                        table: Some(*table),
                         ..Default::default()
                     },
                     Some(&route_name),
@@ -4050,6 +4013,55 @@ config zone
             wg_peer_v6_addr(groups, 202).to_string(),
             "fdaa:bbbb:cccc:f065::ca"
         );
+    }
+
+    #[tokio::test]
+    async fn correcting_the_admin_vlan_keeps_vpn_address_and_route_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_v6_configs(dir.path());
+        let arena = Arena::new();
+        let mut cfgs = parse_all(
+            dir.path(),
+            &arena,
+            &["network", "startwrt", "firewall", "dhcp"],
+        )
+        .await
+        .unwrap();
+        let admin = cfgs["startwrt"]
+            .sections
+            .iter_mut()
+            .find(|section| section.name().as_deref() == Some("lan"))
+            .unwrap();
+        admin.set_option("vlan_tag", 1);
+        admin.set_option("outbound", "wg_vpn1");
+        cfgs["startwrt"]
+            .append(
+                &UciVpnServer {
+                    interface: "wg_lan".into(),
+                    profile_interface: "lan".into(),
+                    label: "Admin VPN".into(),
+                    listen_port: 51821,
+                    endpoint: "lan.example.com".into(),
+                },
+                Some("wg_lan"),
+            )
+            .unwrap();
+        let before = wg_server_v6_groups(&cfgs, "lan").unwrap();
+        assert_eq!(
+            crate::profiles::repair_legacy_admin_vlan(&mut cfgs).unwrap(),
+            Some((1, 99))
+        );
+        assert_eq!(crate::profiles::admin_vlan(&cfgs["startwrt"]), 99);
+        assert_eq!(wg_server_v6_groups(&cfgs, "lan"), Some(before));
+        sync_peer_policy_routes(&mut cfgs, "lan").unwrap();
+        let rule: NetworkRule6 = cfgs["network"]
+            .sections
+            .iter()
+            .find(|section| section.name().as_deref() == Some("vsr6_lan"))
+            .unwrap()
+            .get()
+            .unwrap();
+        assert_eq!(rule.lookup, Some(1));
     }
 
     #[tokio::test]

@@ -49,7 +49,7 @@ case "$STARTWRT_PREBUILT" in
 esac
 if [ -z "$STARTWRT_PREBUILT" ] || [ ! -f "$STARTWRT_PREBUILT" ]; then
 	echo "ERROR: STARTWRT_PREBUILT must point at the cross-built startwrt binary" >&2
-	echo "       (make start-wrt-aarch64 or make start-wrt builds it)" >&2
+	echo "       (make start-wrt-aarch64, start-wrt-x86_64 or start-wrt builds it)" >&2
 	exit 1
 fi
 if [ -z "$STARTWRT_VERSION" ]; then
@@ -65,7 +65,11 @@ if [ -z "$OUT_PREFIX" ]; then
 	exit 1
 fi
 
-# --- 1. Acquire + verify + extract the SDK ---
+# Concurrent builds share the SDK workspace.
+mkdir -p "$SDK_DIR"
+exec 9>"$SDK_DIR/.lock"
+flock 9
+
 TARBALL="$SDK_DIR/dl/$(basename "$STARTWRT_SDK_URL")"
 sdk_tarball_ok() {
 	[ -f "$TARBALL" ] && echo "$STARTWRT_SDK_SHA256  $TARBALL" | sha256sum -c --quiet - 2>/dev/null
@@ -95,7 +99,6 @@ if [ ! -f "$STAMP" ]; then
 	touch "$STAMP"
 fi
 
-# --- 2. Wire in our package + build ---
 # A package outside the SDK records its absolute path as the apk's origin.
 rm -rf "$SDK_ROOT/package/startwrt"
 cp -r "$ROOT/$PROJECT_DIR/package/startwrt" "$SDK_ROOT/package/startwrt"
@@ -116,7 +119,6 @@ for arch in $STARTWRT_PKGARCHES; do
 	sdk_make clean
 	sdk_make compile
 
-	# --- 3. Collect the artifact ---
 	mapfile -t apks < <(find "$SDK_ROOT/bin/packages" -name "startwrt-${STARTWRT_VERSION}-r*.apk")
 	if [ "${#apks[@]}" -ne 1 ]; then
 		echo "ERROR: expected one startwrt-$STARTWRT_VERSION .apk under $SDK_ROOT/bin/packages, found ${#apks[@]}" >&2
