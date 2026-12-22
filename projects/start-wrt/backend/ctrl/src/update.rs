@@ -104,7 +104,8 @@ fn firmware_client(idle: Duration) -> Result<reqwest::Client, Error> {
 
 /// Held from an update's request until it fails, and from sysupgrade's
 /// hand-off until the daemon exits.
-static IN_FLIGHT: LazyLock<Arc<tokio::sync::Mutex<()>>> = LazyLock::new(Default::default);
+pub(crate) static IN_FLIGHT: LazyLock<Arc<tokio::sync::Mutex<()>>> =
+    LazyLock::new(Default::default);
 
 /// Written only under [`begin_update`]; sysupgrade flashes it in place.
 pub(crate) const IMAGE_PATH: &str = "/tmp/startwrt-update.bin";
@@ -112,12 +113,7 @@ pub(crate) const IMAGE_PATH: &str = "/tmp/startwrt-update.bin";
 /// Refuses while another firmware update on this router may still write or
 /// flash its image.
 pub(crate) fn begin_update() -> Result<OwnedMutexGuard<()>, Error> {
-    IN_FLIGHT.clone().try_lock_owned().map_err(|_| {
-        Error::new(
-            eyre!("update already in progress"),
-            ErrorKind::InvalidRequest,
-        )
-    })
+    crate::begin_exclusive(&IN_FLIGHT, "update")
 }
 
 /// Whether [`begin_update`] would refuse.
@@ -195,6 +191,18 @@ pub async fn flash(path: &Path, target: &str, in_flight: OwnedMutexGuard<()>) ->
 /// Canceling observation does not cancel an accepted update.
 /// Refuses while another update is in progress.
 pub async fn update_system(
+    args: HandlerArgs<ServerContext, UpdateSystemParams, Empty, FullProgress>,
+) -> Result<UpdateSystemRes, Error> {
+    if !crate::adopt::is_image_install() {
+        return Err(Error::other(
+            "this router does not run a StartWRT firmware image — update the startwrt \
+             package with `apk add` instead",
+        ));
+    }
+    start_image_update(args).await
+}
+
+async fn start_image_update(
     HandlerArgs {
         context: ctx,
         params:
@@ -208,14 +216,7 @@ pub async fn update_system(
         ..
     }: HandlerArgs<ServerContext, UpdateSystemParams, Empty, FullProgress>,
 ) -> Result<UpdateSystemRes, Error> {
-    if !crate::adopt::is_image_install() {
-        return Err(Error::other(
-            "this router does not run a StartWRT firmware image — update the startwrt \
-             package with `apk add` instead",
-        ));
-    }
-
-    let in_flight = begin_update()?;
+    let in_flight = crate::begin_exclusive(&ctx.system_update, "update")?;
     let none = |rpc_stream: Option<RpcStream<FullProgress>>| {
         if let Some(stream) = rpc_stream {
             let _ = stream.close(Ok::<_, Error>(()));

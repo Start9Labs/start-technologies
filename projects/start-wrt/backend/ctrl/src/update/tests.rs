@@ -371,6 +371,113 @@ async fn serve(router: Router) -> (String, NonDetachingJoinHandle<()>) {
     (base, task)
 }
 
+async fn stalled_registry() -> (
+    String,
+    tokio::sync::watch::Sender<bool>,
+    NonDetachingJoinHandle<()>,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let firmware: reqwest::Url = format!("{base}/firmware").parse().unwrap();
+    let info = serde_json::to_value(OsVersionInfo {
+        source_version: "*".parse().unwrap(),
+        squashfs: BTreeMap::from([(
+            DeviceInfo::load().unwrap().os.platform.into(),
+            asset(vec![firmware]).await,
+        )]),
+        ..Default::default()
+    })
+    .unwrap();
+    let (release, released) = tokio::sync::watch::channel(false);
+    let router = Router::new()
+        .route(
+            "/firmware",
+            get(move || {
+                let mut released = released.clone();
+                async move {
+                    let _ = released.wait_for(|released| *released).await;
+                    StatusCode::NOT_FOUND
+                }
+            }),
+        )
+        .route(
+            "/rpc/v0",
+            post(move |axum::Json(request): axum::Json<serde_json::Value>| {
+                let info = info.clone();
+                async move {
+                    assert_eq!(request["method"], "os.version.get");
+                    axum::Json(serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": request["id"],
+                        "result": { "99.0.0": info },
+                    }))
+                }
+            }),
+        );
+    let task = NonDetachingJoinHandle::from(tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    }));
+    (base, release, task)
+}
+
+fn update_args(
+    context: &ServerContext,
+    registry: &str,
+) -> HandlerArgs<ServerContext, UpdateSystemParams, Empty, FullProgress> {
+    HandlerArgs {
+        context: context.clone(),
+        parent_method: Default::default(),
+        method: Default::default(),
+        params: UpdateSystemParams {
+            registry: Some(registry.to_string()),
+            target_version: None,
+            update_access_points: false,
+            signer: None,
+        },
+        inherited_params: Empty {},
+        raw_params: imbl_value::Value::Null,
+        rpc_stream: None,
+    }
+}
+
+#[tokio::test]
+async fn an_update_in_flight_refuses_another_until_it_fails() {
+    let (registry, release, _server) = stalled_registry().await;
+    let context = ServerContext::default();
+
+    let first = start_image_update(update_args(&context, &registry))
+        .await
+        .unwrap();
+    assert_eq!(first.target.as_deref(), Some("99.0.0"));
+    let refused = start_image_update(update_args(&context, &registry))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::InvalidRequest);
+
+    release.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while context.system_update.clone().try_lock_owned().is_err() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a failed update must release the next one");
+    let retried = start_image_update(update_args(&context, &registry))
+        .await
+        .unwrap();
+    assert_eq!(retried.target.as_deref(), Some("99.0.0"));
+}
+
+#[tokio::test]
+async fn a_request_that_fails_before_starting_leaves_updates_available() {
+    let context = ServerContext::default();
+    let error = start_image_update(update_args(&context, "not-a-url"))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("invalid registry URL"));
+    assert!(context.system_update.clone().try_lock_owned().is_ok());
+}
+
 #[tokio::test]
 async fn a_mirror_that_stops_sending_fails_the_download() {
     let (base, _server) = serve(Router::new().route(
