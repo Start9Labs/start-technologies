@@ -156,6 +156,11 @@ export const ENGLISH: Record<string, number> = {
   'Rotate keys': 142,
   'Rotate keys?': 143,
   'All peers briefly disconnect while StartTunnel applies the change. This device stays disconnected until you import its new config. Its published ports and pinholes are kept.': 144,
+  'Update StartTunnel?': 154,
+  'The VPS reboots to finish the update. All devices disconnect until it is back, usually within 1–2 minutes.': 155,
+  'Update': 156,
+  'Reboot VPS?': 157,
+  'All devices disconnect until the VPS is back, usually within 1–2 minutes.': 158,
 }
 
 export default ENGLISH
