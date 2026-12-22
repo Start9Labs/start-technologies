@@ -12,15 +12,12 @@ import {
 import { TuiSkeleton } from '@taiga-ui/kit'
 import { Masked } from 'src/app/components/masked'
 import { Placeholder } from 'src/app/components/placeholder'
-import { ApiService } from 'src/app/services/api/api.service'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
+import { ApiService, type WifiPassword } from 'src/app/services/api/api.service'
 import { confirmLeavingProfile } from 'src/app/services/leaving-profile'
 import { WifiService } from '../../service'
-import {
-  ADD_WIFI_PASSWORD,
-  WifiPasswordDialogResult,
-  WifiPasswordEntry,
-} from './dialog'
+import { ADD_WIFI_PASSWORD } from './dialog'
+import { type WifiPasswordEntry, wifiPasswordEntry } from './entry'
 
 @Component({
   template: `
@@ -31,7 +28,7 @@ import {
           <th tuiTh [sorter]="'password' | tuiSorter">
             {{ 'Password' | i18n }}
           </th>
-          <th tuiTh [sorter]="'profile' | tuiSorter">
+          <th tuiTh [sorter]="'profileName' | tuiSorter">
             {{ 'Security Profile' | i18n }}
           </th>
           <th tuiTh>
@@ -49,7 +46,7 @@ import {
               <span [appMasked]="item.password"></span>
             </td>
             <td tuiTd>
-              <a tuiLink routerLink="/profiles">{{ item.profile }}</a>
+              <a tuiLink routerLink="/profiles">{{ item.profileName }}</a>
             </td>
             <td tuiTd>
               <button
@@ -134,11 +131,7 @@ export default class WifiPasswords {
 
   protected readonly service = inject(WifiService)
   protected readonly passwords = computed(
-    () =>
-      this.service.data()?.passwords.map(p => ({
-        ...p,
-        profile: p.profile?.fullname ?? 'Admin',
-      })) || [],
+    () => this.service.data()?.passwords.map(wifiPasswordEntry) ?? [],
   )
 
   async add() {
@@ -146,17 +139,11 @@ export default class WifiPasswords {
       p => p.interface !== 'lan',
     )
     this.dialogs
-      .open<WifiPasswordDialogResult>(ADD_WIFI_PASSWORD, {
+      .open<WifiPassword>(ADD_WIFI_PASSWORD, {
         label: this.i18n.transform('Add Wi-Fi Password'),
         data: { profiles },
       })
-      .subscribe(result => {
-        this.service.addPassword({
-          label: result.label,
-          profile: result.profile,
-          password: result.password,
-        })
-      })
+      .subscribe(result => this.service.addPassword(result))
   }
 
   async edit(entry: WifiPasswordEntry) {
@@ -164,7 +151,7 @@ export default class WifiPasswords {
       p => p.interface !== 'lan',
     )
     this.dialogs
-      .open<WifiPasswordDialogResult>(ADD_WIFI_PASSWORD, {
+      .open<WifiPassword>(ADD_WIFI_PASSWORD, {
         label: this.i18n.transform('Edit Wi-Fi Password'),
         data: { profiles, entry },
       })
@@ -186,12 +173,7 @@ export default class WifiPasswords {
           return
         }
         const passwords = [...current.passwords]
-        passwords[index] = {
-          ...passwords[index],
-          label: result.label,
-          profile: result.profile,
-          password: result.password,
-        }
+        passwords[index] = result
         const newConfig = { ...current, passwords }
 
         let leaving

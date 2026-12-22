@@ -24,27 +24,21 @@ import { TuiForm } from '@taiga-ui/layout'
 import { injectContext, PolymorpheusComponent } from '@taiga-ui/polymorpheus'
 import { provideHelp } from 'src/app/help/help'
 import { ModalHelp } from 'src/app/help/modal-help'
-import { ApiService } from 'src/app/services/api/api.service'
-import type { ProfileId } from 'src/app/services/api/api.service'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
+import {
+  ApiService,
+  type ProfileId,
+  type WifiPassword,
+} from 'src/app/services/api/api.service'
+import {
+  DEFAULT_PROFILE_NAME,
+  resolveWifiPasswordProfile,
+  type WifiPasswordEntry,
+} from './entry'
 
-export interface WifiPasswordEntry {
-  label: string
-  password: string
-  profile: string
-}
-
-// @TODO matt review
-export interface WifiPasswordDialogData {
+interface WifiPasswordDialogData {
   profiles: ProfileId[]
   entry?: WifiPasswordEntry
-}
-
-// @TODO matt review
-export interface WifiPasswordDialogResult {
-  label: string
-  password: string
-  profile: ProfileId | null
 }
 
 @Component({
@@ -87,7 +81,9 @@ export interface WifiPasswordDialogResult {
         <input tuiSelect formControlName="profile" />
         <tui-data-list *tuiDropdown>
           <tui-opt-group>
-            <button tuiOption value="Admin">{{ 'Admin' | i18n }}</button>
+            <button tuiOption [value]="defaultProfileName">
+              {{ defaultProfileName | i18n }}
+            </button>
             @for (item of profiles; track item.vlan_tag) {
               <button tuiOption [value]="item.fullname">
                 {{ item.fullname }}
@@ -154,12 +150,11 @@ export interface WifiPasswordDialogResult {
 })
 class AddWifiPassword {
   protected readonly context =
-    injectContext<
-      TuiDialogContext<WifiPasswordDialogResult, WifiPasswordDialogData>
-    >()
+    injectContext<TuiDialogContext<WifiPassword, WifiPasswordDialogData>>()
 
   private readonly api = inject(ApiService)
   private readonly entry = this.context.data.entry
+  protected readonly defaultProfileName = DEFAULT_PROFILE_NAME
   protected readonly profiles = this.context.data.profiles
 
   protected readonly form = inject(NonNullableFormBuilder).group({
@@ -168,7 +163,7 @@ class AddWifiPassword {
       this.entry?.password ?? '',
       [Validators.required, Validators.minLength(8)],
     ],
-    profile: [this.entry?.profile ?? '', Validators.required],
+    profile: [this.entry?.profileName ?? '', Validators.required],
   })
 
   private readonly password = toSignal(
@@ -176,9 +171,14 @@ class AddWifiPassword {
     { initialValue: this.form.controls.password.value },
   )
 
-  private readonly profile = toSignal(this.form.controls.profile.valueChanges, {
-    initialValue: this.form.controls.profile.value,
-  })
+  private readonly profileName = toSignal(
+    this.form.controls.profile.valueChanges,
+    { initialValue: this.form.controls.profile.value },
+  )
+
+  private readonly selectedProfile = computed(() =>
+    resolveWifiPasswordProfile(this.profileName(), this.profiles, this.entry),
+  )
 
   protected readonly passwordChanged = computed(
     () => !!this.entry && this.password() !== this.entry.password,
@@ -188,7 +188,7 @@ class AddWifiPassword {
     () =>
       !!this.entry &&
       !this.passwordChanged() &&
-      this.profile() !== this.entry.profile,
+      this.selectedProfile() !== this.entry.profile,
   )
 
   constructor() {
@@ -207,10 +207,12 @@ class AddWifiPassword {
     tuiMarkControlAsTouchedAndValidate(this.form)
 
     if (this.form.valid) {
-      const { label, password, profile } = this.form.getRawValue()
-      // @TODO matt review
-      const resolved = this.profiles.find(p => p.fullname === profile) ?? null
-      this.context.completeWith({ label, profile: resolved, password })
+      const { label, password } = this.form.getRawValue()
+      this.context.completeWith({
+        label,
+        password,
+        profile: this.selectedProfile(),
+      })
     }
   }
 }

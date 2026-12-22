@@ -2384,6 +2384,25 @@ test('WRT mock mutations resolve nullable partial profile queries into full LAN 
   )
 })
 
+test('WRT Wi-Fi password edits retain a tagged Admin assignment', () => {
+  const { load } = harness()
+  const { resolveWifiPasswordProfile, wifiPasswordEntry } = load(
+    'projects/start-wrt/web/src/app/routes/wifi/routes/passwords/entry.ts',
+  )
+  const admin = { fullname: 'Admin', interface: 'lan', vlan_tag: 10 }
+  const guest = { fullname: 'Guest', interface: 'guest', vlan_tag: 20 }
+  const password = { label: 'Laptop', password: 'fixture-password' }
+  const taggedEntry = wifiPasswordEntry({ ...password, profile: admin })
+  const defaultEntry = wifiPasswordEntry({ ...password, profile: null })
+
+  assert.equal(taggedEntry.profileName, 'Admin')
+  assert.equal(defaultEntry.profileName, 'Admin')
+  assert.equal(resolveWifiPasswordProfile('Admin', [guest], taggedEntry), admin)
+  assert.equal(resolveWifiPasswordProfile('Admin', [guest], defaultEntry), null)
+  assert.equal(resolveWifiPasswordProfile('Guest', [guest], taggedEntry), guest)
+  assert.equal(resolveWifiPasswordProfile('Admin', [guest]), null)
+})
+
 test('WRT recognises VPN peer rejections through shared RPC errors', () => {
   const { load } = harness()
   const { RpcError } = load(
