@@ -7,14 +7,14 @@ use uciedit::openwrt::{
     NetworkBridgeVlan, WifiChannel, WifiDevice, WifiDynamicVlan, WifiInterface, WifiMode,
     WifiStation, WifiVlan,
 };
-use uciedit::{dump_all, parse_all, read_all, Arena, Configs, TypedSection};
+use uciedit::{dump_all, parse_all, read_all, Arena, Config, Configs, TypedSection};
 
+pub use crate::ethernet::DEFAULT_LAN_BRIDGE;
+use crate::lan::LAN_INTERFACE;
 use crate::prelude::*;
 use crate::profiles::{self, ProfileId, ProfileIdOpt};
 use crate::utils::{DeserializeStdin, HandlerExtSerde as _};
 use crate::CtrlContext;
-
-pub const DEFAULT_LAN_BRIDGE: &str = "br-lan";
 
 /// WPA2-PSK length bounds. Hostapd accepts 8–63 ASCII chars (passphrase form);
 /// the 64-hex-char raw-PMK form isn't exposed through this API. Reject out-of-
@@ -52,6 +52,137 @@ pub fn find_ap_interface_names(cfgs: &Configs) -> Result<Vec<String>, Error> {
         Ok::<_, Error>(())
     })?;
     Ok(names)
+}
+
+pub(crate) fn append_profile_vlan(
+    wireless: &mut Config<'_>,
+    ap: &str,
+    interface: &str,
+    vid: u16,
+) -> Result<(), Error> {
+    wireless.append(
+        &WifiVlan {
+            name: interface.into(),
+            network: interface.into(),
+            vid,
+            iface: Some(ap.into()),
+        },
+        None,
+    )?;
+    Ok(())
+}
+
+#[derive(Default)]
+pub(crate) struct AdminWifiVlanRepair {
+    pub changed: bool,
+    /// Whether Admin has bindings at the corrected ID. A retry can find them
+    /// written but not loaded.
+    pub has_corrected_bindings: bool,
+}
+
+#[derive(Clone, Copy)]
+enum AdminWifiMapping {
+    Lan { index: usize, vid: u16 },
+    Preserve,
+}
+
+/// Each access point's binding at either ID. `None` when a section without an
+/// `iface`, which netifd applies to every access point, holds either ID.
+fn admin_wifi_mappings(
+    wireless: &Config<'_>,
+    from: u16,
+    to: u16,
+) -> Option<BTreeMap<String, AdminWifiMapping>> {
+    let mut mappings = BTreeMap::new();
+    for (index, section) in wireless.sections.iter().enumerate() {
+        let kind = section.ty();
+        if kind != WifiVlan::TY && kind != WifiStation::TY {
+            continue;
+        }
+        let Some(vid) = section
+            .option("vid")
+            .and_then(|vid| vid.parse::<u16>().ok())
+            .filter(|&vid| vid == from || vid == to)
+        else {
+            continue;
+        };
+        let aps = section.words("iface");
+        let admin_network =
+            matches!(section.words("network").as_slice(), [network] if network == LAN_INTERFACE);
+        let mapping = match aps.as_slice() {
+            [] => return None,
+            [_] if kind == WifiStation::TY => continue,
+            [_] if admin_network && section.option("name").is_some() => {
+                AdminWifiMapping::Lan { index, vid }
+            }
+            _ => AdminWifiMapping::Preserve,
+        };
+        for ap in aps {
+            mappings
+                .entry(ap)
+                .and_modify(|binding| *binding = AdminWifiMapping::Preserve)
+                .or_insert(mapping);
+        }
+    }
+    Some(mappings)
+}
+
+/// Moves tagged Admin passwords with the mappings they select.
+/// Shared or ambiguous bindings retain their tags.
+pub(crate) fn repair_admin_wifi_vlan(
+    cfgs: &mut Configs,
+    from: u16,
+    to: u16,
+) -> Result<AdminWifiVlanRepair, Error> {
+    let has_bridge_vlan = cfgs["network"].sections.iter().any(|section| {
+        section
+            .get::<NetworkBridgeVlan>()
+            .is_ok_and(|vlan| vlan.vlan == to && vlan.device == DEFAULT_LAN_BRIDGE)
+    });
+    let wireless = &mut cfgs["wireless"];
+    let mut repaired = AdminWifiVlanRepair::default();
+    let Some(mappings) = admin_wifi_mappings(wireless, from, to) else {
+        return Ok(repaired);
+    };
+    let mut moved_aps = BTreeSet::new();
+    for section in &mut wireless.sections {
+        let Ok(station) = section.get::<WifiStation>() else {
+            continue;
+        };
+        let Some(vid) = station.vid.filter(|&vid| vid == from || vid == to) else {
+            continue;
+        };
+        let aps = section.words("iface");
+        let [ap] = aps.as_slice() else {
+            continue;
+        };
+        let mapping = mappings.get(ap);
+        if matches!(mapping, Some(AdminWifiMapping::Preserve)) {
+            continue;
+        }
+        let selects_admin = matches!(
+            mapping,
+            Some(AdminWifiMapping::Lan { vid: mapped, .. }) if *mapped == vid
+        );
+        if station.label.is_none() && !selects_admin {
+            continue;
+        }
+        if vid == from {
+            repaired.changed |= section.set_option("vid", to);
+            moved_aps.insert(ap.clone());
+        }
+        repaired.has_corrected_bindings = true;
+    }
+    for ap in moved_aps {
+        match mappings.get(&ap) {
+            Some(AdminWifiMapping::Lan { index, vid }) if *vid == from => {
+                wireless.sections[*index].set_option("vid", to);
+            }
+            None if has_bridge_vlan => append_profile_vlan(wireless, &ap, LAN_INTERFACE, to)?,
+            _ => (),
+        }
+    }
+    Ok(repaired)
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, visit_rs::VisitFields)]
@@ -1036,14 +1167,11 @@ fn set_config(
         for (niface, _, _, _) in &relevant_interfaces {
             let key = (profile.vlan_tag, niface.clone());
             if existing_wifi_vlans.insert(key) {
-                cfgs["wireless"].append(
-                    &WifiVlan {
-                        name: profile.interface.clone(),
-                        network: profile.interface.clone(),
-                        vid: profile.vlan_tag,
-                        iface: Some(niface.clone()),
-                    },
-                    None,
+                append_profile_vlan(
+                    &mut cfgs["wireless"],
+                    niface,
+                    &profile.interface,
+                    profile.vlan_tag,
                 )?;
                 vlans_created = true;
             }
@@ -1886,10 +2014,9 @@ pub(crate) enum WifiReload {
     Reload,
 }
 
-/// Applies the wireless config, then the blackout state for the current time.
-/// Every Wi-Fi reload goes through here. Inside a window the reload is skipped:
-/// the `wifi up` at the window end reloads the config. A router without a radio
-/// skips the reload; an unreadable wireless config does not.
+/// Applies wireless config and reconciles blackouts.
+/// `wifi up` at the window end applies changes saved during a blackout. A router
+/// without a radio skips the reload; an unreadable wireless config does not.
 pub(crate) async fn reload_wifi(
     uci_root: impl AsRef<Path>,
     reload: WifiReload,
@@ -1902,14 +2029,37 @@ pub(crate) async fn reload_wifi(
         apply_blackout_locked(uci_root.as_ref()).await?;
         return Ok(());
     }
+    run_wifi_reload(reload).await?;
+    apply_blackout_locked(uci_root.as_ref()).await?;
+    Ok(())
+}
+
+async fn run_wifi_reload(reload: WifiReload) -> Result<(), Error> {
     let mut cmd = tokio::process::Command::new("wifi");
     if reload == WifiReload::Reload {
         cmd.arg("reload");
     }
-    crate::run_quiet_async(&mut cmd)
+    let status = crate::run_quiet_async(&mut cmd)
         .await
         .map_err(|e| Error::new(eyre!("wifi: {e}"), ErrorKind::Network))?;
-    apply_blackout_locked(uci_root.as_ref()).await?;
+    if !status.success() {
+        return Err(Error::new(
+            eyre!("wifi exited with {status}"),
+            ErrorKind::Network,
+        ));
+    }
+    Ok(())
+}
+
+/// Applies config to live netifd without forcing radios up.
+pub(crate) async fn reload_wifi_if_netifd_ready() -> Result<(), Error> {
+    let _lock = lock_radios().await?;
+    if query_wireless_status()
+        .await?
+        .is_some_and(|radios| !radios.is_empty())
+    {
+        run_wifi_reload(WifiReload::Reload).await?;
+    }
     Ok(())
 }
 
@@ -2022,17 +2172,29 @@ struct RadioStatusConfig {
     disabled: bool,
 }
 
-/// `None` when netifd cannot be asked.
-async fn wireless_status() -> Option<BTreeMap<String, RadioStatus>> {
+/// `None` before netifd registers its wireless object.
+async fn query_wireless_status() -> Result<Option<BTreeMap<String, RadioStatus>>, Error> {
+    const UBUS_STATUS_NOT_FOUND: i32 = 4;
+
     let out = tokio::process::Command::new("ubus")
         .args(["call", "network.wireless", "status"])
         .output()
         .await
-        .ok()?;
-    if !out.status.success() {
-        return None;
+        .map_err(|e| Error::new(eyre!("wireless status: {e}"), ErrorKind::Network))?;
+    match out.status.code() {
+        Some(UBUS_STATUS_NOT_FOUND) => Ok(None),
+        Some(0) => serde_json::from_slice(&out.stdout)
+            .map(Some)
+            .map_err(|e| Error::new(eyre!("wireless status: {e}"), ErrorKind::Network)),
+        _ => Err(Error::new(
+            eyre!("wireless status exited with {}", out.status),
+            ErrorKind::Network,
+        )),
     }
-    serde_json::from_slice(&out.stdout).ok()
+}
+
+async fn wireless_status() -> Option<BTreeMap<String, RadioStatus>> {
+    query_wireless_status().await.ok().flatten()
 }
 
 /// Waits up to 5 s for every radio to finish setup or teardown.
@@ -4293,6 +4455,117 @@ Band 4:
         assert!(written.contains("option htmode 'HE40'"), "{written}");
         assert!(written.contains("option htmode 'HE80'"), "{written}");
         assert!(written.contains("option country 'US'"), "{written}");
+    }
+
+    async fn repair_admin_wifi(network: &str, wireless: &str) -> (bool, String) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("network"), network).unwrap();
+        std::fs::write(dir.path().join("wireless"), wireless).unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["network", "wireless"])
+            .await
+            .unwrap();
+        let repaired = repair_admin_wifi_vlan(&mut cfgs, 1, 10).unwrap();
+        (repaired.changed, cfgs["wireless"].dump_str())
+    }
+
+    #[tokio::test]
+    async fn an_admin_mapping_moves_with_its_passwords_whatever_its_name() {
+        for kind in ["option", "list"] {
+            let wireless = format!(
+                "\
+config wifi-vlan
+\toption name 'vlan1'
+\t{kind} network 'lan'
+\toption iface 'main'
+\toption vid '1'
+
+config wifi-station
+\toption iface 'main'
+\toption key 'fixture-password'
+\toption vid '1'
+"
+            );
+            let (changed, written) = repair_admin_wifi(
+                "config interface 'lan'\n\toption device 'br-lan.10'\n",
+                &wireless,
+            )
+            .await;
+            assert!(changed);
+            assert_eq!(written, wireless.replace("vid '1'", "vid '10'"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mapping_without_an_ap_keeps_admins_wifi_passwords() {
+        let wireless = "\
+config wifi-vlan
+\toption name 'lan'
+\toption network 'lan'
+\toption vid '1'
+
+config wifi-station
+\toption label 'Explicit'
+\toption iface 'main'
+\toption key 'fixture-password'
+\toption vid '1'
+";
+        let (changed, written) = repair_admin_wifi(
+            "config interface 'lan'\n\toption device 'br-lan.10'\n\n\
+             config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '10'\n",
+            wireless,
+        )
+        .await;
+        assert!(!changed);
+        assert_eq!(written, wireless);
+    }
+
+    #[tokio::test]
+    async fn another_networks_list_mapping_keeps_its_password() {
+        let network = "config interface 'lan'\n\toption device 'br-lan.10'\n\n\
+                       config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '10'\n";
+        for vid in [1, 10] {
+            let wireless = format!(
+                "\
+config wifi-vlan
+\toption name 'other'
+\tlist network 'other'
+\toption iface 'main'
+\toption vid '{vid}'
+
+config wifi-station
+\toption label 'Explicit'
+\toption iface 'main'
+\toption key 'fixture-password'
+\toption vid '1'
+"
+            );
+            let (changed, written) = repair_admin_wifi(network, &wireless).await;
+            assert!(!changed);
+            assert_eq!(written, wireless);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_shared_password_keeps_its_admin_mapping() {
+        let wireless = "\
+config wifi-vlan
+\toption name 'lan'
+\toption network 'lan'
+\toption iface 'main'
+\toption vid '1'
+
+config wifi-station
+\toption key 'fixture-password'
+\toption vid '1'
+";
+        let (changed, written) = repair_admin_wifi(
+            "config interface 'lan'\n\toption device 'br-lan.10'\n",
+            wireless,
+        )
+        .await;
+        assert!(!changed);
+        assert_eq!(written, wireless);
     }
 
     #[tokio::test]
