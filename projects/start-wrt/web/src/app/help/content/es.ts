@@ -119,7 +119,7 @@ El perfil de seguridad al que se unen los dispositivos conectados al puerto. Cam
 
 Delega la elección del perfil en un switch gestionado conectado al puerto. El puerto transporta cada perfil de seguridad como una VLAN etiquetada, y la configuración del propio switch decide a qué perfil pertenece cada uno de sus puertos, así que cualquiera que pueda iniciar sesión en el switch puede acceder a todos los perfiles. El tráfico que llega al puerto sin etiqueta VLAN no obtiene acceso. No disponible en puertos USB.
 
-Un puerto delegado muestra **Switch gestionado**, y su botón **IDs de VLAN** lista el ID de VLAN de cada perfil. Configura el switch con estos IDs; Admin es siempre la VLAN 1.
+Un puerto delegado muestra **Switch gestionado**, y su botón **IDs de VLAN** lista el ID de VLAN de cada perfil. Configura el switch con estos IDs.
 
 ### Cambiar puerto WAN
 

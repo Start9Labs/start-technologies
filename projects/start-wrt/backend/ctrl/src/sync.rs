@@ -20,7 +20,6 @@ use crate::access_points::{
     AccessPoint, AdminLogin, ApUpdateState, BandPolicy, PasswordSpec, ProfileSpec, SyncSnapshot,
     TunnelStatus, SYNC_FORMAT,
 };
-use crate::ap::ADMIN_VLAN;
 use crate::lan_guard::{self, RaGrant};
 use crate::prelude::*;
 use crate::profiles::ProfileId;
@@ -135,7 +134,17 @@ fn band_policies(wifi: &Wifi<ProfileId>) -> BTreeMap<String, BandPolicy> {
 /// One access point's payload at `generation`. A port on a VLAN no profile
 /// carries goes out unassigned.
 fn build(inputs: &Inputs, ap: &AccessPoint, generation: u64) -> SyncSnapshot {
-    let tags: BTreeSet<u16> = inputs.profiles.iter().map(|p| p.vlan_tag).collect();
+    let profiles: Vec<_> = inputs
+        .profiles
+        .iter()
+        .map(|p| ProfileSpec {
+            fullname: p.fullname.clone(),
+            interface: p.interface.clone(),
+            vlan_tag: p.vlan_tag,
+        })
+        .collect();
+    let admin_vlan = ProfileSpec::admin_vlan(&profiles);
+    let tags: BTreeSet<u16> = profiles.iter().map(|p| p.vlan_tag).collect();
     let known_ports: Option<BTreeSet<&str>> = ap.inventory.as_ref().map(|i| {
         i.ports
             .iter()
@@ -149,23 +158,18 @@ fn build(inputs: &Inputs, ap: &AccessPoint, generation: u64) -> SyncSnapshot {
         ssid: inputs.wifi.ssid.clone(),
         broadcast_separately: inputs.wifi.broadcast_separately,
         country: inputs.wifi.country.clone(),
-        profiles: inputs
-            .profiles
-            .iter()
-            .map(|p| ProfileSpec {
-                fullname: p.fullname.clone(),
-                interface: p.interface.clone(),
-                vlan_tag: p.vlan_tag,
-            })
-            .collect(),
+        profiles,
         passwords: inputs
             .wifi
             .passwords
             .iter()
-            .map(|p| PasswordSpec {
-                label: p.label.clone(),
-                key: p.password.clone(),
-                vlan_tag: p.profile.as_ref().map_or(ADMIN_VLAN, |pr| pr.vlan_tag),
+            .filter_map(|p| {
+                let vlan_tag = p.profile.as_ref().map(|pr| pr.vlan_tag).or(admin_vlan)?;
+                Some(PasswordSpec {
+                    label: p.label.clone(),
+                    key: p.password.clone(),
+                    vlan_tag,
+                })
             })
             .collect(),
         ports: ap
@@ -731,6 +735,23 @@ mod tests {
         let mut i2 = inputs();
         i2.wifi.ssid = "Other".into();
         assert_ne!(build_all(&i2, &[ap()]).1, digest);
+    }
+
+    #[test]
+    fn the_default_password_follows_the_main_routers_admin_vlan() {
+        let mut i = inputs();
+        i.profiles[0].vlan_tag = 10;
+        let snapshot = build(&i, &ap(), 1);
+        assert_eq!(snapshot.format, 4);
+        let passwords: BTreeMap<_, _> = snapshot
+            .passwords
+            .iter()
+            .map(|password| (password.label.as_str(), password.vlan_tag))
+            .collect();
+        assert_eq!(
+            passwords,
+            BTreeMap::from([("Default", 10), ("Guest", 101), ("Kids", 101)])
+        );
     }
 
     #[test]

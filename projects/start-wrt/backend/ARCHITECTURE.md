@@ -174,7 +174,7 @@ Maps physical ports to profiles via bridge VLAN assignments on the LAN bridge (`
 
 ### trunk.rs — Trunk Ports
 
-Recognises a trunk (a port tagged in a profile VLAN and untagged in none; VLANs that belong to no profile are ignored) and builds a port's membership in a profile's VLAN. Shared by `ethernet.rs`, which reads and writes trunks, and `profiles.rs`, which tags trunks into each new profile's VLAN.
+Reads saved delegation from `startwrt.ethernet_trunks`. Without a record, it infers trunks from ports tagged in a profile VLAN and untagged in none. Ethernet writes explicit delegation; profile creation tags those ports into new VLANs and the backhaul migration gives them AP connectivity.
 
 ### Thin access points
 

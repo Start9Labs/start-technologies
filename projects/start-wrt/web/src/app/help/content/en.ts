@@ -119,7 +119,7 @@ The security profile that devices plugged into the port join. Changing it briefl
 
 Hands the choice of profile to a managed switch plugged into the port. The port carries every security profile as a tagged VLAN, and the switch's own settings decide which profile each of its ports belongs to, so anyone who can log in to the switch can reach every profile. Traffic that reaches the port without a VLAN tag gets no access. Not available on USB ports.
 
-A delegated port shows **Managed switch**, and its **VLAN IDs** button lists each profile's VLAN ID. Set up the switch with these IDs; Admin is always VLAN 1.
+A delegated port shows **Managed switch**, and its **VLAN IDs** button lists each profile's VLAN ID. Set up the switch with these IDs.
 
 ### Change WAN Port
 

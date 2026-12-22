@@ -225,7 +225,7 @@ rpc_toolkit::reflect_ts!(ClientInfo);
 impl ClientInfo {
     /// Wi-Fi bridge ports report Wi-Fi even without a station band.
     pub(crate) fn via_for_bridge_port(port: String, band: Option<&str>) -> String {
-        if crate::ap::is_wireless_port(&port) {
+        if crate::ethernet::is_wireless_port(&port) {
             band.unwrap_or_else(|| crate::devices::wifi_band_label(None))
                 .to_owned()
         } else {
@@ -308,9 +308,9 @@ pub struct TunnelStatus {
 rpc_toolkit::reflect_ts!(TunnelStatus);
 
 /// The newest payload format this firmware reads and writes.
-/// Format 3 requires applying the main router's admin login and time zone.
+/// Format 4 follows the main router's Admin VLAN rather than assuming VLAN 1.
 /// Raise it when older firmware cannot apply the same policy.
-pub const SYNC_FORMAT: u32 = 3;
+pub const SYNC_FORMAT: u32 = 4;
 
 /// Serializes every read-modify-write of the registry across the daemon.
 pub(crate) static REGISTRY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -403,6 +403,15 @@ pub struct ProfileSpec {
     pub vlan_tag: u16,
 }
 rpc_toolkit::reflect_ts!(ProfileSpec);
+
+impl ProfileSpec {
+    pub(crate) fn admin_vlan(profiles: &[Self]) -> Option<u16> {
+        profiles
+            .iter()
+            .find(|profile| profile.interface == crate::lan::LAN_INTERFACE)
+            .map(|profile| profile.vlan_tag)
+    }
+}
 
 /// One Wi-Fi password and the profile VLAN it lands on.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, visit_rs::VisitFields)]
@@ -790,14 +799,45 @@ pub fn load_role() -> RoleMarker {
 }
 
 pub(crate) fn load_registry() -> Vec<AccessPoint> {
-    std::fs::read_to_string(REGISTRY_PATH)
-        .ok()
-        .and_then(|c| serde_json::from_str(&c).ok())
-        .unwrap_or_default()
+    read_registry(Path::new(REGISTRY_PATH)).unwrap_or_default()
+}
+
+fn read_registry(path: &Path) -> Result<Vec<AccessPoint>, Error> {
+    match std::fs::read_to_string(path) {
+        Ok(contents) => serde_json::from_str(&contents).map_err(|e| {
+            Error::new(
+                eyre!("read access point registry {}: {e}", path.display()),
+                ErrorKind::Deserialization,
+            )
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 pub(crate) async fn persist_registry(list: &[AccessPoint]) -> Result<(), Error> {
     persist_json(REGISTRY_PATH, &list).await
+}
+
+pub(crate) fn replace_port_vlan(list: &mut [AccessPoint], from: u16, to: Option<u16>) -> bool {
+    let mut changed = false;
+    for tag in list.iter_mut().flat_map(|ap| ap.ports.values_mut()) {
+        if *tag == Some(from) {
+            *tag = to;
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub(crate) async fn move_port_assignments(root: &Path, from: u16, to: u16) -> Result<(), Error> {
+    let _guard = REGISTRY_LOCK.lock().await;
+    let path = root.join(REGISTRY_PATH.trim_start_matches('/'));
+    let mut list = read_registry(&path)?;
+    if replace_port_vlan(&mut list, from, Some(to)) {
+        persist_json(&path, &list).await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn persist_role(marker: &RoleMarker) -> Result<(), Error> {
@@ -810,10 +850,18 @@ pub(crate) async fn persist_generation(generation: u64) -> Result<(), Error> {
     persist_role(&role).await
 }
 
-pub(crate) async fn persist_json<T: Serialize>(path: &str, value: &T) -> Result<(), Error> {
-    let content = serde_json::to_string_pretty(value)
-        .map_err(|e| Error::new(eyre!("serialize {path}: {e}"), ErrorKind::Serialization))?;
-    persist_private(Path::new(path), content.as_bytes()).await
+pub(crate) async fn persist_json<T: Serialize>(
+    path: impl AsRef<Path>,
+    value: &T,
+) -> Result<(), Error> {
+    let path = path.as_ref();
+    let content = serde_json::to_string_pretty(value).map_err(|e| {
+        Error::new(
+            eyre!("serialize {}: {e}", path.display()),
+            ErrorKind::Serialization,
+        )
+    })?;
+    persist_private(path, content.as_bytes()).await
 }
 
 /// Writes atomically, readable by root alone.

@@ -20,23 +20,26 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use uciedit::openwrt::{
     DeviceType, FirewallTarget, InterfaceProto, NetworkBridgeVlan, NetworkDevice, NetworkInterface,
-    WifiDevice, WifiDynamicVlan, WifiInterface, WifiMode, WifiStation, WifiVlan,
+    WifiDevice, WifiDynamicVlan, WifiInterface, WifiMode, WifiStation,
 };
 use uciedit::{dump_all, parse_all, Arena, Configs, TypedSection};
 
-use crate::access_points::{self, AdminLogin, InterruptionCause, RouterRole, SyncSnapshot};
+use crate::access_points::{
+    self, AdminLogin, InterruptionCause, ProfileSpec, RouterRole, SyncSnapshot,
+};
 use crate::backhaul::{
     self, ensure_backhaul_interface, ensure_udp_rule, ensure_zone, remove_zone, BACKHAUL_INTERFACE,
     BACKHAUL_ZONE,
 };
 use crate::ethernet::{
-    find_lan_bridge, DEFAULT_LAN_BRIDGE, DEFAULT_WAN6_INTERFACE, DEFAULT_WAN_INTERFACE,
+    find_lan_bridge, is_wireless_port, DEFAULT_LAN_BRIDGE, DEFAULT_WAN6_INTERFACE,
+    DEFAULT_WAN_INTERFACE,
 };
+use crate::lan::LAN_INTERFACE;
 use crate::prelude::*;
+use crate::profiles::DEFAULT_ADMIN_VLAN;
 use crate::trunk::member;
 
-pub const ADMIN_VLAN: u16 = 1;
-const ADMIN_INTERFACE: &str = "lan";
 /// Present while the main router's payload format is newer than this firmware
 /// reads. Outside the sysupgrade keep list: new firmware starts without it.
 const NEEDS_UPDATE_PATH: &str = "/etc/startwrt/needs-update";
@@ -162,7 +165,7 @@ pub fn write_base_layout(
 ) -> Result<(), Error> {
     let bridge = bridge_name(cfgs)?;
     let mut avoid = profile_tags.clone();
-    avoid.insert(ADMIN_VLAN);
+    avoid.insert(DEFAULT_ADMIN_VLAN);
     let previous = backhaul::recorded_vlan(cfgs, &bridge);
     let vlan = backhaul::choose_vlan(cfgs, &bridge, &avoid);
     if let Some(previous) = previous.filter(|p| *p != vlan) {
@@ -203,7 +206,11 @@ pub fn write_base_layout(
                 Some(DEFAULT_WAN_INTERFACE) | Some(DEFAULT_WAN6_INTERFACE)
             ))
     });
-    set_memberless_interface(cfgs, ADMIN_INTERFACE, format!("{bridge}.{ADMIN_VLAN}"))?;
+    set_memberless_interface(
+        cfgs,
+        LAN_INTERFACE,
+        format!("{bridge}.{DEFAULT_ADMIN_VLAN}"),
+    )?;
     ensure_backhaul_interface(cfgs, &bridge, vlan)?;
     crate::mgmt_tunnel::rescope_ap_endpoint(cfgs, &backhaul::backhaul_device(&bridge, vlan))?;
     set_bridge_vlan(
@@ -218,7 +225,7 @@ pub fn write_base_layout(
         cfgs,
         NetworkBridgeVlan {
             device: bridge.clone(),
-            vlan: ADMIN_VLAN,
+            vlan: DEFAULT_ADMIN_VLAN,
             ports: vec![member(uplink, true)],
         },
     )?;
@@ -240,10 +247,6 @@ pub fn write_base_layout(
         crate::adoption::PORT,
     )?;
     Ok(())
-}
-
-pub(crate) fn is_wireless_port(port: &str) -> bool {
-    port.starts_with("wlan") || port.starts_with("phy")
 }
 
 /// The bridge's ports other than the uplink and the radios.
@@ -425,10 +428,11 @@ pub fn write_snapshot(
 }
 
 fn write_wireless(cfgs: &mut Configs, snapshot: &SyncSnapshot, serve: bool) -> Result<(), Error> {
+    let admin_vlan = ProfileSpec::admin_vlan(&snapshot.profiles);
     let admin_key = snapshot
         .passwords
         .iter()
-        .find(|p| p.vlan_tag == ADMIN_VLAN)
+        .find(|p| Some(p.vlan_tag) == admin_vlan)
         .map(|p| p.key.clone());
     let bands: BTreeMap<String, String> = cfgs["wireless"]
         .sections
@@ -492,7 +496,7 @@ fn write_wireless(cfgs: &mut Configs, snapshot: &SyncSnapshot, serve: bool) -> R
         .sections
         .retain(|s| s.ty() != "wifi-station" && s.ty() != "wifi-vlan");
     for password in &snapshot.passwords {
-        let vid = (password.vlan_tag != ADMIN_VLAN).then_some(password.vlan_tag);
+        let vid = (Some(password.vlan_tag) != admin_vlan).then_some(password.vlan_tag);
         for (iface, _) in &ap_ifaces {
             cfgs["wireless"].append(
                 &WifiStation {
@@ -508,17 +512,14 @@ fn write_wireless(cfgs: &mut Configs, snapshot: &SyncSnapshot, serve: bool) -> R
     for profile in snapshot
         .profiles
         .iter()
-        .filter(|p| p.vlan_tag != ADMIN_VLAN)
+        .filter(|p| Some(p.vlan_tag) != admin_vlan)
     {
         for (iface, _) in &ap_ifaces {
-            cfgs["wireless"].append(
-                &WifiVlan {
-                    name: profile.interface.clone(),
-                    network: profile.interface.clone(),
-                    vid: profile.vlan_tag,
-                    iface: Some(iface.clone()),
-                },
-                None,
+            crate::wifi::append_profile_vlan(
+                &mut cfgs["wireless"],
+                iface,
+                &profile.interface,
+                profile.vlan_tag,
             )?;
         }
     }
@@ -900,7 +901,7 @@ pub async fn reload_all() -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::access_points::{PasswordSpec, ProfileSpec};
+    use crate::access_points::PasswordSpec;
 
     const NETWORK: &str = "\
 config device\n\toption name 'br-lan'\n\toption type 'bridge'\n\tlist ports 'eth0'\n\n\
@@ -1162,6 +1163,44 @@ config dhcp 'lan'\n\toption interface 'lan'\n\toption start '100'\n\toption limi
         assert!(wl.contains("option key 'guestpassword'"), "{wl}");
         assert_eq!(wl.matches("config wifi-vlan").count(), 1, "{wl}");
         assert_eq!(wl.matches("config wifi-station").count(), 2, "{wl}");
+    }
+
+    #[tokio::test]
+    async fn vlan_one_is_not_admin_when_the_main_lan_uses_another_vlan() {
+        use uciedit::openwrt::WifiVlan;
+
+        let dir = fixture().await;
+        let arena = Arena::new();
+        let mut cfgs = parsed(&dir, &arena).await;
+        let mut snapshot = snapshot();
+        snapshot.profiles[0].vlan_tag = 10;
+        snapshot.profiles[1].vlan_tag = 1;
+        snapshot.passwords[0].vlan_tag = 10;
+        snapshot.passwords[1].vlan_tag = 1;
+        snapshot.ports.insert("eth0".into(), Some(1));
+        write_snapshot(&mut cfgs, &snapshot, "eth1", true).unwrap();
+
+        assert_eq!(
+            backhaul::interface_device(&cfgs, LAN_INTERFACE).as_deref(),
+            Some("br-lan.10")
+        );
+        let wireless = &cfgs["wireless"].sections;
+        let iface = wireless
+            .iter()
+            .find_map(|s| s.get::<WifiInterface>().ok())
+            .unwrap();
+        assert_eq!(iface.key.as_deref(), Some("adminpassword"));
+        let guest = wireless
+            .iter()
+            .filter_map(|s| s.get::<WifiStation>().ok())
+            .find(|station| station.label.as_deref() == Some("Guest"))
+            .unwrap();
+        assert_eq!(guest.vid, Some(1));
+        let vlan = wireless
+            .iter()
+            .find_map(|s| s.get::<WifiVlan>().ok())
+            .unwrap();
+        assert_eq!((vlan.vid, vlan.network.as_str()), (1, "yyiph"));
     }
 
     #[test]

@@ -119,7 +119,7 @@ Profil bezpieczeństwa, do którego dołączają urządzenia podłączone do por
 
 Przekazuje wybór profilu przełącznikowi zarządzalnemu podłączonemu do portu. Port przenosi każdy profil bezpieczeństwa jako tagowany VLAN, a o tym, do którego profilu należy każdy z portów przełącznika, decydują jego własne ustawienia – każdy, kto może zalogować się do przełącznika, ma więc dostęp do wszystkich profili. Ruch docierający do portu bez tagu VLAN nie uzyskuje dostępu. Niedostępne dla portów USB.
 
-Port delegowany wyświetla **Przełącznik zarządzalny**, a jego przycisk **Identyfikatory VLAN** pokazuje identyfikator VLAN każdego profilu. Skonfiguruj przełącznik z użyciem tych identyfikatorów; Admin to zawsze VLAN 1.
+Port delegowany wyświetla **Przełącznik zarządzalny**, a jego przycisk **Identyfikatory VLAN** pokazuje identyfikator VLAN każdego profilu. Skonfiguruj przełącznik z użyciem tych identyfikatorów.
 
 ### Zmień port WAN
 

@@ -91,16 +91,10 @@ pub(crate) async fn read_main_device() -> Option<String> {
     main_device(&cfgs)
 }
 
-/// The VLAN a named interface sits on, on the bridge.
-pub fn interface_vlan(cfgs: &Configs, name: &str, bridge: &str) -> Option<u16> {
-    let device = interface_device(cfgs, name)?;
-    let (on, vlan) = device.rsplit_once('.')?;
-    (on == bridge).then(|| vlan.parse().ok()).flatten()
-}
-
 /// The backhaul's VLAN on the bridge, while one is configured there.
 pub fn recorded_vlan(cfgs: &Configs, bridge: &str) -> Option<u16> {
-    interface_vlan(cfgs, BACKHAUL_INTERFACE, bridge)
+    let device = interface_device(cfgs, BACKHAUL_INTERFACE)?;
+    crate::ethernet::bridge_vlan(&device, bridge)
 }
 
 /// The highest VLAN that neither `avoid` nor a bridge VLAN of the bridge holds,

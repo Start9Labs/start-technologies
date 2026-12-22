@@ -876,20 +876,20 @@ struct EthernetSetResult {
 // `wan_port` fails with InvalidValue.
 //
 // Trunks: a port with `trunk: true` joins every profile's bridge VLAN tagged,
-// including Admin's, and a profile created later joins it too. A trunk turns
-// on bridge VLAN filtering even when Admin is the only profile. A port becoming
-// a trunk is not a profile change (its devices keep the VLAN the switch gives
-// them); a trunk returning to a profile is, and the preview places each device
-// behind it in the VLAN the switch tagged it with.
+// including Admin's, and a profile created later joins it too. Carrying the
+// inherited Admin VLAN tagged does not delegate a port. Unassigned ports keep
+// that tagging; an explicit profile assignment makes the port untagged. On a
+// bridge without VLAN filtering every port is Admin's, and assigning one to
+// Admin writes no bridge VLAN.
+// A trunk turns on bridge VLAN filtering even when Admin is the only profile.
+// A port becoming a trunk is not a profile change (its devices keep the VLAN
+// the switch gives them); a trunk returning to a profile is, and the preview
+// places each device behind it in the VLAN the switch tagged it with.
 // A trunk also carries the access-point backhaul (§20) untagged: a VLAN of no
-// profile, IPv6 link-local only, reaching only the adoption listener and the
-// management tunnel. Its number is the highest tag no bridge VLAN holds when
-// the first trunk is set (4094 unless a profile has it), recorded as the
-// `backhaul` interface's device (`<bridge>.<vlan>`) and kept while any trunk
-// exists; the backhaul goes with the last trunk. A
-// port is reported as a trunk when it is tagged in every profile VLAN and
-// untagged in none; the backhaul membership does not count. A router upgraded
-// from a release whose trunks had no backhaul gets one at boot.
+// profile, IPv6 link-local only. The router records its tag as the `backhaul`
+// interface's device (`<bridge>.<vlan>`), using the highest available tag when
+// allocating it. The backhaul goes with the last trunk. Older configs without
+// a delegation record infer trunks from profile VLAN membership alone.
 // Errors: `InvalidTrunkPort` (1027) for a trunk with a profile, on the WAN
 // port, or on a USB port.
 ```
@@ -2615,7 +2615,16 @@ session (the router's root password), and a StartWRT firmware image refuses both
 with `InvalidRequest`. Neither has a CLI subcommand of its own: `startwrt-cli
 adopt [--dry-run] [--resolve-conflicts]` runs the same adopt in its own process,
 then restarts the daemon. Guest mode keeps LuCI on plain HTTP; adoption turns on
-the HTTP→HTTPS redirect. For the LuCI proxy, the package enforces uhttpd's RFC1918
+the HTTP→HTTPS redirect. A LAN on a VLAN of `br-lan` stays there, and the Admin
+profile records that VLAN's ID. When filtering starts on an unfiltered bridge,
+unassigned ports keep carrying the tagged Admin VLAN without being delegated.
+Correcting that record on an already adopted router preserves existing VPN
+routing tables and issued peer addresses. Saved access-point ports assigned to
+Admin follow the corrected tag before the migration commits it. Explicit tagged
+Admin Wi-Fi passwords move with the mappings they select; default passwords and
+unrelated, shared or ambiguous bindings stay unchanged. Live
+netifd reloads the bindings before the corrected Admin tag is saved, without
+forcing radios on. For the LuCI proxy, the package enforces uhttpd's RFC1918
 filter against the original connection addresses.
 
 ### `adopt.status`
@@ -3022,9 +3031,10 @@ struct SyncSnapshot {
 // Neither setting alone rewrites network or Wi-Fi.
 ```
 
-Format 3 requires applying the admin login and time zone. It retains format 2's profile-scoped
-router-advertisement grants. The AP renders its guard from committed settings after restart.
-Legacy MAC-only grants do not exempt any VLAN.
+Format 4 identifies Admin by the profile bound to `lan`, not a fixed VLAN. The default Wi-Fi
+password follows that profile's tag. Format 3 requires applying the admin login and time zone.
+Format 2 scopes router-advertisement grants to a profile VLAN. The AP renders its guard from
+committed settings after restart; legacy MAC-only grants do not exempt any VLAN.
 
 ### `access-point.adoption.candidates`
 
