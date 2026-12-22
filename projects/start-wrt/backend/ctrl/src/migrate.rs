@@ -1454,16 +1454,18 @@ config bridge-vlan
                            config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '1'\n\tlist ports 'eth0:t'\n\n\
                            config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '10'\n\tlist ports 'eth1:t'\n";
             write(&dir, "etc/config/network", network);
-            if image {
-                configure_dns_listener_address(dir.path()).await.unwrap();
-            }
-            let network = read(&dir, "etc/config/network");
             write(
                 &dir,
                 "etc/config/startwrt",
                 "config install 'install'\n\toption mode 'apk'\n\toption adopted '1'\n\n\
                  config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '1'\n",
             );
+            if image {
+                replay_before_trunk_backhaul(dir.path(), false)
+                    .await
+                    .unwrap();
+            }
+            let network = read(&dir, "etc/config/network");
             run(dir.path()).await.unwrap();
             assert_eq!(record(&dir), current());
             assert_eq!(read(&dir, "etc/config/network"), network);
