@@ -21,6 +21,34 @@ pub fn current_ifindex() -> u32 {
     nix::net::if_::if_nametoindex(WIREGUARD_INTERFACE_NAME).unwrap_or(0)
 }
 
+/// How long a WireGuard session outlives its handshake.
+pub const REJECT_AFTER_SECS: u64 = 180;
+
+/// Each peer's latest handshake in Unix seconds, keyed by padded public key.
+/// Holds only peers that have connected since the interface came up.
+pub async fn latest_handshakes() -> Result<BTreeMap<String, u64>, Error> {
+    if current_ifindex() == 0 {
+        return Ok(BTreeMap::new());
+    }
+    let output = Command::new("wg")
+        .arg("show")
+        .arg(WIREGUARD_INTERFACE_NAME)
+        .arg("latest-handshakes")
+        .invoke(ErrorKind::Network)
+        .await?;
+    Ok(parse_handshakes(&String::from_utf8_lossy(&output)))
+}
+
+fn parse_handshakes(output: &str) -> BTreeMap<String, u64> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let (key, time) = line.split_once('\t')?;
+            Some((key.to_owned(), time.parse().ok().filter(|t| *t > 0)?))
+        })
+        .collect()
+}
+
 /// Legacy marker retained for StartOS gateway auto-detection.
 pub const START_TUNNEL_MARKER: &str = "StartTunnel";
 
@@ -394,6 +422,14 @@ mod tests {
 
     fn client() -> WgConfig {
         WgConfig::generate("phone".into(), WgClientKind::Client)
+    }
+
+    #[test]
+    fn handshakes_omit_peers_that_never_connected() {
+        assert_eq!(
+            parse_handshakes("a2V5MQ==\t1700000000\na2V5Mg==\t0\n"),
+            BTreeMap::from([("a2V5MQ==".to_owned(), 1_700_000_000)])
+        );
     }
 
     #[test]

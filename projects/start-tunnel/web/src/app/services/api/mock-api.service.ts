@@ -102,6 +102,21 @@ export class MockApiService extends ApiService {
 
       return null
     },
+    'device.status': async () =>
+      Object.entries(mockTunnelData.wg.subnets).flatMap(
+        ([subnet, { clients }]) =>
+          Object.entries(clients).map(([ip, { name }], i) => {
+            const lastSeen = [42, 900, 7_500, null, 260_000][i % 5] ?? null
+
+            return {
+              subnet,
+              ip,
+              name,
+              connected: lastSeen !== null && lastSeen < 180,
+              lastSeen,
+            }
+          }),
+      ),
     'device.show-config': async ({ endpoint }) => mockConfig(endpoint),
     'device.rotate-keys': async ({ endpoint }) => mockConfig(endpoint),
     'device.set-dns-injection': async params => {

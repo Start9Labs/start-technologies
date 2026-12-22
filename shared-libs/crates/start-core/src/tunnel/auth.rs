@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use chrono::TimeDelta;
 use clap::Parser;
 use imbl_value::InternedString;
 use itertools::Itertools;
@@ -97,6 +98,7 @@ impl SignatureAuthContext for TunnelContext {
 impl SignatureAuthorizationContext for TunnelContext {
     type AdditionalMetadata = LoginMetadata;
     type CheckPubkeyRes = Option<InternedString>;
+    const LAST_ACTIVE_RESOLUTION: TimeDelta = TimeDelta::minutes(5);
     fn open_authed_continuations(&self) -> &OpenAuthedContinuations<Option<InternedString>> {
         &self.open_authed_continuations
     }

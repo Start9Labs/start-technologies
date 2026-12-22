@@ -42,7 +42,9 @@ use crate::tunnel::db::{PortForward, PortForwards, TunnelDatabase};
 use crate::tunnel::dns::DnsProxyController;
 use crate::tunnel::forward::address::ForwardAddress;
 use crate::tunnel::migrations::run_migrations;
-use crate::tunnel::wg::{WIREGUARD_INTERFACE_NAME, WgServer, WgSubnetMap, current_ifindex};
+use crate::tunnel::wg::{
+    WIREGUARD_INTERFACE_NAME, WgServer, WgSubnetMap, current_ifindex, latest_handshakes,
+};
 use crate::util::Invoke;
 use crate::util::collections::OrdMapIterMut;
 use crate::util::sync::{SyncMutex, Watch};
@@ -510,6 +512,12 @@ impl TunnelContext {
         })
         .await
         .with_kind(ErrorKind::Unknown)?
+    }
+
+    /// Waits for a WireGuard change in progress to finish.
+    pub(super) async fn device_handshakes(&self) -> Result<BTreeMap<String, u64>, Error> {
+        let _guard = self.wireguard_write_lock.lock().await;
+        latest_handshakes().await
     }
 
     pub(super) async fn update_dns_injectors(

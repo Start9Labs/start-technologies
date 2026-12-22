@@ -67,7 +67,7 @@ Teléfonos, portátiles y otros pares que solo se conectan hacia fuera; no tiene
 
 ### Columnas
 
-Nombre, subred, IPv4 de LAN, la dirección pública desde la que sale el tráfico (IPv4 de WAN) y la IPv6 de cada dispositivo. Usa el menú de una fila para editarlo, ver su configuración de WireGuard, cambiar su rol o quitarlo.
+Nombre, subred, IPv4 de LAN, la dirección pública desde la que sale el tráfico (IPv4 de WAN), la IPv6 de cada dispositivo y su última conexión. **Conectado** significa que la sesión de WireGuard del dispositivo está activa; un guion, que no se ha conectado desde que WireGuard se inició por última vez. Usa el menú de una fila para editarlo, ver su configuración de WireGuard, cambiar su rol o quitarlo.
 
 <a href="https://docs.start9.com/start-tunnel/devices.html" target="_blank" rel="noreferrer">Más información →</a>`,
 

@@ -1,7 +1,12 @@
 import { Component, computed, inject, signal } from '@angular/core'
 import { toSignal } from '@angular/core/rxjs-interop'
 import { FormsModule } from '@angular/forms'
-import { DialogService, ErrorService, TaskService } from '@start9labs/shared'
+import {
+  DialogService,
+  ErrorService,
+  i18nService,
+  TaskService,
+} from '@start9labs/shared'
 import { T } from '@start9labs/start-core'
 import { TuiResponsiveDialogService } from '@taiga-ui/addon-mobile'
 import { TuiComparator, TuiTable } from '@taiga-ui/addon-table'
@@ -16,7 +21,7 @@ import {
 import { TUI_CONFIRM, TuiSkeleton, TuiSwitch } from '@taiga-ui/kit'
 import { TuiCardLarge, TuiHeader } from '@taiga-ui/layout'
 import { PatchDB } from 'patch-db-client'
-import { filter, map } from 'rxjs'
+import { catchError, filter, from, map, of, switchMap, timer } from 'rxjs'
 import { PlaceholderComponent } from 'src/app/routes/home/components/placeholder'
 import { defaultWanIp, wanOptions } from 'src/app/routes/home/components/wan'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
@@ -28,7 +33,7 @@ import {
   DEVICES_CONFIG,
   DeviceConfigData,
 } from './config'
-import { deviceIpv6, MappedDevice } from './utils'
+import { deviceIpv6, MappedDevice, timeAgo } from './utils'
 
 type DeviceRow = { name: string; subnet: { name: string }; ip: string }
 
@@ -59,6 +64,7 @@ type DeviceRow = { name: string; subnet: { name: string }; ip: string }
             <th tuiTh>{{ 'Auto-publish' | i18n }}</th>
             <th tuiTh>{{ 'WAN IPv4' | i18n }}</th>
             <th tuiTh>{{ 'IPv6' | i18n }}</th>
+            <th tuiTh>{{ 'Last seen' | i18n }}</th>
             <th tuiTh></th>
           </tr>
         </thead>
@@ -112,6 +118,7 @@ type DeviceRow = { name: string; subnet: { name: string }; ip: string }
                 }
               </td>
               <td tuiTd>{{ device.ipv6 ?? '—' }}</td>
+              <td tuiTd>{{ lastSeen()[device.ip] ?? '—' }}</td>
               <td tuiTd [style.padding-inline-end.rem]="0.625">
                 <button
                   tuiIconButton
@@ -169,7 +176,7 @@ type DeviceRow = { name: string; subnet: { name: string }; ip: string }
             </tr>
           } @empty {
             <tr>
-              <td colspan="8">
+              <td colspan="9">
                 <app-placeholder icon="@tui.laptop">
                   {{ 'No servers' | i18n }}
                 </app-placeholder>
@@ -203,6 +210,7 @@ type DeviceRow = { name: string; subnet: { name: string }; ip: string }
             <th tuiTh [sorter]="byIp">{{ 'LAN IPv4' | i18n }}</th>
             <th tuiTh>{{ 'WAN IPv4' | i18n }}</th>
             <th tuiTh>{{ 'IPv6' | i18n }}</th>
+            <th tuiTh>{{ 'Last seen' | i18n }}</th>
             <th tuiTh></th>
           </tr>
         </thead>
@@ -222,6 +230,7 @@ type DeviceRow = { name: string; subnet: { name: string }; ip: string }
                 }
               </td>
               <td tuiTd>{{ device.ipv6 ?? '—' }}</td>
+              <td tuiTd>{{ lastSeen()[device.ip] ?? '—' }}</td>
               <td tuiTd [style.padding-inline-end.rem]="0.625">
                 <button
                   tuiIconButton
@@ -279,7 +288,7 @@ type DeviceRow = { name: string; subnet: { name: string }; ip: string }
             </tr>
           } @empty {
             <tr>
-              <td colspan="6">
+              <td colspan="7">
                 <app-placeholder icon="@tui.laptop">
                   {{ 'No clients' | i18n }}
                 </app-placeholder>
@@ -323,6 +332,7 @@ export default class Devices {
   private readonly errorService = inject(ErrorService)
   private readonly patch = inject<PatchDB<TunnelData>>(PatchDB)
   private readonly i18n = inject(i18nPipe)
+  private readonly language = inject(i18nService)
 
   protected readonly togglingDns = signal<string | null>(null)
   protected readonly togglingPf = signal<string | null>(null)
@@ -353,6 +363,27 @@ export default class Devices {
     ),
     { initialValue: null },
   )
+
+  private readonly statuses = toSignal(
+    timer(0, 10_000).pipe(
+      switchMap(() =>
+        from(this.api.rpc.device.status({})).pipe(catchError(() => of([]))),
+      ),
+    ),
+    { initialValue: [] },
+  )
+
+  protected readonly lastSeen = computed<Record<string, string>>(() => {
+    const connected = this.i18n.transform('Connected')
+
+    return Object.fromEntries(
+      this.statuses().flatMap(({ ip, connected: online, lastSeen }) =>
+        lastSeen === null
+          ? []
+          : [[ip, online ? connected : timeAgo(lastSeen, this.language.lang)]],
+      ),
+    )
+  })
 
   protected readonly loading = computed(() => this.subnets() === null)
 

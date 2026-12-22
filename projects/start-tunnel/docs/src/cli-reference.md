@@ -119,6 +119,12 @@ its subnet's setting.
 
 - `--wan-ip <IP>` — An IPv4 address assigned to the StartTunnel host. Omit to inherit the subnet's setting.
 
+### `start-tunnel device status`
+
+Show which devices are connected, across all subnets, and when each was last seen. See [Checking whether a device is connected](./devices.md#checking-whether-a-device-is-connected).
+
+- `--format` — Output format
+
 ### `start-tunnel device show-config <SUBNET> <IP>`
 
 Display the WireGuard configuration file for a device.

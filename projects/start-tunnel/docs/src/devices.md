@@ -39,6 +39,12 @@ A Server has two independently-toggleable capabilities, shown as switches in the
 
 Only enable these for servers you trust. Clients have neither capability.
 
+## Checking whether a device is connected
+
+The **Last seen** column shows **Connected** while a device's WireGuard session is live, and otherwise how long ago the device last connected. A dash means it has not connected since WireGuard last started on the VPS. From the command line, run `start-tunnel device status`.
+
+A device that goes offline keeps showing **Connected** for up to three minutes.
+
 ## Changing a device's role
 
 Use a device's actions menu to **Change to Server** or **Change to Client**. Changing to Server turns both Server capabilities on; changing to Client turns them off and moves the device to the Clients table.

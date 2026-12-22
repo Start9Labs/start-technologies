@@ -79,7 +79,7 @@ Phones, laptops, and other peers that only connect out; they have no gateway-con
 
 ### Columns
 
-Name, subnet, LAN IPv4, the public address traffic exits from (WAN IPv4), and each device's IPv6. Use a row's menu to edit it, view its WireGuard config, switch its role, or remove it.
+Name, subnet, LAN IPv4, the public address traffic exits from (WAN IPv4), each device's IPv6, and when it was last seen. **Connected** means the device's WireGuard session is live; a dash means it hasn't connected since WireGuard last started. Use a row's menu to edit it, view its WireGuard config, switch its role, or remove it.
 
 <a href="https://docs.start9.com/start-tunnel/devices.html" target="_blank" rel="noreferrer">Learn more →</a>`,
 

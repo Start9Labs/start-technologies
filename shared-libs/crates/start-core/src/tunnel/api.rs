@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
 use std::str::FromStr;
 
+use chrono::Utc;
 use clap::{Parser, ValueEnum};
 use hickory_server::proto::rr::{Name, RecordType};
 use imbl_value::InternedString;
@@ -20,7 +22,8 @@ use crate::tunnel::db::{DnsRecordEntry, PortForward, TunnelDatabase};
 use crate::tunnel::forward::address::ForwardAddress;
 use crate::tunnel::forward::pinhole;
 use crate::tunnel::wg::{
-    DnsConfig, WIREGUARD_INTERFACE_NAME, WgClientKind, WgConfig, WgSubnetClients, WgSubnetConfig,
+    DnsConfig, REJECT_AFTER_SECS, WIREGUARD_INTERFACE_NAME, WgClientKind, WgConfig,
+    WgSubnetClients, WgSubnetConfig, WgSubnetMap,
 };
 use crate::tunnel::wg6;
 use crate::util::serde::{HandlerExtSerde, display_serializable};
@@ -277,6 +280,35 @@ pub fn device_api<C: Context>() -> ParentHandler<C> {
                     Ok(())
                 })
                 .with_about("about.list-devices-in-subnet")
+                .with_call_remote::<CliContext>(),
+        )
+        .subcommand(
+            "status",
+            from_fn_async(device_status)
+                .with_display_serializable()
+                .with_custom_display_fn(|HandlerArgs { params, .. }, res| {
+                    use prettytable::*;
+
+                    if let Some(format) = params.format {
+                        return display_serializable(format, res);
+                    }
+
+                    let mut table = Table::new();
+                    table.add_row(row![bc => "NAME", "IP", "CONNECTED", "LAST SEEN"]);
+                    for device in res {
+                        table.add_row(row![
+                            device.name,
+                            device.ip,
+                            device.connected,
+                            display_last_seen(device.last_seen)
+                        ]);
+                    }
+
+                    print_table(&table)?;
+
+                    Ok(())
+                })
+                .with_about("about.show-when-devices-were-last-seen")
                 .with_call_remote::<CliContext>(),
         )
         .subcommand(
@@ -1117,6 +1149,72 @@ pub async fn list_devices(
         .as_idx(&subnet)
         .or_not_found(&subnet)?
         .de()
+}
+
+#[derive(Deserialize, Serialize, VisitFields)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceStatus {
+    subnet: Ipv4Net,
+    ip: Ipv4Addr,
+    name: InternedString,
+    /// Whether the device holds a live WireGuard session.
+    connected: bool,
+    /// Seconds since the device's latest handshake, if any since WireGuard last started.
+    last_seen: Option<u64>,
+}
+
+rpc_toolkit::reflect_ts!(DeviceStatus);
+rpc_toolkit::ts_export!(DeviceStatus, namespaces = ["tunnel"]);
+
+fn display_last_seen(secs: Option<u64>) -> String {
+    let Some(secs) = secs else {
+        return "-".into();
+    };
+    let elapsed = match secs {
+        0..60 => format!("{secs}s"),
+        60..3_600 => format!("{}m", secs / 60),
+        3_600..86_400 => format!("{}h", secs / 3_600),
+        _ => format!("{}d", secs / 86_400),
+    };
+    t!("tunnel.api.last-seen-ago", elapsed = elapsed).into_owned()
+}
+
+/// Every device's connection state, across all subnets.
+pub async fn device_status(ctx: TunnelContext) -> Result<Vec<DeviceStatus>, Error> {
+    let subnets = ctx.db.peek().await.as_wg().as_subnets().de()?;
+    let handshakes = ctx.device_handshakes().await?;
+    let now = Utc::now().timestamp().max(0) as u64;
+    Ok(device_statuses(subnets, &handshakes, now))
+}
+
+fn device_statuses(
+    subnets: WgSubnetMap,
+    handshakes: &BTreeMap<String, u64>,
+    now: u64,
+) -> Vec<DeviceStatus> {
+    subnets
+        .0
+        .into_iter()
+        .flat_map(|(subnet, config)| {
+            config
+                .clients
+                .0
+                .into_iter()
+                .map(move |(ip, device)| (subnet, ip, device))
+        })
+        .map(|(subnet, ip, device)| {
+            let last_seen = handshakes
+                .get(&device.key.verifying_key().to_padded_string())
+                .map(|time| now.saturating_sub(*time));
+            DeviceStatus {
+                subnet,
+                ip,
+                name: device.name,
+                connected: last_seen.is_some_and(|secs| secs < REJECT_AFTER_SECS),
+                last_seen,
+            }
+        })
+        .collect()
 }
 
 fn parse_endpoint_host(value: &str) -> Result<String, url::ParseError> {
@@ -2063,6 +2161,33 @@ mod tests {
             .insert("10.59.0.1/24".parse().unwrap(), subnet);
         db.webserver.listen = Some("8.8.4.4:443".parse().unwrap());
         db
+    }
+
+    #[test]
+    fn device_statuses_follow_the_latest_handshake() {
+        let now = 1_700_000_000;
+        let status = |handshake: Option<u64>| {
+            let subnets = config_fixture(None, None).wg.subnets;
+            let subnet = subnets.0.values().next().unwrap();
+            let device = subnet.clients.0.values().next().unwrap();
+            let key = device.key.verifying_key().to_padded_string();
+            let handshakes = handshake.map(|time| (key, time)).into_iter().collect();
+            let devices = device_statuses(subnets, &handshakes, now);
+            assert_eq!(devices.len(), 1);
+            (devices[0].connected, devices[0].last_seen)
+        };
+        assert_eq!(status(None), (false, None));
+        assert_eq!(status(Some(now - 179)), (true, Some(179)));
+        assert_eq!(status(Some(now - 180)), (false, Some(180)));
+        assert_eq!(status(Some(now + 5)), (true, Some(0)));
+    }
+
+    #[test]
+    fn last_seen_displays_the_largest_whole_unit() {
+        for (secs, shown) in [(59, "59s"), (60, "1m"), (7_199, "1h"), (172_800, "2d")] {
+            assert!(display_last_seen(Some(secs)).contains(shown), "{secs}");
+        }
+        assert_eq!(display_last_seen(None), "-");
     }
 
     fn config_params(endpoint: Option<&str>, local: Option<&str>) -> ShowConfigParams {

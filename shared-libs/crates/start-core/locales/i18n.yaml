@@ -5272,6 +5272,13 @@ tunnel.api.invalid-name:
   fr_FR: 'Les noms ne doivent pas être vides ni composés uniquement d’espaces, ne doivent contenir aucun caractère de contrôle et doivent comporter au maximum %{max} caractères'
   pl_PL: 'Nazwy nie mogą być puste ani składać się wyłącznie z białych znaków, nie mogą zawierać znaków sterujących i mogą mieć najwyżej %{max} znaków'
 
+tunnel.api.last-seen-ago:
+  en_US: "%{elapsed} ago"
+  de_DE: "vor %{elapsed}"
+  es_ES: "hace %{elapsed}"
+  fr_FR: "il y a %{elapsed}"
+  pl_PL: "%{elapsed} temu"
+
 tunnel.api.wireguard-apply-failed:
   en_US: 'The change was saved but could not be fully applied. Restart the StartTunnel service to apply the saved configuration.'
   de_DE: 'Die Änderung wurde gespeichert, konnte aber nicht vollständig angewendet werden. Starten Sie den StartTunnel-Dienst neu, um die gespeicherte Konfiguration anzuwenden.'
@@ -9792,6 +9799,13 @@ about.show-gateways-startos-can-listen-on:
   es_ES: "Mostrar gateways en los que StartOS puede escuchar"
   fr_FR: "Afficher les passerelles sur lesquelles StartOS peut écouter"
   pl_PL: "Pokaż bramy, na których StartOS może nasłuchiwać"
+
+about.show-when-devices-were-last-seen:
+  en_US: "Show which devices are connected and when the others were last seen"
+  de_DE: "Anzeigen, welche Geräte verbunden sind und wann die übrigen zuletzt gesehen wurden"
+  es_ES: "Mostrar qué dispositivos están conectados y cuándo se vio por última vez a los demás"
+  fr_FR: "Afficher les appareils connectés et la dernière activité des autres"
+  pl_PL: "Pokaż, które urządzenia są połączone i kiedy ostatnio widziano pozostałe"
 
 about.show-wireguard-configuration-for-device:
   en_US: "Show WireGuard configuration for device"

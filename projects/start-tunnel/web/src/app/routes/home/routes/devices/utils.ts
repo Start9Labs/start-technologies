@@ -125,3 +125,19 @@ export function getIp({ clients, range, ipv6 }: MappedSubnet) {
 
   return ''
 }
+
+const UNITS = [
+  [86_400, 'day'],
+  [3_600, 'hour'],
+  [60, 'minute'],
+  [1, 'second'],
+] as const
+
+export function timeAgo(seconds: number, lang: string): string {
+  const [size, unit] = UNITS.find(([size]) => seconds >= size) ?? UNITS[3]
+
+  return new Intl.RelativeTimeFormat(lang.replace('_', '-')).format(
+    -Math.floor(seconds / size),
+    unit,
+  )
+}
