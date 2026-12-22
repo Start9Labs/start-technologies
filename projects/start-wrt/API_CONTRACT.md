@@ -2596,9 +2596,10 @@ profile records that VLAN's ID. When filtering starts on an unfiltered bridge,
 unassigned ports keep carrying the tagged Admin VLAN without being delegated.
 Correcting that record on an already adopted router preserves existing VPN
 routing tables and issued peer addresses. Explicit tagged Admin Wi-Fi passwords
-follow the corrected tag; default passwords and other Wi-Fi networks keep their
-bindings. For the LuCI proxy, the package enforces uhttpd's RFC1918 filter
-against the original connection addresses.
+follow the corrected tag together with the mappings they select; default
+passwords, other Wi-Fi networks, and access points where the tag is ambiguous
+keep their bindings. For the LuCI proxy, the package enforces uhttpd's RFC1918
+filter against the original connection addresses.
 
 ### `adopt.status`
 

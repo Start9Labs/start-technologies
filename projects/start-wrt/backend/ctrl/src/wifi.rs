@@ -76,19 +76,23 @@ pub(crate) fn append_profile_vlan(
 #[derive(Default)]
 pub(crate) struct AdminWifiVlanRepair {
     pub changed: bool,
-    /// The corrected wireless bindings may not have been loaded before a retry.
+    /// Whether Admin has bindings at the corrected ID. A retry can find them
+    /// written but not loaded.
     pub has_corrected_bindings: bool,
 }
 
+/// Moves Admin's tagged Wi-Fi passwords and the mappings they select to the
+/// corrected VLAN ID, never one without the other. An AP where another network,
+/// or a mapping without an AP, holds either ID keeps its passwords and mappings.
 pub(crate) fn repair_admin_wifi_vlan(
     cfgs: &mut Configs,
     from: u16,
     to: u16,
 ) -> Result<AdminWifiVlanRepair, Error> {
     let has_bridge_vlan = cfgs["network"].sections.iter().any(|section| {
-        section.get::<NetworkBridgeVlan>().is_ok_and(|vlan| {
-            vlan.vlan == to && vlan.device == crate::ethernet::DEFAULT_LAN_BRIDGE
-        })
+        section
+            .get::<NetworkBridgeVlan>()
+            .is_ok_and(|vlan| vlan.vlan == to && vlan.device == crate::ethernet::DEFAULT_LAN_BRIDGE)
     });
     let wireless = &mut cfgs["wireless"];
     let mappings: Vec<_> = wireless
@@ -98,30 +102,32 @@ pub(crate) fn repair_admin_wifi_vlan(
         .filter(|mapping| mapping.vid == from || mapping.vid == to)
         .collect();
     let usable = |ap: &str| {
-        !mappings.iter().any(|mapping| {
-            mapping.network != LAN_INTERFACE
-                && mapping.iface.as_deref().is_none_or(|iface| iface == ap)
-        })
+        !mappings
+            .iter()
+            .any(|mapping| match mapping.iface.as_deref() {
+                Some(iface) => iface == ap && mapping.network != LAN_INTERFACE,
+                None => true,
+            })
     };
     let mut bound_at_target: BTreeSet<_> = mappings
         .iter()
         .filter(|mapping| mapping.vid == to && mapping.network == LAN_INTERFACE)
-        .map(|mapping| mapping.iface.clone())
+        .filter_map(|mapping| mapping.iface.clone())
         .collect();
     let mut repaired = AdminWifiVlanRepair::default();
     let mut tagged_aps = BTreeSet::new();
     wireless.sections.retain_mut(|section| {
         if let Ok(mapping) = section.get::<WifiVlan>() {
-            if mapping.name != LAN_INTERFACE || mapping.network != LAN_INTERFACE {
+            if mapping.network != LAN_INTERFACE {
                 return true;
             }
-            if !mapping.iface.as_deref().is_some_and(usable) {
+            let Some(ap) = mapping.iface.filter(|ap| usable(ap)) else {
                 return true;
-            }
+            };
             if mapping.vid == from {
                 repaired.changed = true;
                 repaired.has_corrected_bindings = true;
-                if !bound_at_target.insert(mapping.iface) {
+                if !bound_at_target.insert(ap) {
                     return false;
                 }
                 section.set_option("vid", to);
@@ -147,9 +153,9 @@ pub(crate) fn repair_admin_wifi_vlan(
         }
         true
     });
-    if has_bridge_vlan && !bound_at_target.contains(&None) {
+    if has_bridge_vlan {
         for ap in tagged_aps {
-            if !bound_at_target.contains(&Some(ap.clone())) {
+            if !bound_at_target.contains(&ap) {
                 append_profile_vlan(wireless, &ap, LAN_INTERFACE, to)?;
                 repaired.changed = true;
             }
@@ -4361,5 +4367,64 @@ Band 4:
         assert!(written.contains("option htmode 'HE40'"), "{written}");
         assert!(written.contains("option htmode 'HE80'"), "{written}");
         assert!(written.contains("option country 'US'"), "{written}");
+    }
+
+    async fn repair_admin_wifi(network: &str, wireless: &str) -> (bool, String) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("network"), network).unwrap();
+        std::fs::write(dir.path().join("wireless"), wireless).unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["network", "wireless"])
+            .await
+            .unwrap();
+        let repaired = repair_admin_wifi_vlan(&mut cfgs, 1, 10).unwrap();
+        (repaired.changed, cfgs["wireless"].dump_str())
+    }
+
+    #[tokio::test]
+    async fn an_admin_mapping_moves_with_its_passwords_whatever_its_name() {
+        let wireless = "\
+config wifi-vlan
+\toption name 'vlan1'
+\toption network 'lan'
+\toption iface 'main'
+\toption vid '1'
+
+config wifi-station
+\toption iface 'main'
+\toption key 'fixture-password'
+\toption vid '1'
+";
+        let (changed, written) = repair_admin_wifi(
+            "config interface 'lan'\n\toption device 'br-lan.10'\n",
+            wireless,
+        )
+        .await;
+        assert!(changed);
+        assert_eq!(written, wireless.replace("vid '1'", "vid '10'"));
+    }
+
+    #[tokio::test]
+    async fn a_mapping_without_an_ap_keeps_admins_wifi_passwords() {
+        let wireless = "\
+config wifi-vlan
+\toption name 'lan'
+\toption network 'lan'
+\toption vid '1'
+
+config wifi-station
+\toption label 'Explicit'
+\toption iface 'main'
+\toption key 'fixture-password'
+\toption vid '1'
+";
+        let (changed, written) = repair_admin_wifi(
+            "config interface 'lan'\n\toption device 'br-lan.10'\n\n\
+             config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '10'\n",
+            wireless,
+        )
+        .await;
+        assert!(!changed);
+        assert_eq!(written, wireless);
     }
 }
