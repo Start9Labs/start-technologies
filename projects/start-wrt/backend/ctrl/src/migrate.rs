@@ -62,7 +62,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::ScopeIpv6Names,
     Migration::AdminProfileOnLanVlan,
     Migration::RemoveOrphanedProfileRouting,
-    Migration::ReplayBeforeTrunkBackhaul,
+    Migration::ReservedTrunkReplay,
     Migration::AddTrunkBackhaul,
 ];
 
@@ -122,9 +122,9 @@ enum Migration {
     AdminProfileOnLanVlan,
     /// Earlier releases left most of a deleted profile's policy routing behind.
     RemoveOrphanedProfileRouting,
-    /// Replays image migrations skipped by overlapping bench counts.
-    ReplayBeforeTrunkBackhaul,
-    /// Reconciles saved trunks after the install mode's prerequisites.
+    /// Keeps the final repair reachable from earlier bench counts.
+    ReservedTrunkReplay,
+    /// Replays applicable prerequisites before reconciling saved trunks.
     AddTrunkBackhaul,
 }
 
@@ -162,7 +162,7 @@ impl Migration {
             Migration::ScopeIpv6Names => scope_ipv6_names(root).await,
             Migration::AdminProfileOnLanVlan => admin_profile_on_lan_vlan(root).await,
             Migration::RemoveOrphanedProfileRouting => remove_orphaned_profile_routing(root).await,
-            Migration::ReplayBeforeTrunkBackhaul => replay_before_trunk_backhaul(root, false).await,
+            Migration::ReservedTrunkReplay => Ok(()),
             Migration::AddTrunkBackhaul => install_trunk_backhaul(root).await,
         }
     }
@@ -171,6 +171,7 @@ impl Migration {
         match self {
             Migration::AddTrunkBackhaul => true,
             Migration::AdminProfileOnLanVlan => package,
+            Migration::ReservedTrunkReplay => false,
             Migration::RemoveEtcNftablesRules
             | Migration::StripUnreferencedWanZoneVpns
             | Migration::PppoeWanIpv6
@@ -194,8 +195,7 @@ impl Migration {
             | Migration::StoreVpnClientMtus
             | Migration::RouteVpnChainsByParent
             | Migration::ScopeIpv6Names
-            | Migration::RemoveOrphanedProfileRouting
-            | Migration::ReplayBeforeTrunkBackhaul => !package,
+            | Migration::RemoveOrphanedProfileRouting => !package,
         }
     }
 
@@ -253,7 +253,7 @@ impl Migration {
             Migration::RemoveOrphanedProfileRouting => {
                 "remove routes left behind by deleted Security Profiles"
             }
-            Migration::ReplayBeforeTrunkBackhaul => "preserve profile, tunnel and DNS settings",
+            Migration::ReservedTrunkReplay => "preserve the migration record",
             Migration::AddTrunkBackhaul => {
                 "let access points connect through ports delegated to a managed switch"
             }
@@ -796,7 +796,7 @@ fn unreleased_before(migration: Migration) -> &'static [Migration] {
 }
 
 async fn replay_before_trunk_backhaul(root: &Path, package: bool) -> Result<(), Error> {
-    for &migration in unreleased_before(Migration::ReplayBeforeTrunkBackhaul) {
+    for &migration in unreleased_before(Migration::AddTrunkBackhaul) {
         if migration.applies_to(package) {
             Box::pin(migration.apply(root)).await?;
         }
@@ -805,9 +805,7 @@ async fn replay_before_trunk_backhaul(root: &Path, package: bool) -> Result<(), 
 }
 
 async fn install_trunk_backhaul(root: &Path) -> Result<(), Error> {
-    if crate::adopt::package_install_under(root) {
-        replay_before_trunk_backhaul(root, true).await?;
-    }
+    replay_before_trunk_backhaul(root, crate::adopt::package_install_under(root)).await?;
     let uci = uci_root(root);
     let arena = Arena::new();
     let mut cfgs = parse_all(&uci, &arena, &["network", "firewall", "startwrt"]).await?;
@@ -1258,7 +1256,7 @@ config bridge-vlan
     #[tokio::test]
     async fn a_managed_package_gives_its_saved_trunk_a_backhaul_without_image_replay() {
         for count in [
-            Migration::ReplayBeforeTrunkBackhaul,
+            Migration::ReservedTrunkReplay,
             Migration::AddTrunkBackhaul,
         ] {
             let prior = pending(count);
@@ -1378,11 +1376,11 @@ config bridge-vlan
 
     #[test]
     fn the_backhaul_replays_exactly_the_unreleased_entries_ahead_of_it() {
-        let replayed = unreleased_before(Migration::ReplayBeforeTrunkBackhaul);
+        let replayed = unreleased_before(Migration::AddTrunkBackhaul);
         assert_eq!(replayed.first(), Some(&MIGRATIONS[RELEASED]));
         assert_eq!(
             MIGRATIONS[RELEASED + replayed.len()],
-            Migration::ReplayBeforeTrunkBackhaul
+            Migration::AddTrunkBackhaul
         );
         assert!(!replayed.contains(&Migration::RankWanBehindProfiles));
     }
@@ -1431,24 +1429,41 @@ config bridge-vlan
     }
 
     #[tokio::test]
-    async fn upgrade_removes_routing_left_by_deleted_profiles() {
-        let migration = Migration::RemoveOrphanedProfileRouting;
-        let dir = router(Some(&pending(migration)), true);
-        write(&dir, "etc/config/startwrt", LEGACY_PROFILES);
+    async fn upgrade_removes_routing_left_by_deleted_profiles_on_images() {
         let live = "config route6 'prt6_guest'\n\toption interface 'wg_new'\n\toption target '::/0'\n\toption table '101'\n\nconfig rule6 'prr6_guest'\n\toption in 'guest'\n\toption lookup '101'\n\toption priority '200'\n";
-        write(
-            &dir,
-            "etc/config/network",
-            &format!("{live}\nconfig route6 'prt6_old'\n\toption interface 'wg_old'\n\toption target '::/0'\n\toption table '101'\n\nconfig rule6 'vsr6_old'\n\toption in 'wg_old'\n\toption lookup '101'\n\toption priority '200'\n"),
-        );
-        run(dir.path()).await.unwrap();
-        assert_eq!(record(&dir), current());
-        let network = read(&dir, "etc/config/network");
-        assert!(!network.contains("_old'"), "{network}");
-        assert!(network.contains("prt6_guest") && network.contains("prr6_guest"));
+        let network = format!("{live}\nconfig route6 'prt6_old'\n\toption interface 'wg_old'\n\toption target '::/0'\n\toption table '101'\n\nconfig rule6 'vsr6_old'\n\toption in 'wg_old'\n\toption lookup '101'\n\toption priority '200'\n");
+        for (prior, package) in [
+            (pending(Migration::RemoveOrphanedProfileRouting), false),
+            ("26\n".to_owned(), false),
+            ("26\n".to_owned(), true),
+        ] {
+            let dir = router(Some(&prior), true);
+            let mut startwrt = LEGACY_PROFILES.to_owned();
+            if package {
+                crate::adopt::stage_package(dir.path());
+                startwrt.push_str(
+                    "\nconfig install 'install'\n\toption mode 'apk'\n\toption adopted '1'\n",
+                );
+            } else {
+                crate::adopt::stage_image(dir.path());
+            }
+            write(&dir, "etc/config/startwrt", &startwrt);
+            write(&dir, "etc/config/network", &network);
+            run(dir.path()).await.unwrap();
+            assert_eq!(record(&dir), current());
+            let migrated = read(&dir, "etc/config/network");
+            if package {
+                assert_eq!(migrated, network);
+            } else {
+                assert!(!migrated.contains("_old'"), "{migrated}");
+                assert!(migrated.contains("prt6_guest") && migrated.contains("prr6_guest"));
+            }
 
-        migration.apply(dir.path()).await.unwrap();
-        assert_eq!(read(&dir, "etc/config/network"), network);
+            write(&dir, RECORD, &prior);
+            run(dir.path()).await.unwrap();
+            assert_eq!(record(&dir), current());
+            assert_eq!(read(&dir, "etc/config/network"), migrated);
+        }
     }
 
     #[tokio::test]
