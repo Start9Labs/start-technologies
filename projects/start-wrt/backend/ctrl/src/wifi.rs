@@ -9,13 +9,12 @@ use uciedit::openwrt::{
 };
 use uciedit::{dump_all, parse_all, read_all, Arena, Config, Configs, TypedSection};
 
+pub use crate::ethernet::DEFAULT_LAN_BRIDGE;
 use crate::lan::LAN_INTERFACE;
 use crate::prelude::*;
 use crate::profiles::{self, ProfileId, ProfileIdOpt};
 use crate::utils::{DeserializeStdin, HandlerExtSerde as _};
 use crate::CtrlContext;
-
-pub use crate::ethernet::DEFAULT_LAN_BRIDGE;
 
 /// WPA2-PSK length bounds. Hostapd accepts 8–63 ASCII chars (passphrase form);
 /// the 64-hex-char raw-PMK form isn't exposed through this API. Reject out-of-
@@ -87,7 +86,8 @@ enum AdminWifiMapping {
     Preserve,
 }
 
-/// Unscoped binding sections can apply to every access point.
+/// Each access point's binding at either ID. `None` when a section without an
+/// `iface`, which netifd applies to every access point, holds either ID.
 fn admin_wifi_mappings(
     wireless: &Config<'_>,
     from: u16,
@@ -2015,7 +2015,8 @@ pub(crate) enum WifiReload {
 }
 
 /// Applies wireless config and reconciles blackouts.
-/// `wifi up` at the window end applies changes saved during a blackout.
+/// `wifi up` at the window end applies changes saved during a blackout. A router
+/// without a radio skips the reload; an unreadable wireless config does not.
 pub(crate) async fn reload_wifi(
     uci_root: impl AsRef<Path>,
     reload: WifiReload,
