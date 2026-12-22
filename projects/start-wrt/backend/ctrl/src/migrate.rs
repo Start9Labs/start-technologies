@@ -1625,6 +1625,101 @@ config wifi-station
     }
 
     #[tokio::test]
+    async fn repaired_admin_vlan_reaches_the_backhaul_trunk() {
+        use uciedit::openwrt::NetworkBridgeVlan;
+
+        for (admin, previous_backhaul, expected_backhaul) in
+            [(10, None, 4094), (10, Some(4094), 4094), (4094, Some(4094), 4093)]
+        {
+            let dir = router(Some("25\n"), true);
+            crate::adopt::stage_package(dir.path());
+            write(
+                &dir,
+                "etc/config/startwrt",
+                "config install 'install'\n\toption mode 'apk'\n\toption adopted '1'\n\n\
+                 config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '1'\n",
+            );
+            let shared_tag = previous_backhaul == Some(admin);
+            let previous_membership = if shared_tag {
+                "\tlist ports 'eth0:u*'\n"
+            } else {
+                ""
+            };
+            write(
+                &dir,
+                "etc/config/network",
+                &format!(
+                    "config device\n\toption name 'br-lan'\n\toption type 'bridge'\n\tlist ports 'eth0'\n\tlist ports 'eth1'\n\tlist ports 'eth2'\n\n\
+                     config interface 'lan'\n\toption device 'br-lan.{admin}'\n\toption proto 'static'\n\n\
+                     config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '1'\n\tlist ports 'eth0:t'\n\tlist ports 'eth2:t'\n\n\
+                     config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '{admin}'\n\tlist ports 'eth1:t'\n{previous_membership}\n\
+                     config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '4000'\n\tlist ports 'eth2:u*'\n"
+                ),
+            );
+            if let Some(tag) = previous_backhaul {
+                let uci = uci_root(dir.path());
+                let arena = Arena::new();
+                let mut cfgs = parse_all(&uci, &arena, &["network", "firewall"])
+                    .await
+                    .unwrap();
+                crate::backhaul::sync_main_backhaul(&mut cfgs, "br-lan", Some(tag)).unwrap();
+                if !shared_tag {
+                    cfgs["network"]
+                        .append(
+                            &crate::backhaul::backhaul_bridge_vlan(
+                                "br-lan",
+                                tag,
+                                &["eth0".to_owned()].into(),
+                            ),
+                            None,
+                        )
+                        .unwrap();
+                }
+                dump_all(&uci, cfgs).await.unwrap();
+            }
+
+            run(dir.path()).await.unwrap();
+            assert_eq!(record(&dir), current());
+            let arena = Arena::new();
+            let cfgs = parse_all(
+                uci_root(dir.path()),
+                &arena,
+                &["network", "firewall", "startwrt"],
+            )
+            .await
+            .unwrap();
+            assert_eq!(crate::profiles::admin_vlan(&cfgs["startwrt"]), admin);
+            assert_eq!(
+                crate::backhaul::main_device(&cfgs),
+                Some(format!("br-lan.{expected_backhaul}"))
+            );
+            let members = |tag| {
+                let mut members: Vec<_> = cfgs["network"]
+                    .sections
+                    .iter()
+                    .filter_map(|section| section.get::<NetworkBridgeVlan>().ok())
+                    .filter(|vlan| vlan.device == "br-lan" && vlan.vlan == tag)
+                    .flat_map(|vlan| vlan.ports)
+                    .map(|port| port.to_string())
+                    .collect();
+                members.sort();
+                members
+            };
+            assert_eq!(members(admin), ["eth0:t", "eth1:t"]);
+            assert_eq!(members(expected_backhaul), ["eth0:u*"]);
+            assert_eq!(members(4000), ["eth2:u*"]);
+
+            let network = read(&dir, "etc/config/network");
+            let firewall = read(&dir, "etc/config/firewall");
+            write(&dir, RECORD, "25\n");
+            run(dir.path()).await.unwrap();
+            assert_eq!(record(&dir), current());
+            assert_eq!(read(&dir, "etc/config/network"), network);
+            assert_eq!(read(&dir, "etc/config/firewall"), firewall);
+        }
+    }
+
+    #[tokio::test]
     async fn adoption_marks_every_migration_applied() {
         let dir = router(None, true);
         write(&dir, "etc/config/network", PPPOE_WAN);

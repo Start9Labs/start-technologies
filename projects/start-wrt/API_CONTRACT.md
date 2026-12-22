@@ -2620,8 +2620,10 @@ profile records that VLAN's ID. When filtering starts on an unfiltered bridge,
 unassigned ports keep carrying the tagged Admin VLAN without being delegated.
 Correcting that record on an already adopted router preserves existing VPN
 routing tables and issued peer addresses. Saved access-point ports assigned to
-Admin follow the corrected tag before the migration commits it. Explicit tagged
-Admin Wi-Fi passwords move with the mappings they select; default passwords and
+Admin follow the corrected tag before the migration commits it. The backhaul
+migration tags Admin on its delegated ports and moves a backhaul that used the
+corrected Admin tag. Other native VLANs stay put. Explicit tagged Admin Wi-Fi
+passwords move with the mappings they select; default passwords and
 unrelated, shared or ambiguous bindings stay unchanged. Live
 netifd reloads the bindings before the corrected Admin tag is saved, without
 forcing radios on. For the LuCI proxy, the package enforces uhttpd's RFC1918

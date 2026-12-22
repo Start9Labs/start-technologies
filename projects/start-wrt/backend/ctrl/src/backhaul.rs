@@ -377,17 +377,24 @@ pub fn sync_main_backhaul(
     Ok(())
 }
 
-/// Adds the backhaul to existing delegates without taking over a native VLAN.
+/// Saved backhaul delegates carry the corrected Admin VLAN tagged.
+/// Native VLANs outside the owned backhaul stay in place.
 pub(crate) fn add_to_trunks(cfgs: &mut Configs) -> Result<bool, Error> {
-    if main_device(cfgs).is_some() {
-        return Ok(mark_main_interface(cfgs));
-    }
+    let existing = main_device(cfgs);
+    let mut changed = existing.is_some() && mark_main_interface(cfgs);
     let Some(bridge) = crate::ethernet::find_lan_bridge(cfgs)? else {
-        return Ok(false);
+        return Ok(changed);
     };
+    let previous = existing
+        .as_deref()
+        .and_then(|device| crate::ethernet::bridge_vlan(device, &bridge.name));
+    if existing.is_some() && previous.is_none() {
+        return Ok(changed);
+    }
     let tags = crate::profiles::profile_vlans(cfgs)?;
     let mut trunks = crate::trunk::trunk_ports(cfgs, &bridge.name, &tags)?;
     trunks.retain(|port| bridge.ports.contains(port) && crate::ethernet::is_wired_port(port));
+    let mut carried_backhaul = BTreeSet::new();
     for vlan in cfgs["network"]
         .sections
         .iter()
@@ -395,13 +402,32 @@ pub(crate) fn add_to_trunks(cfgs: &mut Configs) -> Result<bool, Error> {
         .filter(|v| v.device == bridge.name)
     {
         for p in vlan.ports {
-            if p.tagging != Some(NetworkVlanPortTagging::TAGGED) {
+            if p.tagging == Some(NetworkVlanPortTagging::TAGGED) {
+                continue;
+            }
+            if Some(vlan.vlan) == previous {
+                carried_backhaul.insert(p.port);
+            } else {
                 trunks.remove(&p.port);
             }
         }
     }
+    if previous.is_some() {
+        trunks.retain(|port| carried_backhaul.contains(port));
+    }
     if trunks.is_empty() {
-        return Ok(false);
+        return Ok(changed);
+    }
+
+    let admin = crate::profiles::admin_vlan(&cfgs["startwrt"]);
+    let tagged_admin = crate::ethernet::lan_vlan(&cfgs["network"], &bridge.name)
+        .filter(|&tag| tag == admin && tags.contains(&tag));
+    if let Some(admin) = tagged_admin {
+        changed |=
+            crate::trunk::tag_ports(&mut cfgs["network"], &bridge.name, admin, &trunks)?;
+    }
+    if previous.is_some() && previous != tagged_admin {
+        return Ok(changed);
     }
     let vlan = free_vlan(cfgs, &bridge.name, &tags, None);
     sync_main_backhaul(cfgs, &bridge.name, Some(vlan))?;

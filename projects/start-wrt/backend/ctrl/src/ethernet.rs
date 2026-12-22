@@ -646,7 +646,7 @@ fn set_config(
     let non_ethernet_ports: Vec<String> = bridge
         .ports
         .iter()
-        .filter(|p| p.starts_with("wlan") || p.starts_with("phy"))
+        .filter(|p| is_wireless_port(p))
         .cloned()
         .collect();
 
