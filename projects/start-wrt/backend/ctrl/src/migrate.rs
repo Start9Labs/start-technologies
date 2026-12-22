@@ -769,16 +769,24 @@ async fn admin_profile_on_lan_vlan(root: &Path) -> Result<(), Error> {
     if !crate::adopt::package_install_under(root) {
         return Ok(());
     }
+    let uci_root = uci_root(root);
     let arena = Arena::new();
-    let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt", "wireless"]).await?;
-    let wireless = cfgs["wireless"].dump_str();
-    if crate::profiles::repair_legacy_admin_vlan(&mut cfgs)? {
-        cfgs.remove("network");
-        if cfgs["wireless"].dump_str() == wireless {
-            cfgs.remove("wireless");
-        }
-        dump_all(uci_root(root), cfgs).await?;
+    let mut cfgs = parse_all(&uci_root, &arena, &["network", "startwrt"]).await?;
+    let Some((old, new)) = crate::profiles::repair_legacy_admin_vlan(&mut cfgs)? else {
+        return Ok(());
+    };
+    cfgs.extend(parse_all(&uci_root, &arena, &["wireless"]).await?);
+    let repaired = crate::wifi::repair_admin_wifi_vlan(&mut cfgs, old, new)?;
+    // The old Admin tag keeps an interrupted Wi-Fi repair pending.
+    if repaired.changed {
+        cfgs["wireless"].dump(uci_root.join("wireless")).await?;
     }
+    if root == Path::new("/") && repaired.has_corrected_bindings {
+        crate::wifi::reload_wifi_if_running(&uci_root).await?;
+    }
+    cfgs.remove("wireless");
+    cfgs.remove("network");
+    dump_all(uci_root, cfgs).await?;
     Ok(())
 }
 
@@ -1278,27 +1286,120 @@ config forwarding
     }
 
     #[tokio::test]
-    async fn the_legacy_repair_moves_admins_wifi_passwords() {
-        let dir = router(Some(&pending(Migration::AdminProfileOnLanVlan)), true);
+    async fn legacy_admin_wifi_bindings_follow_the_lan_vlan() {
+        use uciedit::openwrt::{WifiStation, WifiVlan};
+
+        let pending = pending(Migration::AdminProfileOnLanVlan);
+        let dir = router(Some(&pending), true);
         crate::adopt::stage_package(dir.path());
+        let startwrt = "config install 'install'\n\toption mode 'apk'\n\toption adopted '1'\n\n\
+                        config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '1'\n";
+        write(&dir, "etc/config/startwrt", startwrt);
         write(
             &dir,
             "etc/config/network",
-            "config interface 'lan'\n\toption device 'br-lan.10'\n\toption proto 'static'\n",
+            "config interface 'lan'\n\toption device 'br-lan.10'\n\toption proto 'static'\n\n\
+             config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '10'\n",
         );
         write(
             &dir,
-            "etc/config/startwrt",
-            "config install 'install'\n\toption mode 'apk'\n\toption adopted '1'\n\n\
-             config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '1'\n",
+            "etc/config/wireless",
+            "\
+config wifi-device 'radio0'
+\toption type 'mac80211'
+\toption band '2g'
+\toption channel '1'
+
+config wifi-iface 'main'
+\toption device 'radio0'
+\toption mode 'ap'
+\toption ssid 'Main'
+\toption network 'lan'
+
+config wifi-iface 'second'
+\toption device 'radio0'
+\toption mode 'ap'
+\toption ssid 'Second'
+\toption network 'lan'
+
+config wifi-iface 'stock'
+\toption device 'radio0'
+\toption mode 'ap'
+\toption ssid 'Other'
+\toption network 'other'
+
+config wifi-vlan
+\toption name 'lan'
+\toption network 'lan'
+\toption iface 'main'
+\toption vid '1'
+
+config wifi-vlan
+\toption name 'other'
+\toption network 'other'
+\toption iface 'stock'
+\toption vid '1'
+
+config wifi-station
+\toption label 'Explicit'
+\toption iface 'main'
+\toption key 'fixture-password'
+\toption vid '1'
+
+config wifi-station
+\toption label 'Additional'
+\toption iface 'second'
+\toption key 'fixture-password'
+\toption vid '1'
+
+config wifi-station
+\toption label 'Default'
+\toption iface 'main'
+\toption key 'fixture-default'
+
+config wifi-station
+\toption iface 'stock'
+\toption key 'fixture-other'
+\toption vid '1'
+",
         );
-        let wireless = "config wifi-station\n\toption key 'admin password'\n\toption vid '1'\n\toption iface 'default_radio0'\n";
-        write(&dir, "etc/config/wireless", wireless);
         run(dir.path()).await.unwrap();
-        assert_eq!(
-            read(&dir, "etc/config/wireless"),
-            wireless.replace("vid '1'", "vid '10'")
-        );
+        let wireless = read(&dir, "etc/config/wireless");
+        let arena = Arena::new();
+        let cfg = uciedit::Config::parse_str(&arena, &wireless).unwrap();
+        let tag_for = |label: &str| {
+            cfg.sections
+                .iter()
+                .filter_map(|section| section.get::<WifiStation>().ok())
+                .find(|station| station.label.as_deref() == Some(label))
+                .unwrap()
+                .vid
+        };
+        assert_eq!(tag_for("Explicit"), Some(10));
+        assert_eq!(tag_for("Additional"), Some(10));
+        assert_eq!(tag_for("Default"), None);
+        let stock = cfg
+            .sections
+            .iter()
+            .filter_map(|section| section.get::<WifiStation>().ok())
+            .find(|station| station.iface.as_deref() == Some("stock"))
+            .unwrap();
+        assert_eq!(stock.vid, Some(1));
+        let bindings: std::collections::BTreeMap<_, _> = cfg
+            .sections
+            .iter()
+            .filter_map(|section| section.get::<WifiVlan>().ok())
+            .map(|vlan| (vlan.iface.unwrap(), (vlan.network, vlan.vid)))
+            .collect();
+        assert_eq!(bindings["main"], ("lan".to_owned(), 10));
+        assert_eq!(bindings["second"], ("lan".to_owned(), 10));
+        assert_eq!(bindings["stock"], ("other".to_owned(), 1));
+
+        write(&dir, "etc/config/startwrt", startwrt);
+        write(&dir, RECORD, &pending);
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), current());
+        assert_eq!(read(&dir, "etc/config/wireless"), wireless);
     }
 
     #[tokio::test]

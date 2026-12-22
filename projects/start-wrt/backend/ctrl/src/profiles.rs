@@ -2137,17 +2137,8 @@ fn create_config(
             },
             None,
         )?;
-        // Create wifi-vlan sections so hostapd knows about this VLAN at boot
-        for iface_name in crate::wifi::find_ap_interface_names(cfgs)? {
-            cfgs["wireless"].append(
-                &WifiVlan {
-                    name: interface.clone(),
-                    network: interface.clone(),
-                    vid: vlan_tag,
-                    iface: Some(iface_name),
-                },
-                None,
-            )?;
+        for ap in crate::wifi::find_ap_interface_names(cfgs)? {
+            crate::wifi::append_profile_vlan(&mut cfgs["wireless"], &ap, &interface, vlan_tag)?;
         }
     }
     let mut granting = Vec::new();
@@ -3455,27 +3446,26 @@ pub async fn bootstrap_admin_profile(uci_root: impl AsRef<Path>) -> Result<(), E
     Ok(())
 }
 
-/// Corrects the old VLAN-1 record without moving the LAN, VPN allocation or
-/// trunks; Admin's Wi-Fi passwords move with it. `cfgs` must contain `wireless`.
-pub(crate) fn repair_legacy_admin_vlan(cfgs: &mut Configs) -> Result<bool, Error> {
+/// Old and corrected VLAN IDs. Preserves the LAN, VPN allocation and trunks.
+pub(crate) fn repair_legacy_admin_vlan(cfgs: &mut Configs) -> Result<Option<(u16, u16)>, Error> {
     let Some(vlan) =
         lan_vlan(&cfgs["network"], DEFAULT_LAN_BRIDGE).filter(|&vlan| vlan != DEFAULT_ADMIN_VLAN)
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let sections = &cfgs["startwrt"].sections;
     let Some(index) = sections.iter().position(owns_admin_lan) else {
-        return Ok(false);
+        return Ok(None);
     };
     if recorded_vlan(&sections[index]) != Some(DEFAULT_ADMIN_VLAN) {
-        return Ok(false);
+        return Ok(None);
     }
     if sections
         .iter()
         .any(|section| section.ty() == UciProfile::TY && recorded_vlan(section) == Some(vlan))
     {
         tracing::warn!("the LAN rides VLAN {vlan}, which another profile holds; the Admin profile keeps its tag");
-        return Ok(false);
+        return Ok(None);
     }
     let tags = profile_vlans(&crate::ServerContext::default(), cfgs)?;
     let delegated = crate::trunk::trunk_ports(cfgs, DEFAULT_LAN_BRIDGE, &tags)?;
@@ -3484,14 +3474,8 @@ pub(crate) fn repair_legacy_admin_vlan(cfgs: &mut Configs) -> Result<bool, Error
     if admin.option("vpn_slot").is_none() {
         admin.set_option("vpn_slot", DEFAULT_ADMIN_VLAN);
     }
-    let changed = admin.set_option("vlan_tag", vlan);
-    crate::wifi::move_profile_vlan(
-        &mut cfgs["wireless"],
-        crate::lan::LAN_INTERFACE,
-        DEFAULT_ADMIN_VLAN,
-        vlan,
-    );
-    Ok(changed)
+    admin.set_option("vlan_tag", vlan);
+    Ok(Some((DEFAULT_ADMIN_VLAN, vlan)))
 }
 
 /// Stores the LAN Access mode of every profile saved before the mode was
@@ -4465,10 +4449,10 @@ config profile 'guest'
         .unwrap();
         std::fs::write(dir.path().join("startwrt"), startwrt).unwrap();
         let arena = Arena::new();
-        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt", "wireless"])
+        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
             .await
             .unwrap();
-        let changed = repair_legacy_admin_vlan(&mut cfgs).unwrap();
+        let changed = repair_legacy_admin_vlan(&mut cfgs).unwrap().is_some();
         (changed, cfgs["startwrt"].dump_str())
     }
 
@@ -4487,50 +4471,6 @@ config profile 'guest'
         let slot = allocate_vpn_slot(&startwrt, 1).unwrap().unwrap();
         assert_ne!(slot, 1);
         assert_ne!(slot, 101);
-    }
-
-    #[tokio::test]
-    async fn the_repair_moves_admins_wifi_passwords_with_its_tag() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("network"),
-            "config interface 'lan'\n\toption device 'br-lan.10'\n",
-        )
-        .unwrap();
-        std::fs::write(dir.path().join("startwrt"), TAGGED_LAN_STARTWRT).unwrap();
-        let wireless = "\
-config wifi-vlan
-\toption name 'lan'
-\toption network 'lan'
-\toption vid '1'
-\toption iface 'default_radio0'
-
-config wifi-vlan
-\toption name 'guest'
-\toption network 'guest'
-\toption vid '101'
-\toption iface 'default_radio0'
-
-config wifi-station
-\toption key 'admin password'
-\toption vid '1'
-\toption iface 'default_radio0'
-
-config wifi-station
-\toption key 'guest password'
-\toption vid '101'
-\toption iface 'default_radio0'
-";
-        std::fs::write(dir.path().join("wireless"), wireless).unwrap();
-        let arena = Arena::new();
-        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt", "wireless"])
-            .await
-            .unwrap();
-        assert!(repair_legacy_admin_vlan(&mut cfgs).unwrap());
-        assert_eq!(
-            cfgs["wireless"].dump_str(),
-            wireless.replace("\toption vid '1'\n", "\toption vid '10'\n")
-        );
     }
 
     #[tokio::test]

@@ -7,8 +7,9 @@ use uciedit::openwrt::{
     NetworkBridgeVlan, WifiChannel, WifiDevice, WifiDynamicVlan, WifiInterface, WifiMode,
     WifiStation, WifiVlan,
 };
-use uciedit::{dump_all, parse_all, Arena, Configs, TypedSection};
+use uciedit::{dump_all, parse_all, Arena, Config, Configs, TypedSection};
 
+use crate::lan::LAN_INTERFACE;
 use crate::prelude::*;
 use crate::profiles::{self, ProfileId, ProfileIdOpt};
 use crate::utils::{DeserializeStdin, HandlerExtSerde as _};
@@ -52,6 +53,109 @@ pub fn find_ap_interface_names(cfgs: &Configs) -> Result<Vec<String>, Error> {
         Ok::<_, Error>(())
     })?;
     Ok(names)
+}
+
+pub(crate) fn append_profile_vlan(
+    wireless: &mut Config<'_>,
+    ap: &str,
+    interface: &str,
+    vid: u16,
+) -> Result<(), Error> {
+    wireless.append(
+        &WifiVlan {
+            name: interface.into(),
+            network: interface.into(),
+            vid,
+            iface: Some(ap.into()),
+        },
+        None,
+    )?;
+    Ok(())
+}
+
+#[derive(Default)]
+pub(crate) struct AdminWifiVlanRepair {
+    pub changed: bool,
+    /// The corrected wireless bindings may not have been loaded before a retry.
+    pub has_corrected_bindings: bool,
+}
+
+pub(crate) fn repair_admin_wifi_vlan(
+    cfgs: &mut Configs,
+    from: u16,
+    to: u16,
+) -> Result<AdminWifiVlanRepair, Error> {
+    let has_bridge_vlan = cfgs["network"].sections.iter().any(|section| {
+        section.get::<NetworkBridgeVlan>().is_ok_and(|vlan| {
+            vlan.vlan == to && vlan.device == crate::ethernet::DEFAULT_LAN_BRIDGE
+        })
+    });
+    let wireless = &mut cfgs["wireless"];
+    let mappings: Vec<_> = wireless
+        .sections
+        .iter()
+        .filter_map(|section| section.get::<WifiVlan>().ok())
+        .filter(|mapping| mapping.vid == from || mapping.vid == to)
+        .collect();
+    let usable = |ap: &str| {
+        !mappings.iter().any(|mapping| {
+            mapping.network != LAN_INTERFACE
+                && mapping.iface.as_deref().is_none_or(|iface| iface == ap)
+        })
+    };
+    let mut bound_at_target: BTreeSet<_> = mappings
+        .iter()
+        .filter(|mapping| mapping.vid == to && mapping.network == LAN_INTERFACE)
+        .map(|mapping| mapping.iface.clone())
+        .collect();
+    let mut repaired = AdminWifiVlanRepair::default();
+    let mut tagged_aps = BTreeSet::new();
+    wireless.sections.retain_mut(|section| {
+        if let Ok(mapping) = section.get::<WifiVlan>() {
+            if mapping.name != LAN_INTERFACE || mapping.network != LAN_INTERFACE {
+                return true;
+            }
+            if !mapping.iface.as_deref().is_some_and(usable) {
+                return true;
+            }
+            if mapping.vid == from {
+                repaired.changed = true;
+                repaired.has_corrected_bindings = true;
+                if !bound_at_target.insert(mapping.iface) {
+                    return false;
+                }
+                section.set_option("vid", to);
+            } else if mapping.vid == to {
+                repaired.has_corrected_bindings = true;
+            }
+        } else if let Ok(station) = section.get::<WifiStation>() {
+            let Some(ap) = station.iface.filter(|ap| usable(ap)) else {
+                return true;
+            };
+            let mapped_to_admin = mappings.iter().any(|mapping| {
+                mapping.network == LAN_INTERFACE && mapping.iface.as_deref() == Some(ap.as_str())
+            });
+            if (station.label.is_some() || mapped_to_admin)
+                && matches!(station.vid, Some(vid) if vid == from || vid == to)
+            {
+                if station.vid == Some(from) {
+                    repaired.changed |= section.set_option("vid", to);
+                }
+                repaired.has_corrected_bindings = true;
+                tagged_aps.insert(ap);
+            }
+        }
+        true
+    });
+    if has_bridge_vlan && !bound_at_target.contains(&None) {
+        for ap in tagged_aps {
+            if !bound_at_target.contains(&Some(ap.clone())) {
+                append_profile_vlan(wireless, &ap, LAN_INTERFACE, to)?;
+                repaired.changed = true;
+            }
+        }
+    }
+    Ok(repaired)
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, visit_rs::VisitFields)]
@@ -997,14 +1101,11 @@ fn set_config(
         for (niface, _, _, _) in &relevant_interfaces {
             let key = (profile.vlan_tag, niface.clone());
             if existing_wifi_vlans.insert(key) {
-                cfgs["wireless"].append(
-                    &WifiVlan {
-                        name: profile.interface.clone(),
-                        network: profile.interface.clone(),
-                        vid: profile.vlan_tag,
-                        iface: Some(niface.clone()),
-                    },
-                    None,
+                append_profile_vlan(
+                    &mut cfgs["wireless"],
+                    niface,
+                    &profile.interface,
+                    profile.vlan_tag,
                 )?;
                 vlans_created = true;
             }
@@ -1844,32 +1945,6 @@ pub(crate) enum WifiReload {
     Reload,
 }
 
-/// Moves a profile's Wi-Fi VLAN, and the passwords that select it, from one
-/// VLAN tag to another. Reports whether an entry moved.
-pub(crate) fn move_profile_vlan(
-    wireless: &mut uciedit::Config<'_>,
-    interface: &str,
-    from: u16,
-    to: u16,
-) -> bool {
-    let mut moved = false;
-    for section in &mut wireless.sections {
-        let selects = if section.ty() == WifiVlan::TY {
-            section.option("network").as_deref() == Some(interface)
-        } else {
-            section.ty() == WifiStation::TY
-        };
-        let vid = section
-            .option("vid")
-            .and_then(|vid| vid.parse::<u16>().ok());
-        if selects && vid == Some(from) {
-            section.set_option("vid", to);
-            moved = true;
-        }
-    }
-    moved
-}
-
 /// Applies the wireless config, then the blackout state for the current time.
 /// Every Wi-Fi reload goes through here. Inside a window the reload is skipped:
 /// the `wifi up` at the window end reloads the config.
@@ -1886,10 +1961,23 @@ pub(crate) async fn reload_wifi(
     if reload == WifiReload::Reload {
         cmd.arg("reload");
     }
-    crate::run_quiet_async(&mut cmd)
+    let status = crate::run_quiet_async(&mut cmd)
         .await
         .map_err(|e| Error::new(eyre!("wifi: {e}"), ErrorKind::Network))?;
+    if !status.success() {
+        return Err(Error::new(
+            eyre!("wifi exited with {status}"),
+            ErrorKind::Network,
+        ));
+    }
     apply_blackout_locked(uci_root.as_ref()).await?;
+    Ok(())
+}
+
+pub(crate) async fn reload_wifi_if_running(uci_root: &Path) -> Result<(), Error> {
+    if wireless_status().await.as_ref().is_some_and(any_radio_on) {
+        reload_wifi(uci_root, WifiReload::Restart).await?;
+    }
     Ok(())
 }
 

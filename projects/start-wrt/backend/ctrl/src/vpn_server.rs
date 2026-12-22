@@ -3989,7 +3989,7 @@ config zone
         let mut cfgs = parse_all(
             dir.path(),
             &arena,
-            &["network", "startwrt", "firewall", "dhcp", "wireless"],
+            &["network", "startwrt", "firewall", "dhcp"],
         )
         .await
         .unwrap();
@@ -4013,7 +4013,10 @@ config zone
             )
             .unwrap();
         let before = wg_server_v6_groups(&cfgs, "lan").unwrap();
-        assert!(crate::profiles::repair_legacy_admin_vlan(&mut cfgs).unwrap());
+        assert_eq!(
+            crate::profiles::repair_legacy_admin_vlan(&mut cfgs).unwrap(),
+            Some((1, 99))
+        );
         assert_eq!(crate::profiles::admin_vlan(&cfgs["startwrt"]), 99);
         assert_eq!(wg_server_v6_groups(&cfgs, "lan"), Some(before));
         sync_peer_policy_routes(&mut cfgs, "lan").unwrap();
