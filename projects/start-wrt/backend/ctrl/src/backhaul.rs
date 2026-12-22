@@ -423,8 +423,7 @@ pub(crate) fn add_to_trunks(cfgs: &mut Configs) -> Result<bool, Error> {
     let tagged_admin = crate::ethernet::lan_vlan(&cfgs["network"], &bridge.name)
         .filter(|&tag| tag == admin && tags.contains(&tag));
     if let Some(admin) = tagged_admin {
-        changed |=
-            crate::trunk::tag_ports(&mut cfgs["network"], &bridge.name, admin, &trunks)?;
+        changed |= crate::trunk::tag_ports(&mut cfgs["network"], &bridge.name, admin, &trunks)?;
     }
     if previous.is_some() && previous != tagged_admin {
         return Ok(changed);

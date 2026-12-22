@@ -1628,9 +1628,11 @@ config wifi-station
     async fn repaired_admin_vlan_reaches_the_backhaul_trunk() {
         use uciedit::openwrt::NetworkBridgeVlan;
 
-        for (admin, previous_backhaul, expected_backhaul) in
-            [(10, None, 4094), (10, Some(4094), 4094), (4094, Some(4094), 4093)]
-        {
+        for (admin, previous_backhaul, expected_backhaul) in [
+            (10, None, 4094),
+            (10, Some(4094), 4094),
+            (4094, Some(4094), 4093),
+        ] {
             let dir = router(Some("25\n"), true);
             crate::adopt::stage_package(dir.path());
             write(
