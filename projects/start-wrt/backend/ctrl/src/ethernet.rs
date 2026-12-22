@@ -7,7 +7,7 @@ use uciedit::openwrt::{
     DeviceType, InterfaceProto, NetworkBridgeVlan, NetworkDevice, NetworkInterface,
     NetworkVlanPort, NetworkVlanPortTagging,
 };
-use uciedit::{dump_all, parse_all, Arena, Config, Configs, TypedSection};
+use uciedit::{dump_all, parse_all, Arena, Config, Configs};
 
 use crate::prelude::*;
 use crate::profiles::{self, ProfileId, ProfileIdOpt};
