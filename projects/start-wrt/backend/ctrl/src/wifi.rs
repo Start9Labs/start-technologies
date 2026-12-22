@@ -1844,6 +1844,32 @@ pub(crate) enum WifiReload {
     Reload,
 }
 
+/// Moves a profile's Wi-Fi VLAN, and the passwords that select it, from one
+/// VLAN tag to another. Reports whether an entry moved.
+pub(crate) fn move_profile_vlan(
+    wireless: &mut uciedit::Config<'_>,
+    interface: &str,
+    from: u16,
+    to: u16,
+) -> bool {
+    let mut moved = false;
+    for section in &mut wireless.sections {
+        let selects = if section.ty() == WifiVlan::TY {
+            section.option("network").as_deref() == Some(interface)
+        } else {
+            section.ty() == WifiStation::TY
+        };
+        let vid = section
+            .option("vid")
+            .and_then(|vid| vid.parse::<u16>().ok());
+        if selects && vid == Some(from) {
+            section.set_option("vid", to);
+            moved = true;
+        }
+    }
+    moved
+}
+
 /// Applies the wireless config, then the blackout state for the current time.
 /// Every Wi-Fi reload goes through here. Inside a window the reload is skipped:
 /// the `wifi up` at the window end reloads the config.

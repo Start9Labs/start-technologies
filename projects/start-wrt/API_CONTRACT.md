@@ -2595,7 +2595,8 @@ the HTTP→HTTPS redirect. A LAN on a VLAN of `br-lan` stays there, and the Admi
 profile records that VLAN's ID. When filtering starts on an unfiltered bridge,
 unassigned ports keep carrying the tagged Admin VLAN without being delegated.
 Correcting that record on an already adopted router preserves existing VPN
-routing tables and issued peer addresses. For the LuCI proxy, the package
+routing tables and issued peer addresses, and moves the Wi-Fi passwords saved
+for Admin to the corrected VLAN. For the LuCI proxy, the package
 enforces uhttpd's RFC1918 filter against the original connection addresses.
 
 ### `adopt.status`

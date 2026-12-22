@@ -3989,7 +3989,7 @@ config zone
         let mut cfgs = parse_all(
             dir.path(),
             &arena,
-            &["network", "startwrt", "firewall", "dhcp"],
+            &["network", "startwrt", "firewall", "dhcp", "wireless"],
         )
         .await
         .unwrap();

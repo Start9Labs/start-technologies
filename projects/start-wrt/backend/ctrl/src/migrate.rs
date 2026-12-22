@@ -770,9 +770,13 @@ async fn admin_profile_on_lan_vlan(root: &Path) -> Result<(), Error> {
         return Ok(());
     }
     let arena = Arena::new();
-    let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt"]).await?;
+    let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt", "wireless"]).await?;
+    let wireless = cfgs["wireless"].dump_str();
     if crate::profiles::repair_legacy_admin_vlan(&mut cfgs)? {
         cfgs.remove("network");
+        if cfgs["wireless"].dump_str() == wireless {
+            cfgs.remove("wireless");
+        }
         dump_all(uci_root(root), cfgs).await?;
     }
     Ok(())
@@ -1253,6 +1257,7 @@ config forwarding
             run(dir.path()).await.unwrap();
             assert_eq!(record(&dir), current());
             assert_eq!(read(&dir, "etc/config/network"), network);
+            assert!(!dir.path().join("etc/config/wireless").exists());
             let startwrt = read(&dir, "etc/config/startwrt");
             let tag = if image { 1 } else { 10 };
             assert!(
@@ -1270,6 +1275,30 @@ config forwarding
                 std::collections::BTreeSet::from(["eth0".to_owned()])
             );
         }
+    }
+
+    #[tokio::test]
+    async fn the_legacy_repair_moves_admins_wifi_passwords() {
+        let dir = router(Some(&pending(Migration::AdminProfileOnLanVlan)), true);
+        crate::adopt::stage_package(dir.path());
+        write(
+            &dir,
+            "etc/config/network",
+            "config interface 'lan'\n\toption device 'br-lan.10'\n\toption proto 'static'\n",
+        );
+        write(
+            &dir,
+            "etc/config/startwrt",
+            "config install 'install'\n\toption mode 'apk'\n\toption adopted '1'\n\n\
+             config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '1'\n",
+        );
+        let wireless = "config wifi-station\n\toption key 'admin password'\n\toption vid '1'\n\toption iface 'default_radio0'\n";
+        write(&dir, "etc/config/wireless", wireless);
+        run(dir.path()).await.unwrap();
+        assert_eq!(
+            read(&dir, "etc/config/wireless"),
+            wireless.replace("vid '1'", "vid '10'")
+        );
     }
 
     #[tokio::test]
