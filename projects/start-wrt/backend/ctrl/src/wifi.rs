@@ -755,6 +755,19 @@ pub async fn get<C: CtrlContext>(ctx: C) -> Result<Wifi, Error> {
     get_config(ctx, &cfgs)
 }
 
+/// Adoption requires readable Wi-Fi policy and an explicit country.
+pub(crate) async fn require_access_point_policy(ctx: impl CtrlContext) -> Result<(), Error> {
+    let wifi = get(ctx).await?;
+    let message = if wifi.radios.is_empty() {
+        "the main router needs a configured Wi-Fi radio to adopt access points"
+    } else if wifi.country.is_none() {
+        "set the main router's Wi-Fi country before adopting an access point"
+    } else {
+        return Ok(());
+    };
+    Err(Error::new(eyre!("{message}"), ErrorKind::InvalidRequest))
+}
+
 fn get_config(ctx: impl CtrlContext, cfgs: &Configs) -> Result<Wifi, Error> {
     if !has_radio(cfgs) {
         return Ok(Wifi {
@@ -4352,6 +4365,44 @@ Band 4:
         assert!(!dir.path().join("wireless").exists());
 
         reload_wifi(dir.path(), WifiReload::Restart).await.unwrap();
+
+        let err = require_access_point_policy(ctx).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert!(err
+            .source
+            .to_string()
+            .contains("needs a configured Wi-Fi radio"));
+    }
+
+    #[tokio::test]
+    async fn a_disabled_radio_supplies_access_point_policy_when_its_country_is_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_test_configs(dir.path());
+        let wireless = dir.path().join("wireless");
+        let radio = "\
+config wifi-device 'radio0'
+\toption type 'mac80211'
+\toption band '2g'
+\toption channel '1'
+\toption disabled '1'
+";
+        let iface = "\
+config wifi-iface 'default_radio0'
+\toption device 'radio0'
+\toption mode 'ap'
+\toption ssid 'Home'
+";
+        std::fs::write(&wireless, format!("{radio}\n{iface}")).unwrap();
+        let err = require_access_point_policy(ctx.clone()).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        assert!(err
+            .source
+            .to_string()
+            .contains("set the main router's Wi-Fi country"));
+
+        std::fs::write(&wireless, format!("{radio}\toption country 'US'\n\n{iface}")).unwrap();
+        require_access_point_policy(ctx).await.unwrap();
     }
 
     #[tokio::test]
@@ -4392,6 +4443,8 @@ config wifi-device 'radio0'
         .unwrap();
 
         let err = get(ctx.clone()).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::CorruptedWifi);
+        let err = require_access_point_policy(ctx).await.unwrap_err();
         assert_eq!(err.kind, ErrorKind::CorruptedWifi);
     }
 }

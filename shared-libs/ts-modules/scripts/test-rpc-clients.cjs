@@ -2339,12 +2339,37 @@ function wrtMockOverrides() {
   ])
 }
 
-test('WRT mock adoption replaces only an out-of-contact configuration and keeps its assignments', async () => {
+function wrtAdoptionMock() {
   const { load } = harness(wrtMockOverrides())
   const mock = Object.create(
     load('projects/start-wrt/web/src/app/services/api/mock-api.service.ts')
       .MockApiService.prototype,
   )
+  mock.mockWifi = { country: 'US', radios: { radio0: {} } }
+  mock.mockCandidates = [{ address: 'candidate', accessPointKey: 'new-key' }]
+  return mock
+}
+
+test('WRT mock adoption requires Wi-Fi policy without consuming the candidate on failure', async () => {
+  const mock = wrtAdoptionMock()
+  mock.mockAccessPoints = []
+  const adopt = () =>
+    mock.accessPointAdopt({
+      name: 'new',
+      address: 'candidate',
+      secret: 'fixture',
+    })
+  mock.noWifiRadio = true
+  await assert.rejects(adopt(), { code: 38 })
+  mock.noWifiRadio = false
+  mock.mockWifi.country = null
+  await assert.rejects(adopt(), { code: 38 })
+  assert.equal((await mock.accessPointList()).length, 0)
+  assert.equal((await mock.accessPointCandidates()).length, 1)
+})
+
+test('WRT mock adoption replaces only an out-of-contact configuration and keeps its assignments', async () => {
+  const mock = wrtAdoptionMock()
   const saved = {
     name: 'shed',
     mgmtAddress: '10.42.2.2',
@@ -2354,7 +2379,6 @@ test('WRT mock adoption replaces only an out-of-contact configuration and keeps 
   }
   const live = { name: 'attic', mgmtAddress: '10.42.3.2', live: true }
   mock.mockAccessPoints = [saved, live]
-  mock.mockCandidates = [{ address: 'candidate', accessPointKey: 'new-key' }]
   const adopt = name =>
     mock.accessPointAdopt({ name, address: 'candidate', secret: 'fixture' })
 
@@ -2373,13 +2397,8 @@ test('WRT mock adoption replaces only an out-of-contact configuration and keeps 
 })
 
 test('WRT mock adoption does not reuse an occupied management address', async () => {
-  const { load } = harness(wrtMockOverrides())
-  const mock = Object.create(
-    load('projects/start-wrt/web/src/app/services/api/mock-api.service.ts')
-      .MockApiService.prototype,
-  )
+  const mock = wrtAdoptionMock()
   mock.mockAccessPoints = [{ name: 'attic', mgmtAddress: '10.42.3.2' }]
-  mock.mockCandidates = [{ address: 'candidate', accessPointKey: 'new-key' }]
 
   await mock.accessPointAdopt({
     name: 'new',

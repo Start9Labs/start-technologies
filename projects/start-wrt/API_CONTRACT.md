@@ -2732,8 +2732,9 @@ WireGuard management tunnel. The trunk is the managed-switch trunk (`ethernet.se
 and the tunnel run over the trunk's untagged backhaul VLAN. On firmware and managed-package
 upgrades, existing delegated ports gain the backhaul without changing their tagged profile VLANs.
 The migration leaves ports that already have an untagged VLAN alone. Unrelated OpenWrt network
-and firewall sections with the reserved backhaul names are not overwritten. Only a provisioned
-access point's tunnel gets a listen rule on the backhaul.
+and firewall sections with the reserved backhaul names are not overwritten. The main router
+restores backhaul listen rules from provisioned tunnels. Removing the backhaul clears any
+firewall-only ends left by interrupted adoption and keeps provisioned tunnels.
 
 Not yet supported, planned as later additions: renaming an adopted access point (its name is
 fixed at adoption; `access-point.set-ports` and the registry key off it), and trunk ports on an
@@ -3075,8 +3076,9 @@ struct AdoptResponse { name: String, accessPointKey: String, interface: String }
 // candidate sees the main router's proof only when the admin picks it and types a secret. Both
 // proofs cross the wire, so whoever records a real adoption can test guesses against them
 // offline: the exchange is as strong as the secret.
-// Refused (InvalidRequest) while the main router has no Wi-Fi country: the country travels in the
-// payload. The tunnel takes the lowest free 10.42.<n>.0/24 (main router .1, access point .2)
+// The main router needs readable Wi-Fi settings with a configured radio and country. Adoption
+// returns InvalidRequest if the radio or country is absent; read errors abort before the exchange.
+// The tunnel takes the lowest free 10.42.<n>.0/24 (main router .1, access point .2)
 // that no profile, LAN, tunnel or WAN network overlaps, and the first listen port from 51900 no
 // WireGuard interface or inbound VPN server holds; re-adopting a name already in the registry
 // keeps that tunnel's addresses and port. A failure provisioning the tunnel leaves the registry

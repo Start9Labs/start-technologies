@@ -457,17 +457,7 @@ pub async fn adopt(ctx: ServerContext, p: AdoptParams) -> Result<AdoptResponse, 
         }
     }
 
-    // The country is the main router's and travels in the payload.
-    if crate::wifi::get(ServerContext::default())
-        .await
-        .map(|w| w.country.is_none())
-        .unwrap_or(false)
-    {
-        return Err(Error::new(
-            eyre!("set the main router's Wi-Fi country before adopting an access point"),
-            ErrorKind::InvalidRequest,
-        ));
-    }
+    crate::wifi::require_access_point_policy(ctx.clone()).await?;
     let registry_guard = access_points::REGISTRY_LOCK.lock().await;
     let registry = access_points::load_registry();
     check_name_free(&registry, &p.name)?;

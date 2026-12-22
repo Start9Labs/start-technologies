@@ -625,7 +625,7 @@ export class MockApiService extends ApiService {
   private mockWifi: WifiConfig = {
     ssid: 'Home',
     broadcastSeparately: false,
-    country: null,
+    country: 'US',
     radios: {
       default_radio0: {
         band: '2g',
@@ -678,8 +678,7 @@ export class MockApiService extends ApiService {
     ],
   }
 
-  async wifiGet(): Promise<WifiConfig> {
-    await pauseFor(250)
+  private get wifiConfig(): WifiConfig {
     if (this.noWifiRadio) {
       return {
         ssid: '',
@@ -689,7 +688,12 @@ export class MockApiService extends ApiService {
         passwords: [],
       }
     }
-    return structuredClone(this.mockWifi)
+    return this.mockWifi
+  }
+
+  async wifiGet(): Promise<WifiConfig> {
+    await pauseFor(250)
+    return structuredClone(this.wifiConfig)
   }
 
   async wifiSet(params: WifiConfig): Promise<WifiSetResult> {
@@ -2540,6 +2544,19 @@ export class MockApiService extends ApiService {
     params: AccessPointAdopt,
   ): Promise<AccessPointAdopted> {
     await pauseFor(1500)
+    const wifi = this.wifiConfig
+    const details = !Object.keys(wifi.radios).length
+      ? 'the main router needs a configured Wi-Fi radio to adopt access points'
+      : wifi.country == null
+        ? "set the main router's Wi-Fi country before adopting an access point"
+        : null
+    if (details) {
+      throw new RpcError({
+        code: 38,
+        message: 'Invalid Request',
+        data: { details },
+      } as RPCErrorDetails)
+    }
     const candidate = this.mockCandidates.find(
       c => c.address === params.address,
     )

@@ -277,45 +277,63 @@ pub struct MainEnd<'p> {
     pub main_private_key: &'p str,
 }
 
-fn check_main_zone(cfgs: &Configs, owned: &BTreeSet<String>) -> Result<(), Error> {
+fn named_main_zone(section: &Section<'_>) -> Option<FirewallZone> {
+    let zone = section.get::<FirewallZone>().ok()?;
+    (zone.name == AP_ZONE && section.name().as_deref() == Some(AP_ZONE)).then_some(zone)
+}
+
+fn main_zone_conflict() -> Error {
+    Error::new(
+        eyre!("the firewall already uses the reserved zone '{AP_ZONE}'"),
+        ErrorKind::InvalidRequest,
+    )
+}
+
+/// The generated listen rule identifies an adoption interrupted before the network write.
+fn incomplete_main_ends(
+    cfgs: &Configs,
+    owned: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, Error> {
     let firewall = &cfgs["firewall"].sections;
+    let mut incomplete = BTreeSet::new();
     for section in firewall {
-        let collision = match section.get::<FirewallZone>() {
-            Ok(zone) if zone.name == AP_ZONE => {
-                section.name().as_deref() != Some(AP_ZONE)
-                    || zone.input != FirewallTarget::ACCEPT
-                    || zone.output != FirewallTarget::ACCEPT
-                    || zone.forward != FirewallTarget::REJECT
-                    || section.lines.iter().any(|line| match line {
-                        Line::Option { option, .. } => !matches!(
-                            option.as_str().as_ref(),
-                            "name" | "input" | "output" | "forward"
-                        ),
-                        Line::List { list, .. } => list.as_str() != "network",
-                        _ => false,
-                    })
-                    || zone.network.iter().any(|interface| {
-                        // The firewall file can be committed before the peer file.
-                        let id = wireguard_rule_section_name(interface);
-                        let name = wireguard_rule_name(interface);
-                        !owned.contains(interface)
-                            && !firewall.iter().any(|s| main_listen_rule(s, &id, &name))
-                    })
+        if let Some(zone) = named_main_zone(section) {
+            if zone.input != FirewallTarget::ACCEPT
+                || zone.output != FirewallTarget::ACCEPT
+                || zone.forward != FirewallTarget::REJECT
+                || section.lines.iter().any(|line| match line {
+                    Line::Option { option, .. } => !matches!(
+                        option.as_str().as_ref(),
+                        "name" | "input" | "output" | "forward"
+                    ),
+                    Line::List { list, .. } => list.as_str() != "network",
+                    _ => false,
+                })
+            {
+                return Err(main_zone_conflict());
             }
-            _ => {
-                section.name().as_deref() == Some(AP_ZONE)
-                    || section.option("src").as_deref() == Some(AP_ZONE)
-                    || section.option("dest").as_deref() == Some(AP_ZONE)
+            for interface in zone.network.into_iter().filter(|n| !owned.contains(n)) {
+                let id = wireguard_rule_section_name(&interface);
+                let name = wireguard_rule_name(&interface);
+                if !firewall.iter().any(|s| main_listen_rule(s, &id, &name))
+                    || cfgs["network"]
+                        .sections
+                        .iter()
+                        .any(|s| s.name().as_deref() == Some(interface.as_str()))
+                {
+                    return Err(main_zone_conflict());
+                }
+                incomplete.insert(interface);
             }
-        };
-        if collision {
-            return Err(Error::new(
-                eyre!("the firewall already uses the reserved zone '{AP_ZONE}'"),
-                ErrorKind::InvalidRequest,
-            ));
+        } else if section.name().as_deref() == Some(AP_ZONE)
+            || (section.ty() == "zone" && section.option("name").as_deref() == Some(AP_ZONE))
+            || section.option("src").as_deref() == Some(AP_ZONE)
+            || section.option("dest").as_deref() == Some(AP_ZONE)
+        {
+            return Err(main_zone_conflict());
         }
     }
-    Ok(())
+    Ok(incomplete)
 }
 
 /// An access point may replace its own tunnel, not another network's UCI sections.
@@ -339,7 +357,7 @@ pub(crate) fn check_main_end_names(cfgs: &Configs, access_point: &str) -> Result
         ));
     }
     check_main_listen_rule(cfgs, &interface)?;
-    check_main_zone(cfgs, &owned)
+    incomplete_main_ends(cfgs, &owned).map(|_| ())
 }
 
 /// The main router's end: listens on the backhaul, learns the access point's
@@ -376,34 +394,50 @@ pub fn provision_main_end<'a>(
     ensure_listen_rule(cfgs, &interface, end.listen_port)
 }
 
-/// Removes the main router's end of one access point's tunnel.
-pub fn remove_main_end(cfgs: &mut Configs, access_point: &str) -> Result<(), Error> {
-    let interface = ap_interface_name(access_point);
-    if !main_peer_interfaces(cfgs).contains(&interface) {
-        return Ok(());
-    }
-    let ty = peer_type(&interface);
-    cfgs["network"].sections.retain(|s| {
-        s.ty() != ty && !(s.ty() == "interface" && s.name().as_deref() == Some(interface.as_str()))
-    });
-    let rule_id = wireguard_rule_section_name(&interface);
-    let rule_name = wireguard_rule_name(&interface);
+fn remove_main_firewall_end(cfgs: &mut Configs, interface: &str) -> Result<(), Error> {
+    let rule_id = wireguard_rule_section_name(interface);
+    let rule_name = wireguard_rule_name(interface);
     cfgs["firewall"]
         .sections
         .retain(|s| !main_listen_rule(s, &rule_id, &rule_name));
     for section in &mut cfgs["firewall"].sections {
-        let Ok(mut zone) = section.get::<FirewallZone>() else {
+        let Some(mut zone) = named_main_zone(section) else {
             continue;
         };
-        if section.name().as_deref() == Some(AP_ZONE)
-            && zone.name == AP_ZONE
-            && zone.network.contains(&interface)
-        {
-            zone.network.retain(|n| *n != interface);
+        let size = zone.network.len();
+        zone.network.retain(|n| n != interface);
+        if zone.network.len() != size {
             section.set(&zone)?;
         }
     }
     Ok(())
+}
+
+/// Clears firewall-only ends before backhaul removal discards their listen rules.
+pub(crate) fn remove_incomplete_main_ends(cfgs: &mut Configs) -> Result<(), Error> {
+    let Ok(incomplete) = incomplete_main_ends(cfgs, &main_peer_interfaces(cfgs)) else {
+        return Ok(());
+    };
+    for interface in incomplete {
+        remove_main_firewall_end(cfgs, &interface)?;
+    }
+    Ok(())
+}
+
+/// Removes the main router's end, including a committed firewall-only end.
+pub fn remove_main_end(cfgs: &mut Configs, access_point: &str) -> Result<(), Error> {
+    let interface = ap_interface_name(access_point);
+    let owned = main_peer_interfaces(cfgs);
+    if owned.contains(&interface) {
+        let ty = peer_type(&interface);
+        cfgs["network"].sections.retain(|s| {
+            s.ty() != ty
+                && !(s.ty() == "interface" && s.name().as_deref() == Some(interface.as_str()))
+        });
+    } else if !incomplete_main_ends(cfgs, &owned).is_ok_and(|ends| ends.contains(&interface)) {
+        return Ok(());
+    }
+    remove_main_firewall_end(cfgs, &interface)
 }
 
 pub struct ApEnd<'p> {
@@ -778,6 +812,67 @@ config zone 'ap_mgmt'
             .find(|z| z.name == AP_ZONE)
             .unwrap();
         assert!(zone.network.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cycling_the_backhaul_after_an_incomplete_adoption_keeps_existing_tunnels() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path()).await;
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, ALL).await.unwrap();
+        crate::backhaul::sync_main_backhaul(&mut cfgs, "br-lan", Some(4094)).unwrap();
+        let existing = MainEnd {
+            access_point: "s2",
+            main_addr: "10.42.2.1".parse().unwrap(),
+            access_point_addr: "10.42.2.2".parse().unwrap(),
+            listen_port: 51901,
+            ..main_end()
+        };
+        provision_main_end(&mut cfgs, &arena, &existing).unwrap();
+        let saved_network = cfgs["network"].sections.clone();
+        provision_main_end(&mut cfgs, &arena, &main_end()).unwrap();
+        cfgs["network"].sections = saved_network;
+
+        crate::backhaul::sync_main_backhaul(&mut cfgs, "br-lan", None).unwrap();
+        crate::backhaul::sync_main_backhaul(&mut cfgs, "br-lan", Some(4094)).unwrap();
+        let firewall = &cfgs["firewall"].sections;
+        assert_eq!(
+            firewall.iter().find_map(named_main_zone).unwrap().network,
+            ["ap_s2"]
+        );
+        let restored = firewall
+            .iter()
+            .filter_map(|s| s.get::<FirewallRule>().ok())
+            .find(|rule| rule.name == "Allow-WireGuard-ap_s2")
+            .unwrap();
+        assert_eq!(
+            (restored.src.as_str(), restored.dest_port.as_deref()),
+            (BACKHAUL_ZONE, Some("51901"))
+        );
+        provision_main_end(&mut cfgs, &arena, &main_end()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn removing_an_incomplete_adoption_clears_its_firewall_membership() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path()).await;
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, ALL).await.unwrap();
+        let firewall = cfgs["firewall"].dump_str();
+        provision_main_end(&mut cfgs, &arena, &main_end()).unwrap();
+        cfgs["network"].sections.clear();
+        remove_main_end(&mut cfgs, "s1").unwrap();
+        assert!(cfgs["firewall"]
+            .sections
+            .iter()
+            .find_map(named_main_zone)
+            .unwrap()
+            .network
+            .is_empty());
+        cfgs["firewall"]
+            .sections
+            .retain(|s| named_main_zone(s).is_none());
+        assert_eq!(cfgs["firewall"].dump_str(), firewall);
     }
 
     #[tokio::test]

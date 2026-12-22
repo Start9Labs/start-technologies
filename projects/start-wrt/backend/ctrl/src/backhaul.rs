@@ -376,6 +376,7 @@ pub fn sync_main_backhaul(
         )?;
         crate::mgmt_tunnel::restore_listen_rules(cfgs)?;
     } else {
+        crate::mgmt_tunnel::remove_incomplete_main_ends(cfgs)?;
         remove_zone(cfgs, BACKHAUL_ZONE);
         remove_backhaul_interface(cfgs);
     }
