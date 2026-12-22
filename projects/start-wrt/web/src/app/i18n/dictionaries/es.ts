@@ -627,5 +627,6 @@ export default {
   677: 'No se pudo cargar la vista previa de la adopción',
   678: 'Al confirmar cambia la dirección LAN, por lo que esta conexión se perderá. Después, vuelva a conectarse a la red y abra la dirección de abajo.',
   679: 'El router no terminó de aplicar los cambios. Revíselos de nuevo y luego confirme.',
-  680: 'Con «Automático» solo se elige entre los canales {value}, configurados fuera de StartWRT.',
+  680: 'No se detectó ninguna radio Wi-Fi',
+  681: 'Con «Automático» solo se elige entre los canales {value}, configurados fuera de StartWRT.',
 } satisfies i18n

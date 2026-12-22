@@ -627,5 +627,6 @@ export default {
   677: 'Nie można wczytać podglądu przejęcia',
   678: 'Potwierdzenie zmienia adres LAN, więc to połączenie zostanie przerwane. Potem połącz się ponownie z siecią i otwórz poniższy adres.',
   679: 'Router nie dokończył wprowadzania zmian. Sprawdź je ponownie, a następnie potwierdź.',
-  680: 'Tryb „Automatycznie” wybiera tylko spośród kanałów {value}, ustawionych poza StartWRT.',
+  680: 'Nie wykryto radia Wi-Fi',
+  681: 'Tryb „Automatycznie” wybiera tylko spośród kanałów {value}, ustawionych poza StartWRT.',
 } satisfies i18n

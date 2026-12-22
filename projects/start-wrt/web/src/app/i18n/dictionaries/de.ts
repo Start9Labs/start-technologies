@@ -627,5 +627,6 @@ export default {
   677: 'Vorschau der Übernahme konnte nicht geladen werden',
   678: 'Beim Bestätigen ändert sich die LAN-Adresse, daher bricht diese Verbindung ab. Verbinden Sie sich danach erneut mit dem Netzwerk und öffnen Sie die unten stehende Adresse.',
   679: 'Der Router hat die Änderungen nicht vollständig angewendet. Prüfen Sie sie erneut und bestätigen Sie dann.',
-  680: 'Bei „Automatisch“ wird nur aus den Kanälen {value} gewählt, die außerhalb von StartWRT festgelegt wurden.',
+  680: 'Kein WLAN-Funkmodul erkannt',
+  681: 'Bei „Automatisch“ wird nur aus den Kanälen {value} gewählt, die außerhalb von StartWRT festgelegt wurden.',
 } satisfies i18n

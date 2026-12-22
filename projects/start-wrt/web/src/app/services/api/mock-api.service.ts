@@ -289,6 +289,9 @@ export class MockApiService extends ApiService {
   /** `mock:adopt` in localStorage: `guest`, or `readdress` for a LAN that adopting moves. */
   private readonly adoptScenario = localStorage.getItem('mock:adopt')
 
+  /** `mock:wifi` set to `none` in localStorage: a router without a Wi-Fi radio. */
+  private readonly noWifiRadio = localStorage.getItem('mock:wifi') === 'none'
+
   private mockSystemInfo: SystemInfoRes = {
     version: '1.4.0',
     // Echo the bundle's own stamp so mock mode never trips stale-UI detection.
@@ -666,6 +669,15 @@ export class MockApiService extends ApiService {
 
   async wifiGet(): Promise<WifiConfig> {
     await pauseFor(250)
+    if (this.noWifiRadio) {
+      return {
+        ssid: '',
+        broadcastSeparately: false,
+        country: null,
+        radios: {},
+        passwords: [],
+      }
+    }
     const wifi = structuredClone(this.mockWifi)
     for (const radio of Object.values(wifi.radios)) {
       delete radio.operatingChannel
@@ -683,6 +695,13 @@ export class MockApiService extends ApiService {
 
   async wifiSet(params: WifiConfig): Promise<WifiSetResult> {
     await pauseFor(250)
+    if (this.noWifiRadio) {
+      throw new RpcError({
+        code: 38,
+        message: 'Invalid Request',
+        data: { details: 'this router has no Wi-Fi radio' },
+      } as RPCErrorDetails)
+    }
     if (params.preview) return { leavingProfile: [] }
     this.mockWifi = structuredClone(params)
     this.logActivity(
