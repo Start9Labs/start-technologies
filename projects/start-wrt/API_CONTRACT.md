@@ -262,18 +262,18 @@ A typed response stream (the web UI) receives `FullProgress` items and a null fi
 result, or the update's error; `progress` is then null. Other callers receive a GUID
 for WebSocket progress streaming. Canceling observation does not cancel an accepted
 update, and revoking the requesting key ends observation. Refused on a package
-install (§ 19). While a `system.update` request is checking for, downloading,
-verifying or applying an update, another `system.update` is refused
-(`InvalidRequest`) until the first returns without an update or its update fails.
-A mirror that cannot be reached within 30 seconds, or does not answer within 60, is
-skipped for the asset's next URL; a download that stops sending for 60 seconds fails.
+install (§ 19).
 
-One update runs at a time: a second request, or an image an access point is sent over its
-management tunnel (§20), is refused with "update already in progress" while a download or
-`sysupgrade` may still be writing. The image is written to `/tmp/startwrt-update.bin`; its
-download fails after 30 s without a connection or 60 s without data. A `sysupgrade` that exits
-0, or loses ubusd (exit 246) while the daemon is being stopped for the flash, has handed off:
-the update stays held until the daemon exits.
+A local update and a firmware upload over the management tunnel (§20) share one
+lock. A second `system.update` returns `InvalidRequest`; a tunnel upload returns
+HTTP 409. The lock covers preflight, writing and verifying `/tmp/startwrt-update.bin`,
+and handing it to `sysupgrade`. A request that starts no update or an update that
+fails releases it. A `sysupgrade` that exits 0, or loses ubusd (exit 246) while
+the daemon is being stopped for the flash, has handed off. The lock stays held until
+the daemon exits.
+
+A mirror that cannot be reached within 30 seconds, or does not answer within 60, is
+skipped for the asset's next URL. A download that stops sending for 60 seconds fails.
 
 ```rust
 // Request:
@@ -2745,11 +2745,13 @@ router has not pushed. It hangs off a tagged trunk from the main router and is m
 WireGuard management tunnel. The trunk is the managed-switch trunk (`ethernet.set` with
 `trunk: true`, §6), so an access point can sit on it directly or behind a managed switch. Adoption
 and the tunnel run over the trunk's untagged backhaul VLAN. On firmware and managed-package
-upgrades, existing delegated ports gain the backhaul without changing their tagged profile VLANs.
-The migration leaves ports that already have an untagged VLAN alone. Unrelated OpenWrt network
-and firewall sections with the reserved backhaul names are not overwritten. The main router
-restores backhaul listen rules from provisioned tunnels. Removing the backhaul clears any
-firewall-only ends left by interrupted adoption and keeps provisioned tunnels.
+upgrades, the first backhaul goes on saved Delegate ports without another native VLAN.
+Existing profile tags stay in place. The final backhaul step replays the prerequisites for its
+install mode before advancing the migration count, even when a bench count skipped them.
+Unrelated OpenWrt network and firewall sections with the reserved backhaul names are not
+overwritten. The main router restores backhaul listen rules from provisioned tunnels.
+Removing the backhaul clears firewall-only ends left by interrupted adoption and keeps
+provisioned tunnels.
 
 Not yet supported, planned as later additions: renaming an adopted access point (its name is
 fixed at adoption; `access-point.set-ports` and the registry key off it), and trunk ports on an
