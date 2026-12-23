@@ -26,6 +26,9 @@ const PINNED_WAN: &str = "direct";
 
 /// Set by `router-outbound.nft` on the router's own connections.
 const ROUTER_MARK: &str = "0x100/0x100";
+const UNMARKED: &str = "0x0/0xffffffff";
+/// Keeps direct WireGuard transport and bootstrap datagrams on WAN routing.
+pub(crate) const DIRECT_WAN_MARK: &str = "0x200";
 /// Installed by the package and the image. fw4 skips a missing include.
 const NFT_PATH: &str = "/usr/share/startwrt/router-outbound.nft";
 /// Names the sections `rewrite_router_policy` owns. The prerm removes the
@@ -152,18 +155,28 @@ fn local_networks(cfgs: &Configs) -> Vec<(Ipv4Addr, u8)> {
         .collect()
 }
 
-/// Sends the router's own connections to the system gateway's VPN and nowhere
-/// else. The firewall sections keep them off the WAN while the ip rules are
-/// absent, as they are during a network restart.
-pub(crate) fn rewrite_router_policy(cfgs: &mut Configs) -> Result<(), Error> {
+/// Removes generated policy, returning whether network and firewall changed.
+pub(crate) fn remove_router_policy(cfgs: &mut Configs) -> (bool, bool) {
     let owned = |section: &Section<'_>| {
-        section
-            .name()
-            .is_some_and(|name| name.starts_with(ROUTER_POLICY_PREFIX))
+        match (section.ty().as_ref(), section.name().as_deref()) {
+            ("include", Some(ROUTER_POLICY_PREFIX)) | ("ipset", Some(LOCAL_SET)) => true,
+            ("rule" | "rule6", Some(name)) => name.starts_with(ROUTER_POLICY_PREFIX),
+            _ => false,
+        }
     };
-    for config in ["network", "firewall"] {
-        cfgs[config].sections.retain(|section| !owned(section));
-    }
+    let mut remove = |name: &str| {
+        let sections = &mut cfgs[name].sections;
+        let before = sections.len();
+        sections.retain(|section| !owned(section));
+        sections.len() != before
+    };
+    (remove("network"), remove("firewall"))
+}
+
+/// Sends the router's own connections to the selected VPN.
+/// The firewall holds them off WAN without the policy routes.
+pub(crate) fn rewrite_router_policy(cfgs: &mut Configs) -> Result<(), Error> {
+    remove_router_policy(cfgs);
     let gateway = system(&cfgs["startwrt"]).gateway;
     if gateway == DEFAULT_WAN_ZONE {
         return Ok(());
@@ -195,8 +208,7 @@ pub(crate) fn rewrite_router_policy(cfgs: &mut Configs) -> Result<(), Error> {
     let router = || Some("loopback".to_string());
     let refuse = || Some("unreachable".to_string());
     // Two reject priorities keep one installed while netifd replaces its rules.
-    // The fallback gives sockets a route where the main table has none, such as
-    // IPv6 that exists only through the VPN.
+    // Unmarked sockets can use the VPN when the main table has no route.
     let rules = [
         ("table", None, marked(), Some(table), None, 96),
         ("block", None, marked(), None, refuse(), 97),
@@ -204,7 +216,7 @@ pub(crate) fn rewrite_router_policy(cfgs: &mut Configs) -> Result<(), Error> {
         (
             "fallback",
             router(),
-            None,
+            Some(UNMARKED.into()),
             Some(table),
             None,
             FALLBACK_PRIORITY,
@@ -355,51 +367,57 @@ enum Change {
     Dns,
 }
 
-/// The firewall comes first: it holds the router's traffic back until the ip
-/// rules are in place.
 async fn activate(uci_root: &Path, change: Change) -> Result<(), Error> {
+    let lookup = saved_lookup(uci_root).await?;
     let groups = dns::load_smartdns_groups(uci_root).await?;
-    crate::published_ports::reload_firewall_wait().await?;
+    reload_router_firewall(lookup.as_deref()).await?;
     dns::apply_smartdns_groups(groups).await?;
-    match change {
-        // A reload leaves the prefixes of profiles whose IPv6 changed.
-        Change::Gateway => profiles::reload_system_full().await?,
-        Change::Dns => crate::devices::reload_dnsmasq_checked().await?,
+    // A retry of a saved gateway must still install its missing routes.
+    if change == Change::Gateway || !router_rules_match(lookup.as_deref()).await {
+        profiles::reload_system_full().await?;
+    } else {
+        crate::devices::reload_dnsmasq_checked().await?;
     }
-    confirm_active(uci_root).await
+    confirm_active(lookup.as_deref()).await
 }
 
-/// fw4 can report success for a ruleset nftables refused, and netifd applies its
-/// rules after its reload returns.
-async fn confirm_active(uci_root: &Path) -> Result<(), Error> {
-    let table = {
-        let arena = Arena::new();
-        let cfgs = uciedit::read_all(uci_root, &["startwrt"])
-            .await?
-            .parse(&arena)?;
-        let gateway = system(&cfgs["startwrt"]).gateway;
-        if gateway == DEFAULT_WAN_ZONE {
-            return Ok(());
-        }
-        routing_table(&cfgs, &gateway)?
-    };
-    let wanted = format!("lookup {table}");
+/// The saved policy routing table number, absent for WAN.
+async fn saved_lookup(uci_root: &Path) -> Result<Option<String>, Error> {
+    let arena = Arena::new();
+    let cfgs = uciedit::read_all(uci_root, &["startwrt"])
+        .await?
+        .parse(&arena)?;
+    let gateway = system(&cfgs["startwrt"]).gateway;
+    (gateway != DEFAULT_WAN_ZONE)
+        .then(|| routing_table(&cfgs, &gateway).map(|table| table.to_string()))
+        .transpose()
+}
+
+/// Verifies the WAN deny before changing routes; fw4 can skip its include.
+async fn reload_router_firewall(lookup: Option<&str>) -> Result<(), Error> {
+    crate::published_ports::reload_firewall_wait().await?;
+    if held_off_wan().await != lookup.is_some() {
+        return Err(inactive_policy());
+    }
+    Ok(())
+}
+
+/// netifd applies its rules after the reload command returns.
+async fn confirm_active(lookup: Option<&str>) -> Result<(), Error> {
     for _ in 0..40 {
-        if held_off_wan().await
-            && rule_active("-4", &wanted).await
-            && rule_active("-6", &wanted).await
-        {
+        if held_off_wan().await == lookup.is_some() && router_rules_match(lookup).await {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    Err(Error::new(
-        eyre!(
-            "The gateway was saved, but the router's traffic is not using it yet. Save it again, \
-             or restart the router"
-        ),
+    Err(inactive_policy())
+}
+
+fn inactive_policy() -> Error {
+    Error::new(
+        eyre!("The gateway was saved, but its firewall or routing policy did not take effect"),
         ErrorKind::Network,
-    ))
+    )
 }
 
 /// A firewall reload empties the chain of an include it skips, and keeps the chain.
@@ -411,16 +429,41 @@ async fn held_off_wan() -> bool {
         .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains(" drop"))
 }
 
-async fn rule_active(family: &str, wanted: &str) -> bool {
-    tokio::process::Command::new("ip")
-        .args([family, "rule"])
-        .output()
-        .await
-        .is_ok_and(|output| {
-            String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .any(|rule| rule.contains("fwmark 0x100/0x100") && rule.contains(wanted))
-        })
+async fn router_rules_match(lookup: Option<&str>) -> bool {
+    for family in ["-4", "-6"] {
+        let Ok(output) = tokio::process::Command::new("ip")
+            .args([family, "rule"])
+            .output()
+            .await
+        else {
+            return false;
+        };
+        if !output.status.success()
+            || !rule_listing_matches(&String::from_utf8_lossy(&output.stdout), lookup)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn rule_listing_matches(listing: &str, lookup: Option<&str>) -> bool {
+    let mut marked = listing
+        .lines()
+        .filter(|line| line.split_whitespace().any(|word| word == ROUTER_MARK));
+    let fallback_prefix = format!("{FALLBACK_PRIORITY}:");
+    let mut fallback = listing
+        .lines()
+        .filter(|line| line.starts_with(&fallback_prefix) && line.contains(" iif lo "));
+    let matches_lookup = |line: &str| {
+        line.split_once(" lookup ")
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            == lookup
+    };
+    match lookup {
+        Some(_) => marked.any(matches_lookup) && fallback.any(matches_lookup),
+        None => marked.next().is_none() && fallback.next().is_none(),
+    }
 }
 
 /// Restores the router's policy where the saved gateway lacks it, as after the
@@ -445,11 +488,25 @@ pub async fn heal_router_policy<C: CtrlContext>(ctx: C) -> Result<(), Error> {
         }
         changed
     };
-    if changed && ctx.effectful() {
-        crate::published_ports::reload_firewall_wait().await?;
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/network").arg("reload"))
-            .await?;
-        confirm_active(&uci_root).await?;
+    if ctx.effectful() {
+        let lookup = saved_lookup(&uci_root).await?;
+        let rules_match = router_rules_match(lookup.as_deref()).await;
+        if changed || held_off_wan().await != lookup.is_some() || !rules_match {
+            reload_router_firewall(lookup.as_deref()).await?;
+            if changed || !rules_match {
+                let status = crate::run_quiet_async(
+                    tokio::process::Command::new("/etc/init.d/network").arg("reload"),
+                )
+                .await?;
+                if !status.success() {
+                    return Err(Error::new(
+                        eyre!("network reload exited {status}"),
+                        ErrorKind::Network,
+                    ));
+                }
+            }
+            confirm_active(lookup.as_deref()).await?;
+        }
     }
     Ok(())
 }
@@ -485,6 +542,13 @@ async fn apply<C: CtrlContext>(ctx: &C, req: &SystemOutbound) -> Result<(), Erro
         let arena = Arena::new();
         let mut cfgs = parse_all(ctx.uci_root(), &arena, profiles::DNS_FORWARDING_CONFIGS).await?;
         let change = set_config(ctx, &mut cfgs, req)?;
+        if ctx.effectful() && req.gateway != DEFAULT_WAN_ZONE && !Path::new(NFT_PATH).is_file()
+        {
+            return Err(Error::new(
+                eyre!("The firewall include required for a router VPN is missing: {NFT_PATH}"),
+                ErrorKind::Network,
+            ));
+        }
         match dump_all(ctx.uci_root(), cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => retries -= 1,
             Err(e) => return Err(e.into()),
@@ -775,7 +839,13 @@ config timeserver 'ntp'
                 (Some(96), None, mark(), Some(6007), None),
                 (Some(97), None, mark(), None, refuse()),
                 (Some(98), None, mark(), None, refuse()),
-                (Some(32800), Some("loopback".into()), None, Some(6007), None),
+                (
+                    Some(32800),
+                    Some("loopback".into()),
+                    Some(UNMARKED.into()),
+                    Some(6007),
+                    None,
+                ),
             ],
             "marked traffic never consults the main table"
         );
@@ -789,6 +859,26 @@ config timeserver 'ntp'
             assert!(!text(&ctx.0, config).contains(ROUTER_POLICY_PREFIX));
         }
         assert!(!text(&ctx.0, "firewall").contains("vpn_wg_test"));
+    }
+
+    #[test]
+    fn bootstrap_datagrams_use_the_direct_wan_mark() {
+        let script = include_str!("../../files/usr/share/startwrt/router-outbound.nft");
+        assert!(script.contains(&format!("meta mark set {DIRECT_WAN_MARK} return")));
+    }
+
+    #[test]
+    fn live_routes_must_match_the_saved_gateway() {
+        let marked = "96:\tfrom all fwmark 0x100/0x100 lookup 6007";
+        let fallback = "32800:\tfrom all fwmark 0x0 iif lo lookup 6007";
+        let main = "32766:\tfrom all lookup main";
+        let vpn = format!("{marked}\n{main}\n{fallback}");
+        assert!(rule_listing_matches(&vpn, Some("6007")));
+        assert!(!rule_listing_matches(&vpn, Some("6008")));
+        assert!(!rule_listing_matches(marked, Some("6007")));
+        assert!(!rule_listing_matches(&vpn, None));
+        assert!(!rule_listing_matches(fallback, None));
+        assert!(rule_listing_matches(main, None));
     }
 
     #[tokio::test]

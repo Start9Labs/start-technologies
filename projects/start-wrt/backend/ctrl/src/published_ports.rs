@@ -2454,18 +2454,7 @@ pub async fn heal_published_ports(uci_root: impl AsRef<std::path::Path>) -> Resu
     Ok(())
 }
 
-/// Apply firewall config changes.
-///
-/// `reload` renders the ruleset and hands it to a single `nft -f` transaction
-/// (`table` / `flush table` / `table {…}`), so the change lands atomically and a
-/// bad ruleset aborts leaving the old one live. `restart` instead runs `stop`
-/// — `nft delete table inet fw4` — and then `start`, as two separate
-/// invocations: in between, the router has no firewall and no NAT at all. Every
-/// published-port change used to open that window.
-///
-/// `fw4 reload` refuses to run when the firewall isn't loaded (it requires
-/// existing state), which is the one case `restart` handled and this doesn't —
-/// so fall back to it there, and only there.
+/// Requests a firewall reload without withdrawing the live ruleset.
 pub(crate) fn reload_firewall() {
     tokio::spawn(async {
         if let Err(e) = reload_firewall_wait().await {
@@ -2479,19 +2468,18 @@ pub(crate) async fn reload_firewall_wait() -> Result<(), Error> {
         .await
     {
         Ok(status) if status.success() => return Ok(()),
-        Ok(status) => {
-            tracing::warn!("firewall reload exited {status}; falling back to restart")
-        }
-        Err(e) => tracing::warn!("could not reload firewall ({e}); falling back to restart"),
+        Ok(status) => tracing::warn!("firewall reload exited {status}; trying start"),
+        Err(e) => return Err(e.into()),
     }
+    // fw4 start accepts missing state without removing the live ruleset first.
     let status =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("restart"))
+        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("start"))
             .await?;
     if status.success() {
         Ok(())
     } else {
         Err(Error::new(
-            eyre!("firewall restart exited {status}"),
+            eyre!("firewall start exited {status}"),
             ErrorKind::Network,
         ))
     }

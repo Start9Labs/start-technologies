@@ -1702,16 +1702,15 @@ struct SystemOutbound {
 // Response: null
 // Errors: NotFound for an unknown gateway, VpnDisabled for a disabled VPN.
 //   InvalidValue for a VPN while the router's dnsmasq has a forwarder of the
-//   user's own that would bypass it. Network when the settings were saved but the
-//   firewall or routes did not take effect.
+//   user's own that would bypass it. Network when required firewall or routing
+//   policy is unavailable, including when saved settings did not take effect.
 // Backend: stores `startwrt.system_outbound`, reapplies every profile that
 // follows it, and rewrites the router's policy rules (`router_outbound_*`) and
-// DNS forwarding. A `dns` change alone restarts neither the network nor any
-// profile. An nftables include marks the connections the router's own programs
-// open and keeps them off the WAN; the rules send marked packets to the VPN's
-// routing table and refuse them while the VPN is down. Time sync, the lookups of its servers, a
-// VPN's own packets, and the lookup of the server of a VPN that connects over
-// the WAN always use the WAN.
+// DNS forwarding. A `dns` change alone leaves an active routing policy in place.
+// An nftables include marks the router's connections. The policy rules send
+// marked packets to the VPN's routing table and refuse them while it is down.
+// Time sync, the lookups of its servers, a VPN's own packets, and the lookup
+// of the server of a VPN that connects over the WAN always use the WAN.
 ```
 
 A profile stores a pinned WAN as `outbound 'direct'`. An absent `outbound`, or the

@@ -1502,14 +1502,12 @@ async fn reload_system_inner(restart_network: bool) -> Result<(), Error> {
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/odhcpd").arg("restart"))
             .await;
     dns::restart_smartdns().await;
-    // A restart drops the ruleset first, and with it every VPN kill switch.
     if let Err(e) = crate::published_ports::reload_firewall_wait().await {
         tracing::error!("Failed to reload the firewall: {e}");
     }
-    crate::devices::reload_dnsmasq_now().await;
-    // Re-apply WAN schedules — firewall restart rebuilds the nftables ruleset
+    let dnsmasq = crate::devices::reload_dnsmasq_checked().await;
     reapply_schedules_after_reload().await;
-    Ok(())
+    dnsmasq
 }
 
 /// Combined reload for operations that also need a WiFi restart (profile create/delete).
@@ -1551,19 +1549,15 @@ async fn reload_system_and_wifi_inner(restart_network: bool) -> Result<(), Error
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/odhcpd").arg("restart"))
             .await;
     dns::restart_smartdns().await;
-    // A restart drops the ruleset first, and with it every VPN kill switch.
     if let Err(e) = crate::published_ports::reload_firewall_wait().await {
         tracing::error!("Failed to reload the firewall: {e}");
     }
-    crate::devices::reload_dnsmasq_now().await;
-    // Re-apply WAN schedules — firewall restart rebuilds the nftables ruleset
+    let dnsmasq = crate::devices::reload_dnsmasq_checked().await;
     reapply_schedules_after_reload().await;
-    Ok(())
+    dnsmasq
 }
 
-/// Helper for reload functions (which have no CtrlContext) to re-apply WAN schedules
-/// after a firewall restart. The schedule rules are already in UCI, so this just
-/// ensures the current time-based state is correct.
+/// Restores active WAN schedules after a firewall reload.
 async fn reapply_schedules_after_reload() {
     #[derive(Clone)]
     struct ReloadCtx;

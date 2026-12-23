@@ -269,7 +269,7 @@ done
 /etc/init.d/uhttpd restart 2>/dev/null
 # A reinstall resumes the adopted configuration with StartWRT's state, identity and CA.
 if [ -n "$$adopted" ]; then
-	/usr/bin/startwrt-cli release-dns || echo 'startwrt: could not restore upstream DNS' >&2
+	/usr/bin/startwrt-cli release-network || echo 'startwrt: could not release router network policy' >&2
 	touch $$removing
 	# The next install saves the two files this removal put back.
 	rm -f $$snapshot/uhttpd $$snapshot/luci
@@ -301,8 +301,6 @@ if [ -n "$$adopted" ]; then
 	uci -q -X show firewall | sed -nE \
 		"s/^firewall\.([^.=]+)\.name='startwrt_remote_[^']*'$$/\1/p; s/^firewall\.(sched_[^.=]*)\.name='WAN-Schedule-[^']*'$$/\1/p" |
 		sort -u | while read -r section; do uci -q delete firewall.$$section; done
-	uci -q delete firewall.router_outbound
-	uci -q delete firewall.router_outbound_local
 	uci -q commit firewall
 	blackout=
 	grep -q '# start-wrt-wifi-blackout' /etc/crontabs/root 2>/dev/null && blackout=1

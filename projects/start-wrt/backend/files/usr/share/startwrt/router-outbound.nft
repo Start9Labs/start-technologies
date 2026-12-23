@@ -8,22 +8,22 @@
 # Group 453 is OpenWrt's `dnsmasq`, which SmartDNS also runs under. Both bind the
 # queries of a VPN to its interface, and their other queries belong to the WAN.
 #
-# Ports 67 and 547 renew the WAN's own leases. Port 123 sets the clock, which a
-# tunnel needs before it can come up.
+# DHCP and NTP do not use the system VPN fallback.
 
 chain startwrt_router_outbound {
 	type route hook output priority mangle; policy accept;
 
 	meta mark != 0x0 return
-	oifname { "lo", "br-lan*", "wg_*" } return
+	oifname { "lo", "br-lan*" } return
 	# Loopback is gone while the network restarts.
 	ip daddr 127.0.0.0/8 drop
 	ct direction reply return
 	fib daddr type != unicast return
+	udp dport { 67, 123, 547 } meta mark set 0x200 return
+	oifname "wg_*" return
 	ip daddr @router_outbound_local return
 
 	meta skgid 453 return
-	udp dport { 67, 123, 547 } return
 	meta skuid >= 0 ct mark set ct mark or 0x100
 
 	ct mark and 0x100 == 0x100 meta mark set meta mark or 0x100

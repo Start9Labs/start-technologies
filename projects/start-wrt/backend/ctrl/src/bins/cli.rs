@@ -66,10 +66,10 @@ pub fn main(args: VecDeque<OsString>) {
             }
             return;
         }
-        Some("release-dns") => {
+        Some("release-network") => {
             let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
-            if let Err(e) = rt.block_on(crate::adopt::run_release_dns()) {
-                eprintln!("release-dns failed: {e}");
+            if let Err(e) = rt.block_on(crate::adopt::run_release_network()) {
+                eprintln!("release-network failed: {e}");
                 std::process::exit(1);
             }
             return;

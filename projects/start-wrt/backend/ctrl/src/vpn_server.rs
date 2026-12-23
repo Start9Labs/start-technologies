@@ -2109,7 +2109,7 @@ fn set_wireguard_interface(
             None
         };
         wg_iface.addresses = addresses.clone();
-        wg_iface.fwmark = Some(crate::vpn_client::WIREGUARD_MARK.into());
+        wg_iface.fwmark = Some(crate::outbound::DIRECT_WAN_MARK.into());
         section.set(&wg_iface)?;
         found = true;
         break;
@@ -2132,7 +2132,7 @@ fn set_wireguard_interface(
             },
             addresses,
             disabled: None,
-            fwmark: Some(crate::vpn_client::WIREGUARD_MARK.into()),
+            fwmark: Some(crate::outbound::DIRECT_WAN_MARK.into()),
             mtu: None,
         };
         cfgs["network"].append(&new_iface, Some(interface_name))?;
