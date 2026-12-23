@@ -535,10 +535,19 @@ config wifi-iface 'default_radio0'
                     "eth2": { "profile": { "interface": "guest" } },
                 },
             });
-            let request = serde_json::from_value(request).unwrap();
-            crate::ethernet::set(self.ctx(), DeserializeStdin(request))
-                .await
-                .map(drop)
+            let set = |preview: bool| {
+                let mut request = request.clone();
+                request["preview"] = preview.into();
+                let request = serde_json::from_value(request).unwrap();
+                crate::ethernet::set(self.ctx(), DeserializeStdin(request))
+            };
+            let previewed = set(true).await.map(drop);
+            let saved = set(false).await.map(drop);
+            assert_eq!(
+                previewed.err().map(|e| e.kind),
+                saved.as_ref().err().map(|e| e.kind)
+            );
+            saved
         }
 
         async fn set_wifi(&self, enabled: bool, passwords: serde_json::Value) -> Result<(), Error> {
@@ -551,10 +560,19 @@ config wifi-iface 'default_radio0'
                 } },
                 "passwords": passwords,
             });
-            let request = serde_json::from_value(request).unwrap();
-            crate::wifi::set(self.ctx(), DeserializeStdin(request))
-                .await
-                .map(drop)
+            let set = |preview: bool| {
+                let mut request = request.clone();
+                request["preview"] = preview.into();
+                let request = serde_json::from_value(request).unwrap();
+                crate::wifi::set(self.ctx(), DeserializeStdin(request))
+            };
+            let previewed = set(true).await.map(drop);
+            let saved = set(false).await.map(drop);
+            assert_eq!(
+                previewed.err().map(|e| e.kind),
+                saved.as_ref().err().map(|e| e.kind)
+            );
+            saved
         }
     }
 
