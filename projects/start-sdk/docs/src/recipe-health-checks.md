@@ -8,8 +8,4 @@ Use `.addHealthCheck()` on the daemon chain in `setupMain()`. Each health check 
 
 For checks that call expensive RPCs or APIs, set a `trigger` to control polling frequency. The default polls every 1 s while `starting` or `failure`, which can overload a service doing heavy work (block validation, indexing). Use `sdk.trigger.cooldownTrigger(ms)` for a fixed interval, or `sdk.trigger.statusTrigger(30_000, { starting: 5_000 })` for per-status intervals.
 
-**Reference:** [Main](main.md) (Health Checks, Polling Triggers) · [Dependencies](dependencies.md)
-
-## Examples
-
-See `startos/main.ts` in: [bitcoin-core](https://github.com/Start9Labs/bitcoin-core-startos) (sync progress with trigger, I2P, Tor, clearnet reachability), [lnd](https://github.com/Start9Labs/lnd-startos) (sync progress, reachability), [cln](https://github.com/Start9Labs/cln-startos) (sync status), [electrs](https://github.com/Start9Labs/electrs-startos) (sync progress), [fulcrum](https://github.com/Start9Labs/fulcrum-startos) (sync progress), [monerod](https://github.com/Start9Labs/monerod-startos) (sync progress), [mempool](https://github.com/Start9Labs/mempool-startos) (sync), [btcpayserver](https://github.com/Start9Labs/btcpayserver-startos) (UTXO sync), [synapse](https://github.com/Start9Labs/synapse-startos) (admin interface)
+**Reference:** [Health Checks](main.md#health-checks) · [Polling Triggers](main.md#polling-triggers) · [Dependencies](dependencies.md)

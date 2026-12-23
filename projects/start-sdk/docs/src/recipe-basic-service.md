@@ -8,8 +8,4 @@ Define a daemon in `setupMain()` with one subcontainer, mount a volume, and add 
 
 > **Wrapping an upstream Docker image** (a `linuxserver/*` or official `org/app` image) rather than building your own? Start here for the shape, then read [Package a Prebuilt Docker Image](recipe-prebuilt-image.md) for the image-specific concerns — verifying the image, mounting every data path, init systems, and credentials.
 
-**Reference:** [Main](main.md) · [Interfaces](interfaces.md)
-
-## Examples
-
-See `startos/main.ts`, `startos/interfaces.ts`, and `startos/backups.ts` in: [hello-world](https://github.com/Start9Labs/hello-world-startos), [actual-budget](https://github.com/Start9Labs/actual-budget-startos), [filebrowser](https://github.com/Start9Labs/filebrowser-startos), [uptime-kuma](https://github.com/Start9Labs/uptime-kuma-startos), [myspeed](https://github.com/Start9Labs/myspeed-startos), [ollama](https://github.com/Start9Labs/ollama-startos), [phoenixd](https://github.com/Start9Labs/phoenixd-startos)
+**Reference:** [Main](main.md#basic-structure) · [Interfaces](interfaces.md#single-interface) · [Backups](recipe-backups.md)

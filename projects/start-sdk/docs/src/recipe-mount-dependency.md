@@ -10,10 +10,21 @@ In the `Mounts` chain in `setupMain()`, use `.mountDependency()` typed against t
 
 A read-only mount of a `subpath` that doesn't exist fails, which makes a throwaway one an existence check: mount it in `sdk.SubContainer.withTemp()` and treat a failure as missing. Only a read-only mount works for this — a read-write one creates the missing folder on the dependency's volume and succeeds.
 
-**Reference:** [Dependencies](dependencies.md) · [Main](main.md)
+```typescript
+const canMount = (effects: T.Effects, subpath: string) =>
+  sdk.SubContainer.withTemp(
+    effects,
+    { imageId: 'my-app' },
+    sdk.Mounts.of().mountDependency({
+      dependencyId: 'my-dependency',
+      volumeId: 'data',
+      subpath,
+      mountpoint: '/mnt/check',
+      readonly: true,
+    }),
+    'check-mount',
+    async () => true,
+  ).catch(() => false)
+```
 
-## Examples
-
-See `startos/main.ts` and `startos/dependencies.ts` in: [jellyfin](https://github.com/Start9Labs/jellyfin-startos) (NextExplorer + FileBrowser Quantum + Nextcloud media), [helipad](https://github.com/Start9Labs/helipad-startos) (LND macaroons/certs), [ride-the-lightning](https://github.com/Start9Labs/ride-the-lightning-startos) (LND + CLN + Eclair volumes), [lightning-terminal](https://github.com/Start9Labs/lightning-terminal-startos) (LND certs), [albyhub](https://github.com/Start9Labs/albyhub-startos) (LND, CLN, or phoenixd volume)
-
-For the existence check, see `canMount` in [audiobookshelf](https://github.com/Start9Labs/audiobookshelf-startos)'s `startos/utils.ts` and `checkSubpathExists` in [navidrome](https://github.com/Start9-Community/navidrome-startos)'s `startos/actions/mediaSources.ts`.
+**Reference:** [Dependencies](dependencies.md#reaching-a-dependency) · [Volume Mounts](main.md#volume-mounts)

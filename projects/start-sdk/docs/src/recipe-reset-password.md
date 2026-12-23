@@ -8,6 +8,34 @@ Create an action with `sdk.Action.withoutInput()` that generates a new password 
 
 **Reference:** [Actions](actions.md)
 
-## Examples
+## Example
 
-See `startos/actions/` in: [uptime-kuma](https://github.com/Start9Labs/uptime-kuma-startos), [jitsi](https://github.com/Start9Labs/jitsi-startos), [filebrowser](https://github.com/Start9Labs/filebrowser-startos), [gitea](https://github.com/Start9Labs/gitea-startos), [nextcloud](https://github.com/Start9Labs/nextcloud-startos), [open-webui](https://github.com/Start9Labs/open-webui-startos), [ride-the-lightning](https://github.com/Start9Labs/ride-the-lightning-startos), [synapse](https://github.com/Start9Labs/synapse-startos), [immich](https://github.com/Start9Labs/immich-startos), [vaultwarden](https://github.com/Start9Labs/vaultwarden-startos)
+The handler of a no-input action, for an app that ships a reset command:
+
+```typescript
+async ({ effects }) => {
+  const password = utils.getDefaultString({ charset: 'a-z,A-Z,0-9', len: 22 })
+
+  await sdk.SubContainer.withTemp(
+    effects,
+    { imageId: 'my-app' },
+    sdk.Mounts.of().mountVolume({
+      volume: sdk.volumes.main,
+      subpath: null,
+      mountpoint: '/data',
+      readonly: false,
+    }),
+    'reset-password',
+    sub => sub.execFail(['my-app', 'reset-password', '--user', 'admin', '--password', password]),
+  )
+
+  return {
+    version: '1',
+    title: i18n('Password Reset'),
+    message: i18n('Use this password the next time you sign in.'),
+    result: { type: 'single', value: password, masked: true, copyable: true, qr: false, launchable: false },
+  }
+},
+```
+
+`execFail` throws when the command exits non-zero. Some reset commands report a failure and still exit `0`: check what yours prints, and throw unless it confirms the reset.

@@ -8,8 +8,4 @@ In `setupOnInit`, generate each secret whenever it is missing — not only on `k
 
 **Every install gets its own.** A secret readable in the image or the repo — a `secret_key` written by the `Dockerfile`, a key constant in `utils.ts`, a fixed database password, an upstream sample config's default — is the same on every server. When you find one, replace it with a generated value and rotate it for existing installs in a migration.
 
-**Reference:** [Initialization](init.md) · [File Models](file-models.md)
-
-## Examples
-
-See `startos/init/` and `startos/fileModels/` in: [spliit](https://github.com/Start9Labs/spliit-startos), [ghost](https://github.com/Start9Labs/ghost-startos), [nextcloud](https://github.com/Start9Labs/nextcloud-startos), [immich](https://github.com/Start9Labs/immich-startos), [jitsi](https://github.com/Start9Labs/jitsi-startos), [simplex](https://github.com/Start9Labs/simplex-startos), [vaultwarden](https://github.com/Start9Labs/vaultwarden-startos), [gitea](https://github.com/Start9Labs/gitea-startos), [synapse](https://github.com/Start9Labs/synapse-startos)
+**Reference:** [Initialization](init.md#generate-random-password) · [File Models](file-models.md)
