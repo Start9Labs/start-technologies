@@ -38,12 +38,12 @@ pub fn main(args: VecDeque<OsString>) {
             }
             return;
         }
-        Some("sync-vpn-dns-view") => {
+        Some("sync-gateway-guard") => {
             let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
-            if let Err(e) = rt.block_on(crate::vpn_server::sync_vpn_dns_view_at_boot(
-                std::path::Path::new("/"),
-            )) {
-                eprintln!("sync-vpn-dns-view failed: {e}");
+            if let Err(e) = rt.block_on(crate::gateway_guard::sync_at_boot(std::path::Path::new(
+                "/",
+            ))) {
+                eprintln!("sync-gateway-guard failed: {e}");
                 std::process::exit(1);
             }
             return;

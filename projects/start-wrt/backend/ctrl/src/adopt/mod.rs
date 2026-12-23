@@ -932,14 +932,14 @@ async fn take_over(
     Ok(())
 }
 
-/// Retained VPN servers need their DNS view before the first adopted firewall load.
+/// Retained profiles need their gateway guard before the first adopted firewall load.
 async fn prepare_firewall(
     root: &Path,
     uci_root: &Path,
     pending_includes: includes::Pending,
     reload: &mut ReloadSet,
 ) -> Result<(), Error> {
-    reload.firewall |= crate::vpn_server::sync_vpn_dns_view(uci_root, root).await?;
+    reload.firewall |= crate::gateway_guard::sync(uci_root, root).await?;
     pending_includes.apply()
 }
 
@@ -1466,7 +1466,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn adoption_restores_the_dns_view_for_retained_vpn_servers() {
+    async fn adoption_restores_the_gateway_guard_for_retained_vpn_servers() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         stage_package(root);
@@ -1505,10 +1505,8 @@ mod tests {
             .unwrap();
         assert!(report.reload.firewall);
         assert!(awaits_adoption(root).await.unwrap());
-        let view = read(&live, "table-pre/14-startwrt-vpn-dns-view.nft");
-        assert!(view.lines().any(|line| {
-            line.contains("iifname \"wg_lan\"") && line.ends_with("dnat ip to 192.168.1.1:53")
-        }));
+        let guard = read(&live, "table-pre/14-startwrt-gateway-guard.nft");
+        assert!(guard.contains("\tiifname \"wg_lan\" ip daddr 192.168.1.1 accept\n"));
     }
 
     fn has_section(config: &str, ty: &str, name: &str) -> bool {

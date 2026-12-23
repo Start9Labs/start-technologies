@@ -29,8 +29,7 @@ const EFFECTS: &[(&str, &str)] = &[
     (
         "table-pre/13-startwrt-dns-update-divert.nft",
         "sends DNS over TCP to the router, and DNS update requests, through StartWRT, which passes \
-         queries on to dnsmasq; answers DNS a profile sends to another of the router's addresses \
-         from that profile's own gateway",
+         queries on to dnsmasq",
     ),
     (
         "ruleset-pre/10-startwrt-lan-dhcp-guard.nft",
@@ -167,7 +166,6 @@ mod tests {
             "table-pre/10-startwrt-dnat-mark.nft",
             "chain-pre/output_wan/10-startwrt-mdns-wan-drop.nft",
             "ruleset-pre/10-startwrt-lan-dhcp-guard.nft",
-            "table-pre/13-startwrt-dns-update-divert.nft",
         ];
         for include in includes {
             write(&staged, include);
@@ -181,9 +179,6 @@ mod tests {
             change.file == "firewall"
                 && change.what.contains("ARP claims")
                 && change.what.contains("inbound VPN clients")
-        }));
-        assert!(preview.changes.iter().any(|change| {
-            change.file == "firewall" && change.what.contains("another of the router's addresses")
         }));
         assert!(preview.reload.firewall);
         assert!(std::fs::read_link(live.join("table-pre/10-startwrt-dnat-mark.nft")).is_err());

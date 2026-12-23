@@ -31,6 +31,11 @@ const ALWAYS: &[(&str, &str)] = &[
     ),
     (
         "firewall",
+        "devices on one Security Profile, and its inbound VPN clients, are refused at the \
+         router's addresses on other profiles",
+    ),
+    (
+        "firewall",
         "Remote Access is set to Never, or to the setting a removed install left behind; \
          Never closes SSH sessions to the router's WAN address",
     ),

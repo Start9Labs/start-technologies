@@ -109,6 +109,13 @@ impl Subnets {
         }
     }
 
+    /// Each profile interface and its gateway, the LAN's included before it is a profile.
+    pub(crate) fn gateways(&self) -> impl Iterator<Item = (&str, Ipv4Addr)> {
+        self.profiles
+            .iter()
+            .map(|(interface, member)| (interface.as_str(), member.gateway))
+    }
+
     fn wan(&self, live: Vec<Ipv4Net>) -> Vec<Ipv4Net> {
         live.into_iter().chain(self.static_wan).collect()
     }

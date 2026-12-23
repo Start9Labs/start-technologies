@@ -1,11 +1,11 @@
 #!/bin/sh /etc/rc.common
 
-# Precedes fw4 (START=19), whose first load needs the inbound VPN DNS view,
+# Precedes fw4 (START=19), whose first load needs the gateway guard,
 # and dnsmasq (START=19), whose ujail never mounts a file created later.
 START=18
 
 start() {
-    /usr/bin/startwrt-cli sync-vpn-dns-view 2>&1 | logger -t startwrt-dnsinject
+    /usr/bin/startwrt-cli sync-gateway-guard 2>&1 | logger -t startwrt-dnsinject
     uci -q show dhcp | sed -n "s/.*'\(\/tmp\/startwrt-dns-inject\.[^']*\)'.*/\1/p" \
         | while read -r f; do
         [ -e "$f" ] || : > "$f"
