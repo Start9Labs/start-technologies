@@ -7,7 +7,7 @@ carries it since its netifd 2026-11-23 update. Drop both once the pinned
 release carries that fix.
 
 Start9 downstream patch (start-technologies projects/start-wrt).
-Applies to: openwrt v25.12.6
+Applies to: openwrt v25.12.7
 
 --- a/package/network/config/netifd/Makefile
 +++ b/package/network/config/netifd/Makefile
