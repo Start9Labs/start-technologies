@@ -1246,13 +1246,8 @@ fn delete_config(
             != Some(id.interface.as_str())
     });
 
-    // Remove WireGuard WAN firewall rule (src: "wan", not caught by zone cleanup above)
+    // The inbound VPN's WAN rule belongs to a different zone.
     crate::vpn_server::remove_wireguard_firewall_rule(cfgs, &wg_interface_name)?;
-    // With the profile gone, this only drops its server's routes and rules.
-    crate::vpn_server::sync_peer_policy_routes(cfgs, &id.interface)?;
-
-    // Rebuild cross-subnet routes (the deleted profile's subnet is removed,
-    // and remaining VPN profiles no longer need a route to it)
     sync_cross_subnet_routes(cfgs)?;
     crate::vpn_server::sync_vpn_peer_cross_routes(cfgs)?;
 
@@ -2954,26 +2949,46 @@ fn ensure_dnat_return6_rule(cfgs: &mut Configs) -> Result<(), Error> {
     Ok(())
 }
 
-/// Ensure each VPN-routed profile's routing table has routes for all sibling
-/// profile subnets, so cross-VLAN traffic to/from the router stays local
-/// instead of being sent through the VPN tunnel's default route.
-///
-/// Without these routes, a response from the router's admin IP (e.g. 192.168.0.1)
-/// to a guest device (e.g. 192.168.8.X) would match the admin profile's
-/// source-based policy rule and exit through the VPN instead of br-lan.101.
-pub(crate) fn sync_cross_subnet_routes(cfgs: &mut Configs) -> Result<(), Error> {
-    // 1. Remove all old cross-subnet routes
-    cfgs["network"]
-        .sections
-        .retain(|s| !s.name().as_deref().map_or(false, |n| n.starts_with("pxr_")));
+const CROSS_SUBNET_ROUTE_PREFIX: &str = "pxr_";
 
-    let vpn_profiles = vpn_routing_tables(&cfgs["startwrt"]);
-
-    if vpn_profiles.is_empty() {
-        return Ok(());
+/// Replaces routes with the managed prefixes. Rejects collisions before replacing them.
+pub(crate) fn replace_cross_routes(
+    network: &mut uciedit::Config<'_>,
+    prefixes: &[&str],
+    routes: Vec<(String, NetworkRoute)>,
+) -> Result<(), Error> {
+    let owned = |section: &Section<'_>| {
+        section.ty() == NetworkRoute::TY
+            && section
+                .name()
+                .is_some_and(|name| prefixes.iter().any(|prefix| name.starts_with(*prefix)))
+    };
+    {
+        let mut names: HashSet<_> = network
+            .sections
+            .iter()
+            .filter(|section| !owned(section))
+            .filter_map(Section::name)
+            .collect();
+        for (name, _) in &routes {
+            if !names.insert(std::borrow::Cow::Borrowed(name.as_str())) {
+                return Err(Error::new(
+                    eyre!("UCI section {name:?} already exists"),
+                    ErrorKind::Duplicate,
+                ));
+            }
+        }
     }
+    network.sections.retain(|section| !owned(section));
+    for (name, route) in routes {
+        network.append(&route, Some(&name))?;
+    }
+    Ok(())
+}
 
-    // 3. Collect all profile subnets from static bridge network interfaces
+/// Routes traffic to sibling LANs before the selected outbound VPN default.
+pub(crate) fn sync_cross_subnet_routes(cfgs: &mut Configs) -> Result<(), Error> {
+    let vpn_profiles = vpn_routing_tables(&cfgs["startwrt"]);
     let subnets: Vec<(String, String)> = cfgs["network"]
         .sections
         .iter()
@@ -2993,25 +3008,24 @@ pub(crate) fn sync_cross_subnet_routes(cfgs: &mut Configs) -> Result<(), Error> 
         })
         .collect();
 
-    // 4. For each VPN profile, add routes for all sibling subnets
+    let mut routes = Vec::new();
     for (vpn_iface, table) in &vpn_profiles {
         for (sibling_iface, subnet) in &subnets {
             if sibling_iface == vpn_iface {
-                continue; // self-route already handled by rewrite_routing
+                continue;
             }
-            cfgs["network"].append(
-                &NetworkRoute {
+            routes.push((
+                format!("{CROSS_SUBNET_ROUTE_PREFIX}{vpn_iface}_{sibling_iface}"),
+                NetworkRoute {
                     interface: sibling_iface.clone(),
                     target: subnet.clone(),
                     table: Some(*table),
                     ..Default::default()
                 },
-                Some(&format!("pxr_{}_{}", vpn_iface, sibling_iface)),
-            )?;
+            ));
         }
     }
-
-    Ok(())
+    replace_cross_routes(&mut cfgs["network"], &[CROSS_SUBNET_ROUTE_PREFIX], routes)
 }
 
 /// The firewall zone name for a profile's outbound:
@@ -6864,6 +6878,7 @@ config vpn_server 'wg_guest'
 \toption label 'Guest VPN'
 \toption listen_port '51820'
 \toption endpoint 'vpn.example.com'
+\toption peer_subnet '192.168.255.0/24'
 ",
         );
         std::fs::write(dir.path().join("startwrt"), startwrt).unwrap();
@@ -6884,6 +6899,10 @@ config wireguard_wg_guest 'wg_guest_0'
 config interface 'prt_uplink'
 \toption proto 'dhcp'
 \toption device 'eth1'
+
+config rule 'pxr_existing'
+\toption src '192.0.2.0/24'
+\toption lookup '254'
 ",
         );
         std::fs::write(dir.path().join("network"), network).unwrap();
@@ -6924,6 +6943,8 @@ config interface 'prt_uplink'
             "prl6_guest",
             "prr6_guest",
             "vpr_guest_200",
+            "vsn_guest",
+            "vsr_guest",
             "vsl6_guest",
             "vsr6_guest",
         ];
@@ -6972,6 +6993,14 @@ config interface 'prt_uplink'
             .sections
             .iter()
             .any(|s| s.name().as_deref() == Some("prt_uplink")));
+        let existing = cfgs2["network"]
+            .sections
+            .iter()
+            .find(|s| s.name().as_deref() == Some("pxr_existing"))
+            .and_then(|s| s.get::<NetworkRule>().ok())
+            .expect("sibling route sync preserves unrelated section types");
+        assert_eq!(existing.src.as_deref(), Some("192.0.2.0/24"));
+        assert_eq!(existing.lookup, Some(254));
     }
 
     #[tokio::test]
