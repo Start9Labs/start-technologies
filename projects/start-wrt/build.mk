@@ -5,7 +5,8 @@ STARTWRT_DIR := projects/start-wrt
 STARTWRT_RUST_ARCH := riscv64gc
 STARTWRT_ARCH := riscv64
 
-STARTWRT_BIN := target/$(STARTWRT_RUST_ARCH)-unknown-linux-musl/$(PROFILE)/startwrt
+startwrt_musl_bin = target/$(1)-unknown-linux-musl/$(PROFILE)/startwrt
+STARTWRT_BIN := $(call startwrt_musl_bin,$(STARTWRT_RUST_ARCH))
 STARTWRT_WEB_DIST := $(STARTWRT_DIR)/web/dist/startwrt/browser/immutable-assets.txt
 STARTWRT_WEB_CONFIG := $(STARTWRT_DIR)/web/config.json
 STARTWRT_BINDINGS_DIR := $(STARTWRT_DIR)/web/src/app/services/api
@@ -86,40 +87,41 @@ start-wrt-rpc-bindings-check: node_modules/.package-lock.json
 		exit 1; \
 	fi
 
-# --- aarch64 binary + apk package for stock OpenWrt ---
-STARTWRT_AARCH64_BIN := target/aarch64-unknown-linux-musl/$(PROFILE)/startwrt
+# apk installs a package labelled with the architecture in the router's /etc/apk/arch.
+STARTWRT_APK_ARCHES := aarch64_cortex-a53 aarch64_cortex-a72 aarch64_cortex-a76 aarch64_generic x86_64
+# The Rust architecture of the binary a label's package carries.
+startwrt_apk_rust_arch = $(patsubst aarch64_%,aarch64,$(1))
+STARTWRT_APK_RUST_ARCHES := $(sort $(foreach arch,$(STARTWRT_APK_ARCHES),$(call startwrt_apk_rust_arch,$(arch))))
+STARTWRT_APK_BINS := $(foreach arch,$(STARTWRT_APK_RUST_ARCHES),$(call startwrt_musl_bin,$(arch)))
 
-.PHONY: start-wrt-aarch64
-start-wrt-aarch64: $(STARTWRT_AARCH64_BIN)
+.PHONY: $(addprefix start-wrt-,$(STARTWRT_APK_RUST_ARCHES))
+$(addprefix start-wrt-,$(STARTWRT_APK_RUST_ARCHES)): start-wrt-%: $(call startwrt_musl_bin,%)
 
-$(STARTWRT_AARCH64_BIN): $(STARTWRT_RUST_SRC) $(STARTWRT_SHARED_RUST_SRC) Cargo.toml Cargo.lock $(STARTWRT_WEB_DIST) \
-	$(addprefix $(STARTWRT_DIR)/build/,build-rust.sh builder-alias.sh)
-	ARCH=aarch64 RUST_ARCH=aarch64 PROFILE=$(PROFILE) ./$(STARTWRT_DIR)/build/build-rust.sh
-	@touch $(STARTWRT_AARCH64_BIN)
+$(STARTWRT_APK_BINS): $(call startwrt_musl_bin,%): $(STARTWRT_RUST_SRC) $(STARTWRT_SHARED_RUST_SRC) Cargo.toml Cargo.lock \
+		$(STARTWRT_WEB_DIST) $(addprefix $(STARTWRT_DIR)/build/,build-rust.sh builder-alias.sh)
+	ARCH=$* RUST_ARCH=$* PROFILE=$(PROFILE) ./$(STARTWRT_DIR)/build/build-rust.sh
+	@touch $@
 
 # The SDK workspace in $(STARTWRT_DIR)/sdk/ is disposable, like openwrt/.
-# apk installs a package labelled with the architecture in the router's /etc/apk/arch.
-STARTWRT_APK_ARCHES := aarch64_cortex-a53 aarch64_cortex-a72 aarch64_cortex-a76 aarch64_generic
 STARTWRT_APK_PREFIX := results/startwrt-$(STARTWRT_VERSION)-$(STARTWRT_SHORT_HASH)_
 STARTWRT_APKS := $(STARTWRT_APK_ARCHES:%=$(STARTWRT_APK_PREFIX)%.apk)
 
+# The package labelled $(1), carrying the binary $(2).
+define startwrt_apk
+$(STARTWRT_APK_PREFIX)$(1).apk: $(2) $(STARTWRT_PACKAGE_SRC) $(addprefix $(STARTWRT_DIR)/build/,build-apk.sh openwrt-sdk-version)
+	STARTWRT_PREBUILT=$(2) STARTWRT_VERSION=$(STARTWRT_VERSION) \
+		STARTWRT_PKGARCHES=$(1) OUT_PREFIX=$(STARTWRT_APK_PREFIX) \
+		./$(STARTWRT_DIR)/build/build-apk.sh
+endef
+
 .PHONY: start-wrt-apk
 start-wrt-apk: $(STARTWRT_APKS)
-$(STARTWRT_APKS) &: $(STARTWRT_AARCH64_BIN) $(STARTWRT_PACKAGE_SRC) \
-		$(addprefix $(STARTWRT_DIR)/build/,build-apk.sh openwrt-sdk-version)
-	STARTWRT_PREBUILT=$(STARTWRT_AARCH64_BIN) STARTWRT_VERSION=$(STARTWRT_VERSION) \
-		STARTWRT_PKGARCHES="$(STARTWRT_APK_ARCHES)" OUT_PREFIX=$(STARTWRT_APK_PREFIX) \
-		./$(STARTWRT_DIR)/build/build-apk.sh
+$(foreach arch,$(STARTWRT_APK_ARCHES),$(eval $(call startwrt_apk,$(arch),$(call startwrt_musl_bin,$(call startwrt_apk_rust_arch,$(arch))))))
 
 # The K1 firmware's architecture; its package is for deploys alone, never published.
 STARTWRT_K1_APK_ARCH := riscv64_generic
 STARTWRT_K1_APK := $(STARTWRT_APK_PREFIX)$(STARTWRT_K1_APK_ARCH).apk
-
-$(STARTWRT_K1_APK): $(STARTWRT_BIN) $(STARTWRT_PACKAGE_SRC) \
-		$(addprefix $(STARTWRT_DIR)/build/,build-apk.sh openwrt-sdk-version)
-	STARTWRT_PREBUILT=$(STARTWRT_BIN) STARTWRT_VERSION=$(STARTWRT_VERSION) \
-		STARTWRT_PKGARCHES=$(STARTWRT_K1_APK_ARCH) OUT_PREFIX=$(STARTWRT_APK_PREFIX) \
-		./$(STARTWRT_DIR)/build/build-apk.sh
+$(eval $(call startwrt_apk,$(STARTWRT_K1_APK_ARCH),$(STARTWRT_BIN)))
 
 STARTWRT_APK_REMOTE = $(if $(filter file,$(origin STARTWRT_REMOTE)),$(error start-wrt-update-apk needs STARTWRT_REMOTE=root@<router>),$(STARTWRT_REMOTE))
 STARTWRT_APK_DEPLOY_ARCHES := $(STARTWRT_APK_ARCHES) $(STARTWRT_K1_APK_ARCH)

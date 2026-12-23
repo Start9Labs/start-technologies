@@ -8,6 +8,28 @@ Add a Valkey daemon with no persistent volume (ephemeral cache). Bind it to loop
 
 **Reference:** [Main](main.md)
 
-## Examples
+## Example
 
-See `startos/main.ts` in: [immich](https://github.com/Start9Labs/immich-startos), [nextcloud](https://github.com/Start9Labs/nextcloud-startos), [searxng](https://github.com/Start9Labs/searxng-startos), [bitcoin-explorer](https://github.com/Start9Labs/bitcoin-explorer-startos)
+```typescript
+const valkeySub = sdk.SubContainer.of(effects, { imageId: 'valkey' }, sdk.Mounts.of(), 'valkey-sub')
+
+return sdk.Daemons.of(effects)
+  .addDaemon('valkey', {
+    subcontainer: valkeySub,
+    exec: {
+      command: ['valkey-server', '--bind', '127.0.0.1', '-::1', '--protected-mode', 'yes', '--save', '', '--appendonly', 'no'],
+    },
+    ready: {
+      display: null,
+      fn: async () => {
+        const { stdout } = await valkeySub.exec(['valkey-cli', 'ping'])
+        return stdout.toString().trim() === 'PONG' ? { result: 'success', message: null } : { result: 'starting', message: null }
+      },
+    },
+    requires: [],
+  })
+  .addDaemon('app', {
+    // ...
+    requires: ['valkey'],
+  })
+```

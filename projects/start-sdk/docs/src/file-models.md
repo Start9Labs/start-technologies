@@ -16,7 +16,7 @@ File Models support automatic parsing and serialization for:
 Custom parser/serializer support is available for non-standard formats via `FileHelper.raw()`.
 
 > [!WARNING]
-> `FileHelper.ini` writes through the npm `ini` package, which JSON-quotes any value containing `=` or starting with `[`, and backslash-escapes `;` and `#`. If the daemon reads values without unquoting them, use `FileHelper.raw()` with a writer that emits them verbatim, as [monerod](https://github.com/Start9-Community/monerod-startos) does in `startos/fileModels/monero.conf.ts`, and migrate the file a released version already wrote ([Parser / Separator Transitions Can Wipe Data](#parser--separator-transitions-can-wipe-data)).
+> `FileHelper.ini` writes through the npm `ini` package, which JSON-quotes any value containing `=` or starting with `[`, and backslash-escapes `;` and `#`. If the daemon reads values without unquoting them, use `FileHelper.raw()` with a writer that emits them verbatim, and migrate the file a released version already wrote ([Parser / Separator Transitions Can Wipe Data](#parser--separator-transitions-can-wipe-data)).
 
 ## Core Principle: Lean on File Models
 
@@ -442,7 +442,7 @@ export const confFile = FileHelper.ini(
 
 **Why it matters:** `partialValidator` makes every field of `fullConfigSpec` optional — including `raw`. On first install (`confFile.merge(effects, {})` from `seedFiles`), `rawInput` arrives `undefined`, so `...raw` spreads nothing. zod's `.catch()` defaults only fire under `shape.parse()`. Calling `shape.parse(rawInput ?? {})` is what forces them. On subsequent writes, `onRead` has already produced a fully populated conf, so the reparse is idempotent.
 
-**Alternative:** Some packages (`bitcoin-core`, `cln`) hardcode the enforced values in both `shape` (`z.literal(X).catch(X)`) _and_ again inside `formToFile`. That works but duplicates the source of truth — two places to update if a value changes. The reparse keeps `shape` as the single source.
+**Alternative:** You can hardcode the enforced values in both `shape` (`z.literal(X).catch(X)`) _and_ again inside `formToFile`. That works but duplicates the source of truth — two places to update if a value changes. The reparse keeps `shape` as the single source.
 
 ### Unknown Key Preservation
 

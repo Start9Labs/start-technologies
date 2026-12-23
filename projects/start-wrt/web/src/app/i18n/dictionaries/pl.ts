@@ -627,8 +627,9 @@ export default {
   677: 'Nie można wczytać podglądu przejęcia',
   678: 'Potwierdzenie zmienia adres LAN, więc to połączenie zostanie przerwane. Potem połącz się ponownie z siecią i otwórz poniższy adres.',
   679: 'Router nie dokończył wprowadzania zmian. Sprawdź je ponownie, a następnie potwierdź.',
-  680: 'Dostęp do routera',
-  681: 'Zezwól na dostęp do interfejsu WWW',
-  682: 'Zezwól na dostęp SSH',
-  683: 'Każdy, kogo serwer tej sieci VPN przepuści, może z nich skorzystać, w tym operator serwera. Zezwalaj na nie tylko na serwerze VPN, który kontrolujesz, takim jak StartTunnel.',
+  680: 'Nie wykryto radia Wi-Fi',
+  681: 'Dostęp do routera',
+  682: 'Zezwól na dostęp do interfejsu WWW',
+  683: 'Zezwól na dostęp SSH',
+  684: 'Każdy, kogo serwer tej sieci VPN przepuści, może z nich skorzystać, w tym operator serwera. Zezwalaj na nie tylko na serwerze VPN, który kontrolujesz, takim jak StartTunnel.',
 } satisfies i18n

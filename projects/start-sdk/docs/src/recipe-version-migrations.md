@@ -10,10 +10,6 @@ Define a `VersionGraph` with a `current` version and an array of `other` (previo
 
 The latest version always lives in `startos/versions/current.ts`. You create a new file when the version **already in** `current.ts` carries a migration, because a migration stays with the version that introduced it and is never carried forward: rename the existing `current.ts` to the version it holds (e.g. `v2.3.2_1.ts`), add that version to `other`, then write a fresh `current.ts` carrying the new version and whatever migration it needs of its own. Bump in place only when the outgoing version's migration is empty. See [Versions — When to Create a New Version File](versions.md#when-to-create-a-new-version-file).
 
-**Reference:** [Versions](versions.md) · [File Models](file-models.md)
+**Reference:** [Versions](versions.md#migrations) · [File Models](file-models.md)
 
 A version that stops binding a host or a port has one more job: retire it in the same `up()`, or its external port stays claimed and dependencies keep resolving a dead address. See [Retiring a Host or Binding](interfaces.md#retiring-a-host-or-binding).
-
-## Examples
-
-See `startos/versions/` in: [bitcoin-core](https://github.com/Start9Labs/bitcoin-core-startos), [cln](https://github.com/Start9Labs/cln-startos), [lnd](https://github.com/Start9Labs/lnd-startos), [monerod](https://github.com/Start9Labs/monerod-startos), [nextcloud](https://github.com/Start9Labs/nextcloud-startos), [simplex](https://github.com/Start9Labs/simplex-startos), [tor](https://github.com/Start9Labs/tor-startos), [synapse](https://github.com/Start9Labs/synapse-startos)

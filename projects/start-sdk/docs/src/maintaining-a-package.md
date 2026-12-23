@@ -6,11 +6,13 @@ The rest of this guide is about making _a_ change: which construct to reach for,
 
 A package has one **base branch** — the integration branch its CI is wired to. `master` and `main` are both fine; what matters is that the branch the repo actually uses is the branch its workflows name. `build.yml`'s PR target and `tagAndRelease.yml`'s push trigger both have to point at it, and a package sitting on `main` whose workflows still say `master` gets neither automatic PR checks nor releases. See [Project Structure — .github/workflows/](./project-structure.md#githubworkflows).
 
-Ordinary work targets the base branch: cut a feature branch, open a pull request, merge, and let the branch be deleted.
+Ordinary work targets the base branch, never `next`: cut a feature branch from the base, open a pull request into it, merge, and let the branch be deleted.
 
 ### `next`, the long-lived iteration branch
 
-Alongside the base sits **`next`** — a branch that is never deleted and keeps accumulating work after each pull request lands. It exists so a package can be iterated on continuously without every increment having to be release-ready, and so a chain of dependent changes can build on each other before any of them ship.
+Alongside the base sits **`next`** — a branch that is never deleted, where the package's maintainer prepares the next release. It exists so a package can be iterated on continuously without every increment having to be release-ready, and so a chain of dependent changes can build on each other before any of them ship.
+
+**Don't open a pull request into `next`.** In the Start9Labs and Start9-Community repositories it belongs to Start9's update bot, which resets it to the base branch when it starts a new version bump, so work merged there can be lost. Pull requests into `next` don't get the CI checks that pull requests into the base do, either. The one exception is the `sync-next/<base>` pull request `syncNext.yml` opens when a sync conflicts.
 
 [`syncNext.yml`](./project-structure.md#githubworkflows) keeps it honest: every push to the base is carried onto `next`, so it never falls behind what has already shipped. You do not have to create `next` yourself — the first run makes one at the base tip.
 

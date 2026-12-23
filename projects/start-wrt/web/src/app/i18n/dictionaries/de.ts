@@ -627,8 +627,9 @@ export default {
   677: 'Vorschau der Übernahme konnte nicht geladen werden',
   678: 'Beim Bestätigen ändert sich die LAN-Adresse, daher bricht diese Verbindung ab. Verbinden Sie sich danach erneut mit dem Netzwerk und öffnen Sie die unten stehende Adresse.',
   679: 'Der Router hat die Änderungen nicht vollständig angewendet. Prüfen Sie sie erneut und bestätigen Sie dann.',
-  680: 'Routerzugriff',
-  681: 'Zugriff auf die Weboberfläche erlauben',
-  682: 'SSH-Zugriff erlauben',
-  683: 'Jeder, den der Server dieses VPNs durchlässt, kann diese erreichen, auch der Betreiber des Servers. Erlauben Sie sie nur auf einem VPN-Server, den Sie selbst kontrollieren, etwa StartTunnel.',
+  680: 'Kein WLAN-Funkmodul erkannt',
+  681: 'Routerzugriff',
+  682: 'Zugriff auf die Weboberfläche erlauben',
+  683: 'SSH-Zugriff erlauben',
+  684: 'Jeder, den der Server dieses VPNs durchlässt, kann diese erreichen, auch der Betreiber des Servers. Erlauben Sie sie nur auf einem VPN-Server, den Sie selbst kontrollieren, etwa StartTunnel.',
 } satisfies i18n

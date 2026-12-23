@@ -1,4 +1,4 @@
-import { inject, Type } from '@angular/core'
+import { inject, signal, Type } from '@angular/core'
 import { toSignal } from '@angular/core/rxjs-interop'
 import { TuiNotificationService } from '@taiga-ui/core'
 import {
@@ -10,6 +10,7 @@ import {
   share,
   Subject,
   switchMap,
+  tap,
   timer,
 } from 'rxjs'
 import { ActionService } from 'src/app/services/action.service'
@@ -25,12 +26,15 @@ export abstract class FormService<T> {
   private readonly load$ = new Subject<void>()
   private readonly alerts = inject(TuiNotificationService)
   private readonly configCheck = inject(ConfigCheckService)
+  private readonly failure = signal(false)
   protected readonly connection = inject(ConnectionService)
   private readonly value$ = merge(this.load$, timer(0, 5000)).pipe(
     switchMap(() =>
       from(this.load()).pipe(
+        tap(() => this.failure.set(false)),
         catchError(e => {
           console.error(e)
+          this.failure.set(true)
           // Network drops funnel into the single global "Reconnecting"
           // indicator instead of a per-poll "Unknown Error" toast; auth
           // failures are handled by the RPC layer (logout).
@@ -51,6 +55,8 @@ export abstract class FormService<T> {
 
   protected readonly actions = inject(ActionService)
   readonly data = toSignal(this.value$)
+  /** Whether the latest load failed. */
+  readonly failed = this.failure.asReadonly()
 
   abstract load(): Promise<T>
   abstract store(data: T): Promise<void>
