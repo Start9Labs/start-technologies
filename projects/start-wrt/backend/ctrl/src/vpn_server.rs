@@ -1,11 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
+use std::time::Duration;
 
 use clap::Parser;
 use ipnet::Ipv4Net;
+use nix::net::if_::if_nametoindex;
 use rpc_toolkit::{from_fn_async_local, HandlerExt, ParentHandler};
 use serde::{Deserialize, Serialize};
+use startos::util::FileLock;
 use uciedit::openwrt::{NetworkGlobals, NetworkInterface, NetworkRoute, NetworkRule, NetworkRule6};
 use uciedit::{
     dump_all, parse_all, Arena, Configs, Line, LineComment, Section, Token, TypedSection,
@@ -25,6 +28,7 @@ const VPN_SERVER_HOST_OCTET: u8 = 254;
 const PEER_SUBNET_ROUTER_HOST: u8 = 1;
 const PEER_HOST_FIRST: u8 = 2;
 const PEER_HOST_LAST: u8 = 254;
+const VPN_CHANGES_LOCK: &str = "/var/lock/startwrt-inbound-vpn.lock";
 
 /// WireGuard interface section in /etc/config/network
 #[derive(Debug, TypedSection)]
@@ -39,6 +43,9 @@ pub struct WgInterface {
     pub addresses: Vec<String>,
     #[uci(default)]
     pub disabled: Option<String>,
+    /// `0` keeps netifd from starting the interface until an explicit `ifup`.
+    #[uci(default)]
+    pub auto: Option<String>,
     /// Interface MTU. When unset, wireguard.sh leaves the kernel default
     /// (1420 on a clean 1500-byte path).
     #[uci(default)]
@@ -52,6 +59,30 @@ impl WgInterface {
 
     pub fn disabled(&self) -> bool {
         self.disabled.as_deref() == Some("1")
+    }
+
+    pub(crate) fn inbound_server_enabled(&self) -> bool {
+        self.listen_port.is_some()
+    }
+
+    /// Without `listen_port` the server is disabled, and stays down across
+    /// reboots and network restarts.
+    pub(crate) fn set_inbound_server(&mut self, listen_port: Option<u16>) {
+        self.auto = listen_port.is_none().then(|| "0".to_string());
+        self.listen_port = listen_port;
+    }
+
+    pub(crate) fn stays_down(&self) -> bool {
+        !self.inbound_server_enabled() && self.auto.as_deref() == Some("0")
+    }
+
+    /// Bare IPv4 addresses have a /32 prefix in netifd.
+    pub(crate) fn ipv4_networks(&self) -> impl Iterator<Item = Ipv4Net> + '_ {
+        self.addresses.iter().filter_map(|addr| {
+            addr.parse::<Ipv4Net>()
+                .ok()
+                .or_else(|| Ipv4Net::new(addr.parse().ok()?, 32).ok())
+        })
     }
 }
 
@@ -378,7 +409,34 @@ pub fn vpn_server<C: CtrlContext>() -> ParentHandler<C> {
         )
 }
 
-// === Implementation ===
+/// Holds the configured enablement stable through activation or teardown.
+pub(crate) async fn lock_inbound_vpn_changes() -> Result<FileLock, Error> {
+    Ok(FileLock::new(VPN_CHANGES_LOCK, true).await?)
+}
+
+pub(crate) fn vpn_device_present(interface: &str) -> bool {
+    if_nametoindex(interface).is_ok()
+}
+
+/// Returns only after the interface no longer holds gateway addresses.
+pub(crate) async fn stop_inbound_vpn(interface: &str) -> Result<(), Error> {
+    let status = crate::run_quiet_async(tokio::process::Command::new("ifdown").arg(interface))
+        .await
+        .with_ctx(|_| (ErrorKind::Network, format!("ifdown {interface}")))?;
+    if !status.success() {
+        return Err(Error::new(
+            eyre!("ifdown {interface} exited with {status}"),
+            ErrorKind::Network,
+        ));
+    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while vpn_device_present(interface) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .map_err(|_| Error::new(eyre!("{interface} did not go down"), ErrorKind::Network))
+}
 
 /// Restart a WireGuard interface to apply peer changes.
 /// This is more reliable than network reload for WireGuard peer updates.
@@ -574,7 +632,7 @@ fn peer_subnet_router(subnet: Ipv4Addr) -> Ipv4Addr {
     Ipv4Addr::new(o[0], o[1], o[2], PEER_SUBNET_ROUTER_HOST)
 }
 
-fn vpn_servers(cfgs: &Configs) -> Vec<UciVpnServer> {
+pub(crate) fn vpn_servers(cfgs: &Configs) -> Vec<UciVpnServer> {
     cfgs["startwrt"]
         .sections
         .iter()
@@ -1286,7 +1344,7 @@ pub async fn list(_ctx: ServerContext) -> Result<VpnServers, Error> {
             Some(VpnServer {
                 profile: vpn_meta.profile_interface.clone(),
                 label: vpn_meta.label.clone(),
-                enabled: wg_iface.listen_port.is_some(),
+                enabled: wg_iface.inbound_server_enabled(),
                 listen_port: vpn_meta.listen_port,
                 endpoint: vpn_meta.endpoint.clone(),
                 public_key,
@@ -1318,6 +1376,7 @@ pub async fn set(
         validate_private_key(key)?;
     }
 
+    let _lock = lock_inbound_vpn_changes().await?;
     let profile_interface = &profile;
     let wg_interface_name = format!("wg_{}", profile_interface);
 
@@ -1394,6 +1453,9 @@ pub async fn set(
         let device = profile_device(&cfgs, profile_interface);
         let proxy_arp = proxy_arp_wanted(&cfgs, profile_interface);
 
+        if !config.enabled {
+            stop_inbound_vpn(&wg_interface_name).await?;
+        }
         match dump_all("/etc/config", cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
                 retries -= 1;
@@ -1413,18 +1475,12 @@ pub async fn set(
                 return Err(err.into());
             }
             Ok(()) => {
+                crate::gateway_guard::sync_logged("/etc/config").await;
                 if config.enabled {
                     // Restart the interface to ensure it comes up with new config.
                     // reload_system() alone won't bring up an interface that was
                     // previously taken down with ifdown.
                     restart_wireguard_interface(&wg_interface_name).await?;
-                } else {
-                    // Bring the WireGuard interface down to disconnect existing clients.
-                    // reload_system() alone won't tear down an active WireGuard tunnel.
-                    let _ = crate::run_quiet_async(
-                        tokio::process::Command::new("ifdown").arg(&wg_interface_name),
-                    )
-                    .await;
                 }
                 warn_guard(sync_vpn_peer_guard("/etc/config").await);
                 reload_system().await?;
@@ -1450,6 +1506,7 @@ pub async fn set(
 /// Delete VPN server configuration for a profile
 #[instrument(skip_all)]
 pub async fn delete(_ctx: ServerContext, args: DeleteArgs) -> Result<(), Error> {
+    let _lock = lock_inbound_vpn_changes().await?;
     let profile_interface = &args.profile;
     let wg_interface_name = format!("wg_{}", profile_interface);
 
@@ -1498,6 +1555,7 @@ pub async fn delete(_ctx: ServerContext, args: DeleteArgs) -> Result<(), Error> 
             }
             Ok(()) => {
                 warn_guard(sync_vpn_peer_guard("/etc/config").await);
+                crate::gateway_guard::sync_logged("/etc/config").await;
                 reload_system().await?;
                 if had_dns_injection {
                     crate::dns_inject::permission_changed();
@@ -1545,9 +1603,9 @@ pub async fn peer_add(
         .get_or_insert_with(|| Base64::new(generate_psk()).to_base64())
         .clone();
 
-    // Update peer with the public key (in case it was generated)
     peer.public_key = Some(peer_public_key.clone());
 
+    let _lock = lock_inbound_vpn_changes().await?;
     let mut retries = 4;
     loop {
         let arena = Arena::new();
@@ -1625,6 +1683,7 @@ pub async fn peer_add(
                 return Err(err.into());
             }
             Ok(()) => {
+                crate::gateway_guard::sync_logged("/etc/config").await;
                 placed.activate(&wg_interface_name).await?;
                 if peer.allow_dns_injection == Some(true) {
                     crate::dns_inject::permission_changed();
@@ -1653,6 +1712,7 @@ pub async fn peer_add(
 /// Delete a peer from a VPN server
 #[instrument(skip_all)]
 pub async fn peer_delete(_ctx: ServerContext, args: PeerDeleteArgs) -> Result<(), Error> {
+    let _lock = lock_inbound_vpn_changes().await?;
     let profile_interface = &args.profile;
     let wg_interface_name = format!("wg_{}", profile_interface);
     let public_key = &args.public_key;
@@ -1695,6 +1755,7 @@ pub async fn peer_delete(_ctx: ServerContext, args: PeerDeleteArgs) -> Result<()
 
         let device = profile_device(&cfgs, profile_interface);
         let proxy_arp = proxy_arp_wanted(&cfgs, profile_interface);
+        let enabled = server_enabled(&cfgs, &wg_interface_name);
 
         match dump_all("/etc/config", cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
@@ -1715,8 +1776,10 @@ pub async fn peer_delete(_ctx: ServerContext, args: PeerDeleteArgs) -> Result<()
                 return Err(err.into());
             }
             Ok(()) => {
-                // Restart the WireGuard interface to apply peer changes immediately
-                restart_wireguard_interface(&wg_interface_name).await?;
+                crate::gateway_guard::sync_logged("/etc/config").await;
+                if enabled {
+                    restart_wireguard_interface(&wg_interface_name).await?;
+                }
                 warn_guard(apply_vpn_peer_guard("/etc/config").await);
                 if let Some(device) = &device {
                     apply_proxy_arp_sysctl(device, proxy_arp).await;
@@ -1787,6 +1850,7 @@ pub async fn peer_reissue(
     let private_key = private_key.to_base64();
     let preshared_key = Base64::new(generate_psk()).to_base64();
 
+    let _lock = lock_inbound_vpn_changes().await?;
     let mut retries = 4;
     loop {
         let arena = Arena::new();
@@ -1851,6 +1915,7 @@ pub async fn peer_reissue(
             }
             Ok(()) => {
                 warn_guard(sync_vpn_peer_guard("/etc/config").await);
+                crate::gateway_guard::sync_logged("/etc/config").await;
                 placed.activate(&wg_interface_name).await?;
                 if !placed.new_subnet {
                     warn_guard(crate::published_ports::reload_firewall_wait().await);
@@ -2076,16 +2141,29 @@ fn remove_peer_section(
     Ok(())
 }
 
+/// Starting a disabled server's interface would undo the disabling.
+fn server_enabled(cfgs: &Configs, wg_interface_name: &str) -> bool {
+    cfgs["network"]
+        .sections
+        .iter()
+        .find(|s| s.name().as_deref() == Some(wg_interface_name))
+        .and_then(|s| s.get::<WgInterface>().ok())
+        .is_some_and(|wg| wg.inbound_server_enabled())
+}
+
 /// Where [`place_peer`] put a peer.
 struct PlacedPeer {
     ip: Ipv4Addr,
+    server_enabled: bool,
     /// The server gained its peer subnet, whose policy rule only a network reload installs.
     new_subnet: bool,
 }
 
 impl PlacedPeer {
     async fn activate(&self, wg_interface_name: &str) -> Result<(), Error> {
-        restart_wireguard_interface(wg_interface_name).await?;
+        if self.server_enabled {
+            restart_wireguard_interface(wg_interface_name).await?;
+        }
         if self.new_subnet {
             reload_system().await?;
             crate::dns_inject::permission_changed();
@@ -2120,7 +2198,11 @@ fn place_peer<'a>(
     sync_peer_policy_routes(cfgs, profile_interface)?;
     sync_vpn_peer_cross_routes(cfgs)?;
     sync_proxy_arp(cfgs, profile_interface)?;
-    Ok(PlacedPeer { ip, new_subnet })
+    Ok(PlacedPeer {
+        ip,
+        server_enabled: server_enabled(cfgs, wg_interface_name),
+        new_subnet,
+    })
 }
 
 /// Whether the server routes the peer's address in the WG /64 to it.
@@ -2437,11 +2519,7 @@ fn set_wireguard_interface(
         if let Some(ref new_key) = config.private_key {
             wg_iface.private_key = new_key.clone();
         }
-        wg_iface.listen_port = if config.enabled {
-            Some(config.listen_port)
-        } else {
-            None
-        };
+        wg_iface.set_inbound_server(config.enabled.then_some(config.listen_port));
         section.set(&wg_iface)?;
         found = true;
         break;
@@ -2454,18 +2532,16 @@ fn set_wireguard_interface(
             None => Base64::new(WgKey::generate()).to_base64(),
         };
 
-        let new_iface = WgInterface {
+        let mut new_iface = WgInterface {
             proto: "wireguard".to_string(),
             private_key,
-            listen_port: if config.enabled {
-                Some(config.listen_port)
-            } else {
-                None
-            },
+            listen_port: None,
             addresses: Vec::new(),
             disabled: None,
+            auto: None,
             mtu: None,
         };
+        new_iface.set_inbound_server(config.enabled.then_some(config.listen_port));
         cfgs["network"].append(&new_iface, Some(interface_name))?;
     }
 
@@ -3187,6 +3263,8 @@ config dhcp 'guest'
             wg.listen_port, None,
             "disabled interface should have no listen_port"
         );
+        assert!(wg.stays_down());
+        assert!(!server_enabled(&cfgs, "wg_guest"));
     }
 
     #[tokio::test]
@@ -4559,6 +4637,7 @@ config dhcp 'guest'
             .and_then(|s| s.get::<WgInterface>().ok())
             .unwrap();
         assert_eq!(wg.listen_port, None, "disabled should have no listen_port");
+        assert!(wg.stays_down());
 
         let has_rule = cfgs["firewall"]
             .sections
@@ -4589,6 +4668,7 @@ config dhcp 'guest'
             Some(51820),
             "re-enabled should restore listen_port"
         );
+        assert!(!wg.stays_down());
 
         let has_rule = cfgs["firewall"]
             .sections

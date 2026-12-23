@@ -10,6 +10,7 @@
 //! router's configuration has been through. sysupgrade, the setup wizard's
 //! Update flash and config backups carry it with the rest of the configuration.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use openssl::pkey::PKey;
@@ -21,6 +22,7 @@ use uciedit::openwrt::{Dhcp, DhcpHost, InterfaceProto, NetworkInterface, Odhcpd}
 use uciedit::{dump_all, parse_all, Arena, TypedSection};
 
 use crate::prelude::*;
+use crate::vpn_server::WgInterface;
 use crate::wan::WAN_INTERFACE;
 use crate::ServerContext;
 
@@ -63,6 +65,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::ScopeIpv6Names,
     Migration::AdminProfileOnLanVlan,
     Migration::RemoveOrphanedProfileRouting,
+    Migration::KeepDisabledVpnServersDown,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -119,6 +122,8 @@ enum Migration {
     AdminProfileOnLanVlan,
     /// Earlier releases left most of a deleted profile's policy routing behind.
     RemoveOrphanedProfileRouting,
+    /// Earlier releases let a disabled inbound VPN's interface start at boot.
+    KeepDisabledVpnServersDown,
 }
 
 impl Migration {
@@ -155,6 +160,7 @@ impl Migration {
             Migration::ScopeIpv6Names => scope_ipv6_names(root).await,
             Migration::AdminProfileOnLanVlan => admin_profile_on_lan_vlan(root).await,
             Migration::RemoveOrphanedProfileRouting => remove_orphaned_profile_routing(root).await,
+            Migration::KeepDisabledVpnServersDown => keep_disabled_vpn_servers_down(root).await,
         }
     }
 
@@ -186,7 +192,7 @@ impl Migration {
             | Migration::RouteVpnChainsByParent
             | Migration::ScopeIpv6Names
             | Migration::RemoveOrphanedProfileRouting => false,
-            Migration::AdminProfileOnLanVlan => true,
+            Migration::AdminProfileOnLanVlan | Migration::KeepDisabledVpnServersDown => true,
         }
     }
 
@@ -244,6 +250,7 @@ impl Migration {
             Migration::RemoveOrphanedProfileRouting => {
                 "remove routes left behind by deleted Security Profiles"
             }
+            Migration::KeepDisabledVpnServersDown => "keep disabled inbound VPNs off after a restart",
         }
     }
 }
@@ -768,6 +775,46 @@ async fn remove_orphaned_profile_routing(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt"]).await?;
     if crate::profiles::remove_orphaned_routing(&mut cfgs)? {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
+async fn keep_disabled_vpn_servers_down(root: &Path) -> Result<(), Error> {
+    let live = root == Path::new("/");
+    let _lock = if live {
+        Some(crate::vpn_server::lock_inbound_vpn_changes().await?)
+    } else {
+        None
+    };
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt"]).await?;
+    let servers: BTreeSet<String> = crate::vpn_server::vpn_servers(&cfgs)
+        .into_iter()
+        .map(|server| server.interface)
+        .collect();
+    let mut changed = false;
+    for section in &mut cfgs["network"].sections {
+        let Some(name) = section.name() else {
+            continue;
+        };
+        if !servers.contains(name.as_ref()) {
+            continue;
+        }
+        let Ok(mut wg) = section.get::<WgInterface>() else {
+            continue;
+        };
+        if !wg.is_wireguard() || wg.inbound_server_enabled() || wg.stays_down() {
+            continue;
+        }
+        if live {
+            crate::vpn_server::stop_inbound_vpn(name.as_ref()).await?;
+        }
+        wg.set_inbound_server(None);
+        section.set(&wg)?;
+        changed = true;
+    }
+    if changed {
         dump_all(uci_root(root), cfgs).await?;
     }
     Ok(())
@@ -1687,6 +1734,49 @@ config route 'vcrb_wg_child'
             rank_wan_behind_profiles(dir.path()).await.unwrap();
             rank_wan_behind_profiles(dir.path()).await.unwrap();
             assert_eq!(read(&dir, "etc/config/network"), format!("{WAN}{expected}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn disabled_inbound_vpns_stay_down() {
+        let wg = |name: &str, options: &str| {
+            format!(
+                "config interface '{name}'\n\toption proto 'wireguard'\n\toption private_key 'k'\n{options}"
+            )
+        };
+        let server = |name: &str| {
+            format!(
+                "config vpn_server '{name}'\n\toption interface '{name}'\n\toption profile_interface 'p'\n\
+                 \toption label 'VPN'\n\toption listen_port '51820'\n\toption endpoint 'vpn.example.com'\n\n"
+            )
+        };
+        let on = wg("wg_on", "\toption listen_port '51820'\n\n");
+        let outbound = wg("wg_out", "\n");
+        let off = wg("wg_off", "");
+        let pending = pending(Migration::KeepDisabledVpnServersDown);
+        for package in [false, true] {
+            let dir = router(Some(&pending), true);
+            let install = if package {
+                crate::adopt::stage_package(dir.path());
+                "config install 'install'\n\toption mode 'apk'\n\toption adopted '1'\n\n"
+            } else {
+                ""
+            };
+            write(&dir, "etc/config/network", &format!("{on}{outbound}{off}"));
+            write(
+                &dir,
+                "etc/config/startwrt",
+                &format!("{install}{}{}", server("wg_on"), server("wg_off")),
+            );
+            for _ in 0..2 {
+                write(&dir, RECORD, &pending);
+                run(dir.path()).await.unwrap();
+                assert_eq!(record(&dir), current());
+                assert_eq!(
+                    read(&dir, "etc/config/network"),
+                    format!("{on}{outbound}{off}\toption auto '0'\n")
+                );
+            }
         }
     }
 

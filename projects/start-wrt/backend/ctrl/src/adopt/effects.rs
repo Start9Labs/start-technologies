@@ -31,6 +31,11 @@ const ALWAYS: &[(&str, &str)] = &[
     ),
     (
         "firewall",
+        "devices and inbound VPN clients are refused at IPv4 profile gateways and enabled \
+         inbound VPN gateways other than their own",
+    ),
+    (
+        "firewall",
         "Remote Access is set to Never, or to the setting a removed install left behind; \
          Never closes SSH sessions to the router's WAN address",
     ),

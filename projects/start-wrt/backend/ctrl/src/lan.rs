@@ -353,6 +353,7 @@ pub async fn ipv4_set<C: CtrlContext>(
                 }
 
                 if ctx.effectful() {
+                    crate::gateway_guard::sync_logged(ctx.uci_root()).await;
                     let mut ifaces: Vec<String> = vec![LAN_INTERFACE.to_string()];
                     ifaces.extend(
                         profile_interfaces
