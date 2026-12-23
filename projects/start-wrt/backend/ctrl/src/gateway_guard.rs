@@ -66,14 +66,14 @@ fn ruleset(cfgs: &Configs) -> String {
     out
 }
 
-/// A disabled server reserves addresses without serving a gateway.
+/// A server that stays down reserves addresses the router may hold elsewhere.
 fn vpn_gateways(cfgs: &Configs, wg_interface: &str) -> Vec<Ipv4Addr> {
     cfgs["network"]
         .sections
         .iter()
         .find(|s| s.name().as_deref() == Some(wg_interface))
         .and_then(|s| s.get::<WgInterface>().ok())
-        .filter(|wg| wg.is_wireguard() && wg.inbound_server_enabled())
+        .filter(|wg| wg.is_wireguard() && !wg.stays_down())
         .map(|wg| wg.ipv4_networks().map(|net| net.addr()).collect())
         .unwrap_or_default()
 }
@@ -231,7 +231,7 @@ config interface 'wg_guest'
         std::fs::write(
             uci_root.join("network"),
             NETWORK
-                .replace("\toption listen_port '51820'\n", "")
+                .replace("\toption listen_port '51820'\n", "\toption auto '0'\n")
                 .replace("192.168.50.2", "192.168.255.1"),
         )
         .unwrap();
@@ -239,6 +239,23 @@ config interface 'wg_guest'
         let rules = std::fs::read_to_string(root.join(PATH)).unwrap();
         assert!(rules.contains("ip daddr { 192.168.0.1, 192.168.1.1 }"));
         assert!(!rules.contains("192.168.255.1"));
+    }
+
+    /// netifd starts an interface with neither option, holding its addresses.
+    #[tokio::test]
+    async fn a_vpn_that_can_start_stays_guarded() {
+        let dir = router();
+        let uci_root = dir.path().join("etc/config");
+        std::fs::write(
+            uci_root.join("network"),
+            NETWORK.replace("\toption listen_port '51820'\n", ""),
+        )
+        .unwrap();
+        let arena = Arena::new();
+        let cfgs = parse_all(&uci_root, &arena, &["network", "startwrt"])
+            .await
+            .unwrap();
+        assert_eq!(ruleset(&cfgs), guard("192.168.1.1"));
     }
 
     #[tokio::test]

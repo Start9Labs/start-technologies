@@ -39,6 +39,9 @@ pub struct WgInterface {
     pub addresses: Vec<String>,
     #[uci(default)]
     pub disabled: Option<String>,
+    /// `0` keeps netifd from starting the interface until an explicit `ifup`.
+    #[uci(default)]
+    pub auto: Option<String>,
     /// Interface MTU. When unset, wireguard.sh leaves the kernel default
     /// (1420 on a clean 1500-byte path).
     #[uci(default)]
@@ -56,6 +59,17 @@ impl WgInterface {
 
     pub(crate) fn inbound_server_enabled(&self) -> bool {
         self.listen_port.is_some()
+    }
+
+    /// Without `listen_port` the server is disabled, and stays down across
+    /// reboots and network restarts.
+    pub(crate) fn set_inbound_server(&mut self, listen_port: Option<u16>) {
+        self.auto = listen_port.is_none().then(|| "0".to_string());
+        self.listen_port = listen_port;
+    }
+
+    pub(crate) fn stays_down(&self) -> bool {
+        self.auto.as_deref() == Some("0")
     }
 
     /// Bare IPv4 addresses have a /32 prefix in netifd.
@@ -1711,6 +1725,7 @@ pub async fn peer_delete(_ctx: ServerContext, args: PeerDeleteArgs) -> Result<()
 
         let device = profile_device(&cfgs, profile_interface);
         let proxy_arp = proxy_arp_wanted(&cfgs, profile_interface);
+        let enabled = server_enabled(&cfgs, &wg_interface_name);
 
         match dump_all("/etc/config", cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
@@ -1732,7 +1747,9 @@ pub async fn peer_delete(_ctx: ServerContext, args: PeerDeleteArgs) -> Result<()
             }
             Ok(()) => {
                 crate::gateway_guard::sync_logged("/etc/config").await;
-                restart_wireguard_interface(&wg_interface_name).await?;
+                if enabled {
+                    restart_wireguard_interface(&wg_interface_name).await?;
+                }
                 warn_guard(apply_vpn_peer_guard("/etc/config").await);
                 if let Some(device) = &device {
                     apply_proxy_arp_sysctl(device, proxy_arp).await;
@@ -2093,16 +2110,29 @@ fn remove_peer_section(
     Ok(())
 }
 
+/// Starting a disabled server's interface would undo the disabling.
+fn server_enabled(cfgs: &Configs, wg_interface_name: &str) -> bool {
+    cfgs["network"]
+        .sections
+        .iter()
+        .find(|s| s.name().as_deref() == Some(wg_interface_name))
+        .and_then(|s| s.get::<WgInterface>().ok())
+        .is_some_and(|wg| wg.inbound_server_enabled())
+}
+
 /// Where [`place_peer`] put a peer.
 struct PlacedPeer {
     ip: Ipv4Addr,
+    server_enabled: bool,
     /// The server gained its peer subnet, whose policy rule only a network reload installs.
     new_subnet: bool,
 }
 
 impl PlacedPeer {
     async fn activate(&self, wg_interface_name: &str) -> Result<(), Error> {
-        restart_wireguard_interface(wg_interface_name).await?;
+        if self.server_enabled {
+            restart_wireguard_interface(wg_interface_name).await?;
+        }
         if self.new_subnet {
             reload_system().await?;
             crate::dns_inject::permission_changed();
@@ -2137,7 +2167,11 @@ fn place_peer<'a>(
     sync_peer_policy_routes(cfgs, profile_interface)?;
     sync_vpn_peer_cross_routes(cfgs)?;
     sync_proxy_arp(cfgs, profile_interface)?;
-    Ok(PlacedPeer { ip, new_subnet })
+    Ok(PlacedPeer {
+        ip,
+        server_enabled: server_enabled(cfgs, wg_interface_name),
+        new_subnet,
+    })
 }
 
 /// Whether the server routes the peer's address in the WG /64 to it.
@@ -2454,11 +2488,7 @@ fn set_wireguard_interface(
         if let Some(ref new_key) = config.private_key {
             wg_iface.private_key = new_key.clone();
         }
-        wg_iface.listen_port = if config.enabled {
-            Some(config.listen_port)
-        } else {
-            None
-        };
+        wg_iface.set_inbound_server(config.enabled.then_some(config.listen_port));
         section.set(&wg_iface)?;
         found = true;
         break;
@@ -2471,18 +2501,16 @@ fn set_wireguard_interface(
             None => Base64::new(WgKey::generate()).to_base64(),
         };
 
-        let new_iface = WgInterface {
+        let mut new_iface = WgInterface {
             proto: "wireguard".to_string(),
             private_key,
-            listen_port: if config.enabled {
-                Some(config.listen_port)
-            } else {
-                None
-            },
+            listen_port: None,
             addresses: Vec::new(),
             disabled: None,
+            auto: None,
             mtu: None,
         };
+        new_iface.set_inbound_server(config.enabled.then_some(config.listen_port));
         cfgs["network"].append(&new_iface, Some(interface_name))?;
     }
 
@@ -3204,6 +3232,8 @@ config dhcp 'guest'
             wg.listen_port, None,
             "disabled interface should have no listen_port"
         );
+        assert!(wg.stays_down());
+        assert!(!server_enabled(&cfgs, "wg_guest"));
     }
 
     #[tokio::test]
@@ -4576,6 +4606,7 @@ config dhcp 'guest'
             .and_then(|s| s.get::<WgInterface>().ok())
             .unwrap();
         assert_eq!(wg.listen_port, None, "disabled should have no listen_port");
+        assert!(wg.stays_down());
 
         let has_rule = cfgs["firewall"]
             .sections
@@ -4606,6 +4637,7 @@ config dhcp 'guest'
             Some(51820),
             "re-enabled should restore listen_port"
         );
+        assert!(!wg.stays_down());
 
         let has_rule = cfgs["firewall"]
             .sections
