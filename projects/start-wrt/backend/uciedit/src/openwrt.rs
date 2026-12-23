@@ -488,6 +488,9 @@ pub struct NetworkRoute6 {
 #[derive(Debug, TypedSection, Default)]
 #[uci(ty = "rule")]
 pub struct NetworkRule {
+    /// Logical netifd interface name. "loopback" matches the router's own traffic.
+    #[uci(default, rename = "in")]
+    pub in_iface: Option<String>,
     #[uci(default)]
     pub src: Option<String>,
     #[uci(default)]
@@ -500,9 +503,6 @@ pub struct NetworkRule {
     pub action: Option<String>,
     #[uci(default)]
     pub priority: Option<u32>,
-    /// Set to 0 to fall through on default-route-only matches in the looked-up table.
-    #[uci(default)]
-    pub suppress_prefixlength: Option<u32>,
 }
 
 #[derive(Debug, TypedSection, Default)]

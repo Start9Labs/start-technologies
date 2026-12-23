@@ -198,6 +198,9 @@ async fn reconcile_at_boot<C: CtrlContext + Clone>(ctx: &C) {
     if let Err(e) = crate::system::apply_remote_access(ctx.clone()).await {
         tracing::error!("Remote access rule apply failed: {e}");
     }
+    if let Err(e) = crate::outbound::heal_router_policy(ctx.clone()).await {
+        tracing::error!("Router outbound policy repair failed: {e}");
+    }
     crate::dns::own_smartdns_service().await;
     if let Err(e) = crate::dns::heal_smartdns_conf("/etc/config").await {
         tracing::error!("SmartDNS config repair failed: {e}");

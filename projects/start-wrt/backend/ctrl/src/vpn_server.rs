@@ -35,6 +35,8 @@ pub struct WgInterface {
     pub addresses: Vec<String>,
     #[uci(default)]
     pub disabled: Option<String>,
+    #[uci(default)]
+    pub fwmark: Option<String>,
     /// Interface MTU. When unset, wireguard.sh leaves the kernel default
     /// (1420 on a clean 1500-byte path).
     #[uci(default)]
@@ -2107,6 +2109,7 @@ fn set_wireguard_interface(
             None
         };
         wg_iface.addresses = addresses.clone();
+        wg_iface.fwmark = Some(crate::vpn_client::WIREGUARD_MARK.into());
         section.set(&wg_iface)?;
         found = true;
         break;
@@ -2129,6 +2132,7 @@ fn set_wireguard_interface(
             },
             addresses,
             disabled: None,
+            fwmark: Some(crate::vpn_client::WIREGUARD_MARK.into()),
             mtu: None,
         };
         cfgs["network"].append(&new_iface, Some(interface_name))?;
