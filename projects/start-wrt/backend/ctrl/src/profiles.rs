@@ -5020,6 +5020,7 @@ config wifi-vlan
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
             outbound: None,
+            gateway: String::new(),
             lan_access,
             wan_access,
             dns_override: Vec::new(),

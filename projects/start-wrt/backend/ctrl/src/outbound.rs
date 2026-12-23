@@ -514,11 +514,14 @@ config timeserver 'ntp'
     #[tokio::test]
     async fn an_earlier_release_s_direct_profile_follows_the_system_gateway() {
         let (_dir, ctx) = router();
-        for id in profiles::list(ctx.clone()).await.unwrap() {
-            let profile = profiles::get(ctx.clone(), id.into()).await.unwrap();
-            assert_eq!(profile.outbound, None);
+        for gateway in ["wan", "wg_test"] {
+            choose(&ctx, system_via(gateway)).await;
+            for id in profiles::list(ctx.clone()).await.unwrap() {
+                let profile = profiles::get(ctx.clone(), id.into()).await.unwrap();
+                assert_eq!(profile.outbound, None);
+                assert_eq!(profile.gateway, gateway);
+            }
         }
-        choose(&ctx, system_via("wg_test")).await;
         assert!(text(&ctx.0, "network").contains("prt_lan"));
     }
 
