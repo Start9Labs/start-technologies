@@ -239,11 +239,12 @@ struct SystemInfoResponse {
 
 No auth required. Lists the versions newer than the running one, oldest first. A firmware
 image queries the Start9 registry for versions with an asset for its platform. A package
-install (§ 19) refreshes Start9's feed alone, the list `/etc/apk/repositories.d/startwrt.list`
-names, and lists the version `apk upgrade startwrt` installs, without apk's package release
-(`-r<n>`), with the release notes the registry lists for that version on any platform (empty
-when it lists none). A package install without that list, and another build of the running
-version, get an empty list.
+install (§ 19) refreshes Start9's feed alone, the list an operator writes at
+`/etc/apk/repositories.d/startwrt.list`, else the package's default at
+`/lib/apk/repositories.d/startwrt.list`, and lists the version `apk upgrade startwrt` installs,
+without apk's package release (`-r<n>`), with the release notes the registry lists for that
+version on any platform (empty when it lists none). A package install without either list, and
+another build of the running version, get an empty list.
 Registry URL defaults to `https://startwrt-registry.start9.com` (no trailing slash) and can be
 overridden via UCI: `startwrt.system.registry`.
 

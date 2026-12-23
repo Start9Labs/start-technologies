@@ -23,8 +23,9 @@ const PACKAGE: &str = "startwrt";
 /// apk and the files a package update reads and writes.
 pub struct Apk {
     program: PathBuf,
-    /// The feed's repository list, which `package/startwrt/Makefile` installs.
-    feed: PathBuf,
+    /// The feed's repository lists by precedence: an operator's, then the default
+    /// `package/startwrt/Makefile` installs.
+    feeds: [PathBuf; 2],
     log: PathBuf,
     marker: PathBuf,
 }
@@ -33,7 +34,10 @@ impl Apk {
     pub fn system() -> Self {
         Self {
             program: "apk".into(),
-            feed: "/etc/apk/repositories.d/startwrt.list".into(),
+            feeds: [
+                "/etc/apk/repositories.d/startwrt.list".into(),
+                "/lib/apk/repositories.d/startwrt.list".into(),
+            ],
             log: "/tmp/startwrt-upgrade.log".into(),
             marker: PENDING_UPDATE_MARKER.into(),
         }
@@ -45,14 +49,22 @@ impl Apk {
         command
     }
 
+    /// The feed list apk reads: an operator's same-named list replaces the default.
+    fn feed(&self) -> Option<&Path> {
+        self.feeds
+            .iter()
+            .map(PathBuf::as_path)
+            .find(|list| list.exists())
+    }
+
     /// The version Start9's feed offers above the running one, after refreshing that feed alone.
     pub async fn newer_version(&self) -> Result<Option<String>, Error> {
-        if !self.feed.exists() {
+        let Some(feed) = self.feed() else {
             return Ok(None);
-        }
+        };
         self.command()
             .arg("--repositories-file")
-            .arg(&self.feed)
+            .arg(feed)
             .args(["update", "--quiet"])
             .invoke(ErrorKind::Network.into())
             .await?;
@@ -246,7 +258,7 @@ mod tests {
             std::fs::write(root.join("upgradable.json"), listing(upgradable)).unwrap();
             std::fs::write(root.join("installed.json"), listing(Some(installed))).unwrap();
             std::fs::write(
-                root.join("startwrt.list"),
+                root.join("default.list"),
                 "http://feed/x86_64/packages.adb\n",
             )
             .unwrap();
@@ -255,7 +267,7 @@ mod tests {
                  ROOT='{}'\n\
                  echo \"$*\" >>\"$ROOT/calls\"\n\
                  case \"$*\" in\n\
-                 \"--repositories-file $ROOT/startwrt.list update --quiet\"|\"update --quiet\") ;;\n\
+                 \"--repositories-file $ROOT/\"*\".list update --quiet\"|\"update --quiet\") ;;\n\
                  \"query --format json --fields name,version --upgradable startwrt\") cat \"$ROOT/upgradable.json\" ;;\n\
                  \"query --format json --fields name,version --installed startwrt\") cat \"$ROOT/installed.json\" ;;\n\
                  \"upgrade startwrt\") {upgrade} ;;\n\
@@ -267,7 +279,7 @@ mod tests {
             write_executable(&program, &script);
             let apk = Apk {
                 program,
-                feed: root.join("startwrt.list"),
+                feeds: [root.join("operator.list"), root.join("default.list")],
                 log: root.join("upgrade.log"),
                 marker: root.join("pending-update"),
             };
@@ -292,10 +304,10 @@ mod tests {
     }
 
     #[test]
-    fn the_package_installs_the_feed_list_the_daemon_reads() {
+    fn the_package_installs_the_default_feed_list_the_daemon_reads() {
         let makefile = include_str!("../../../../package/startwrt/Makefile");
-        let feed = Apk::system().feed;
-        assert!(makefile.contains(&format!("> $(1){}", feed.display())));
+        let [_, default] = Apk::system().feeds;
+        assert!(makefile.contains(&format!("> $(1){}", default.display())));
     }
 
     #[test]
@@ -320,20 +332,32 @@ mod tests {
             router.apk.newer_version().await.unwrap().as_deref(),
             Some(NEWER)
         );
-        let feed = router.apk.feed.display();
+        let feed = router.path("default.list");
         assert_eq!(
             router.calls(),
             [
-                format!("--repositories-file {feed} update --quiet"),
+                format!("--repositories-file {} update --quiet", feed.display()),
                 "query --format json --fields name,version --upgradable startwrt".into(),
             ]
         );
     }
 
     #[tokio::test]
+    async fn an_operators_feed_list_replaces_the_default() {
+        let router = Router::new(Some(&format!("{NEWER}-r2")), "0.0.1-r1", "exit 1");
+        let operator = router.path("operator.list");
+        std::fs::write(&operator, "http://beta/x86_64/packages.adb\n").unwrap();
+        router.apk.newer_version().await.unwrap();
+        assert_eq!(
+            router.calls()[0],
+            format!("--repositories-file {} update --quiet", operator.display())
+        );
+    }
+
+    #[tokio::test]
     async fn a_router_without_the_feed_is_offered_nothing() {
         let router = Router::new(Some(&format!("{NEWER}-r2")), "0.0.1-r1", "exit 1");
-        std::fs::remove_file(&router.apk.feed).unwrap();
+        std::fs::remove_file(router.path("default.list")).unwrap();
         assert_eq!(router.apk.newer_version().await.unwrap(), None);
         assert!(router.calls().is_empty());
     }
