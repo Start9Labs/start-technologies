@@ -67,6 +67,7 @@ import {
   WanIpv6SetRequest,
   WanMacResponse,
   WanMacSetRequest,
+  SystemOutbound,
   WanDnsResponse,
   WanDnsSetRequest,
   WanDdnsResponse,
@@ -288,6 +289,9 @@ export class MockApiService extends ApiService {
 
   /** `mock:adopt` in localStorage: `guest`, or `readdress` for a LAN that adopting moves. */
   private readonly adoptScenario = localStorage.getItem('mock:adopt')
+
+  /** `mock:wifi` set to `none` in localStorage: a router without a Wi-Fi radio. */
+  private readonly noWifiRadio = localStorage.getItem('mock:wifi') === 'none'
 
   private mockSystemInfo: SystemInfoRes = {
     version: '1.4.0',
@@ -666,11 +670,27 @@ export class MockApiService extends ApiService {
 
   async wifiGet(): Promise<WifiConfig> {
     await pauseFor(250)
+    if (this.noWifiRadio) {
+      return {
+        ssid: '',
+        broadcastSeparately: false,
+        country: null,
+        radios: {},
+        passwords: [],
+      }
+    }
     return structuredClone(this.mockWifi)
   }
 
   async wifiSet(params: WifiConfig): Promise<WifiSetResult> {
     await pauseFor(250)
+    if (this.noWifiRadio) {
+      throw new RpcError({
+        code: 38,
+        message: 'Invalid Request',
+        data: { details: 'this router has no Wi-Fi radio' },
+      } as RPCErrorDetails)
+    }
     if (params.preview) return { leavingProfile: [] }
     this.mockWifi = structuredClone(params)
     this.logActivity(
@@ -765,7 +785,7 @@ export class MockApiService extends ApiService {
     return { pendingImmediateBlackout: false }
   }
 
-  private mockProfiles: SecurityProfile[] = [
+  private mockProfiles: Omit<SecurityProfile, 'gateway'>[] = [
     {
       fullname: 'Admin',
       interface: 'lan',
@@ -784,7 +804,7 @@ export class MockApiService extends ApiService {
       interface: 'kids',
       vlan_tag: 102,
       gateway_ip: '192.168.4.1',
-      outbound: 'wan',
+      outbound: null,
       lan_access: 'SAME_PROFILE',
       wan_access: 'ALL',
       access_to_new_profiles: false,
@@ -834,10 +854,17 @@ export class MockApiService extends ApiService {
 
   async profileGet(params: ProfileIdOpt): Promise<SecurityProfile> {
     await pauseFor(250)
-    return structuredClone(this.profileFromQuery(params))
+    const profile = this.profileFromQuery(params)
+    return structuredClone({
+      ...profile,
+      gateway: this.mockGateway(profile.outbound),
+      dns_source: this.mockDnsSource(profile.outbound, profile.dns_override),
+    })
   }
 
-  private findProfile(params: ProfileIdOpt): SecurityProfile | undefined {
+  private findProfile(
+    params: ProfileIdOpt,
+  ): Omit<SecurityProfile, 'gateway'> | undefined {
     return this.mockProfiles.find(
       p =>
         (params.fullname == null || p.fullname === params.fullname) &&
@@ -846,7 +873,9 @@ export class MockApiService extends ApiService {
     )
   }
 
-  private profileFromQuery(params: ProfileIdOpt): SecurityProfile {
+  private profileFromQuery(
+    params: ProfileIdOpt,
+  ): Omit<SecurityProfile, 'gateway'> {
     const profile = this.findProfile(params)
     if (!profile) throw new Error('Profile not found')
     return profile
@@ -896,12 +925,12 @@ export class MockApiService extends ApiService {
       ) ||
       101
 
-    const newProfile: SecurityProfile = {
+    const newProfile: Omit<SecurityProfile, 'gateway'> = {
       fullname: params.fullname || 'Untitled',
       interface: interface_name,
       vlan_tag,
       gateway_ip: params.gateway_ip,
-      outbound: params.outbound,
+      outbound: params.outbound ?? null,
       lan_access: this.resolveLanAccess(params.lan_access),
       wan_access: params.wan_access,
       access_to_new_profiles: this.grantsAccessToNewProfiles(params),
@@ -939,13 +968,50 @@ export class MockApiService extends ApiService {
     return newId
   }
 
+  private mockOutbound: SystemOutbound = { gateway: 'wan', dns: [] }
+
+  private mockGateway(outbound: string | null | undefined): string {
+    return outbound ?? this.mockOutbound.gateway
+  }
+
+  async outboundGet(): Promise<SystemOutbound> {
+    await pauseFor(250)
+    return structuredClone(this.mockOutbound)
+  }
+
+  async outboundSet(params: SystemOutbound): Promise<null> {
+    await pauseFor(250)
+    this.mockOutbound = params
+    this.logActivity(
+      'outbound',
+      'updated',
+      `Updated the router's outbound gateway: ${params.gateway}`,
+    )
+    return null
+  }
+
+  private guardVpnUnused(id: string) {
+    const users = this.mockProfiles
+      .filter(p => this.mockGateway(p.outbound) === id)
+      .map(p => p.fullname)
+    if (this.mockOutbound.gateway === id) users.unshift('the router')
+    if (users.length) {
+      throw new RpcError({
+        code: 1029,
+        message: 'Outbound VPN In Use',
+        data: { details: `in use by ${users.join(', ')}` },
+      } as RPCErrorDetails)
+    }
+  }
+
   private mockDnsSource(
-    outbound: string,
+    outbound: string | null | undefined,
     dnsOverride: readonly unknown[] = [],
   ): string {
     if (dnsOverride.length) return 'custom'
-    if (outbound === 'wan') return 'system'
-    return this.mockVpnClients.find(c => c.id === outbound)?.dns.length
+    const gateway = this.mockGateway(outbound)
+    if (gateway === 'wan') return 'system'
+    return this.mockVpnClients.find(c => c.id === gateway)?.dns.length
       ? 'vpn'
       : 'fallback'
   }
@@ -1004,7 +1070,7 @@ export class MockApiService extends ApiService {
             ...p,
             fullname: newFullname,
             gateway_ip: params.gateway_ip,
-            outbound: params.outbound,
+            outbound: params.outbound ?? null,
             lan_access: this.resolveLanAccess(params.lan_access),
             wan_access: params.wan_access,
             access_to_new_profiles: this.grantsAccessToNewProfiles(params),
@@ -2175,6 +2241,7 @@ export class MockApiService extends ApiService {
       target: 'Internet',
       enabled: true,
       used_by: [],
+      used_by_router: false,
       supports_ipv6: true,
       mtu: null,
       dns: ['10.2.0.1'],
@@ -2187,6 +2254,7 @@ export class MockApiService extends ApiService {
       target: 'Proton',
       enabled: true,
       used_by: [],
+      used_by_router: false,
       supports_ipv6: false,
       mtu: 1280,
       dns: ['10.64.0.1'],
@@ -2203,6 +2271,7 @@ export class MockApiService extends ApiService {
       // consistent state.
       enabled: false,
       used_by: [],
+      used_by_router: false,
       supports_ipv6: false,
       mtu: null,
       dns: [],
@@ -2221,8 +2290,9 @@ export class MockApiService extends ApiService {
           ? {}
           : { status: 'disabled' as const, last_handshake_secs: null }),
         used_by: this.mockProfiles
-          .filter(p => p.outbound === c.id)
+          .filter(p => this.mockGateway(p.outbound) === c.id)
           .map(p => p.fullname),
+        used_by_router: this.mockOutbound.gateway === c.id,
       })),
     )
   }
@@ -2251,6 +2321,7 @@ export class MockApiService extends ApiService {
         target: params.target,
         enabled: true,
         used_by: [],
+        used_by_router: false,
         supports_ipv6: /(^|\n)\s*Address\s*=[^\n]*:/.test(params.config),
         mtu: configMtu < this.mockDefaultMtu(params.target) ? configMtu : null,
         dns: params.dns ?? configDnsServers(params.config),
@@ -2289,6 +2360,7 @@ export class MockApiService extends ApiService {
 
   async vpnClientDelete(params: OutboundVpnDeleteRequest): Promise<null> {
     await pauseFor(250)
+    this.guardVpnUnused(params.id)
     const deleted = this.mockVpnClients.find(c => c.id === params.id)
     this.mockVpnClients = this.mockVpnClients.filter(c => c.id !== params.id)
 
@@ -2296,12 +2368,6 @@ export class MockApiService extends ApiService {
       // Cascade: reset VPN clients that targeted the deleted VPN
       this.mockVpnClients = this.mockVpnClients.map(c =>
         c.target === deleted.label ? { ...c, target: 'Internet' } : c,
-      )
-      // Cascade: switch profiles routed through this VPN to WAN
-      this.mockProfiles = this.mockProfiles.map(p =>
-        p.outbound === deleted.id
-          ? { ...p, outbound: 'wan', dns_source: 'system' as const }
-          : p,
       )
       this.logActivity(
         'vpn-client',
@@ -2316,19 +2382,11 @@ export class MockApiService extends ApiService {
     params: OutboundVpnSetEnabledRequest,
   ): Promise<null> {
     await pauseFor(250)
+    if (!params.enabled) this.guardVpnUnused(params.id)
     const vpn = this.mockVpnClients.find(c => c.id === params.id)
     this.mockVpnClients = this.mockVpnClients.map(c =>
       c.id === params.id ? { ...c, enabled: params.enabled } : c,
     )
-
-    // When disabling, switch all profiles routed through this VPN back to WAN
-    if (!params.enabled) {
-      this.mockProfiles = this.mockProfiles.map(p =>
-        p.outbound === params.id
-          ? { ...p, outbound: 'wan', dns_source: 'system' as const }
-          : p,
-      )
-    }
 
     if (vpn)
       this.logActivity(

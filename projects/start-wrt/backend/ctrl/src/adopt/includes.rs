@@ -32,6 +32,11 @@ const EFFECTS: &[(&str, &str)] = &[
          queries on to dnsmasq",
     ),
     (
+        "table-pre/14-startwrt-router-outbound.nft",
+        "marks connections the router itself opens, so they leave through the VPN selected for the \
+         router",
+    ),
+    (
         "ruleset-pre/10-startwrt-lan-dhcp-guard.nft",
         "blocks DHCP servers and IPv6 router advertisements from other devices on the LAN; a \
          device can be allowed to advertise on its page",

@@ -9,20 +9,19 @@ use serde::{Deserialize, Serialize};
 use uciedit::openwrt::{
     DeviceType, Dhcp, FirewallForwarding, FirewallRedirect, FirewallRule, FirewallTarget,
     FirewallZone, InterfaceProto, NetworkBridgeVlan, NetworkDevice, NetworkInterface, NetworkRoute,
-    NetworkRoute6, NetworkRule, NetworkRule6, NetworkVlanPort, NetworkVlanPortTagging,
-    ProfileDnsmasq, WifiStation, WifiVlan,
+    NetworkRoute6, NetworkRule, NetworkRule6, ProfileDnsmasq, WifiStation, WifiVlan,
 };
 use uciedit::{
     dump_all, parse_all, Arena, Configs, Line, LineComment, Section, Token, TypedSection,
 };
 
 use crate::dns::{self, DnsServer};
-use crate::ethernet::find_lan_bridge;
+use crate::ethernet::{find_lan_bridge, lan_vlan, DEFAULT_LAN_BRIDGE, VLAN_IDS};
 use crate::invoke::Invoke;
 use crate::prelude::*;
 use crate::system::UciPreferences;
 use crate::utils::{DeserializeStdin, HandlerExtSerde};
-use crate::CtrlContext;
+use crate::{outbound, CtrlContext};
 
 pub const DEFAULT_WAN_ZONE: &str = "wan";
 /// Max length of a generated profile interface id. The binding constraint is the
@@ -79,7 +78,12 @@ pub struct Profile<Id: Ord = ProfileId> {
     #[serde(flatten)]
     pub id: Id,
     pub gateway_ip: Ipv4Addr,
-    pub outbound: String,
+    /// "wan", an outbound VPN's interface, or null for the system gateway.
+    pub outbound: Option<String>,
+    /// "wan" or the outbound VPN that carries this profile's traffic. Ignored in
+    /// requests.
+    #[serde(default)]
+    pub gateway: String,
     pub lan_access: LanAccess<Id>,
     pub wan_access: WanAccess,
     #[serde(default)]
@@ -227,6 +231,7 @@ impl From<Profile> for Profile<ProfileIdOpt> {
             id: profile.id.into(),
             gateway_ip: profile.gateway_ip,
             outbound: profile.outbound,
+            gateway: String::new(),
             lan_access: match profile.lan_access {
                 LanAccess::All => LanAccess::All,
                 LanAccess::SameProfile => LanAccess::SameProfile,
@@ -277,7 +282,11 @@ pub(crate) struct UciProfile {
     pub fullname: String,
     pub interface: String,
     pub vlan_tag: u16,
-    pub outbound: Option<String>,
+    #[uci(default)]
+    vpn_slot: Option<u16>,
+    /// Read through `chosen_gateway` and `gateway`.
+    #[uci(default)]
+    outbound: Option<String>,
     #[uci(default_value = "false")]
     pub access_to_new_profiles: bool,
     /// Unset on a profile last saved before the mode was stored.
@@ -313,6 +322,21 @@ impl UciProfile {
             interface: self.interface.clone(),
             vlan_tag: self.vlan_tag,
         }
+    }
+
+    /// Stable routing table and peer subnet key, independent of VLAN repair.
+    pub(crate) fn vpn_slot(&self) -> u16 {
+        self.vpn_slot.unwrap_or(self.vlan_tag)
+    }
+
+    /// None follows the system gateway.
+    pub(crate) fn chosen_gateway(&self) -> Option<String> {
+        outbound::from_stored(self.outbound.as_deref())
+    }
+
+    /// "wan" or the outbound VPN interface that carries this profile's traffic.
+    pub(crate) fn gateway(&self, startwrt: &uciedit::Config<'_>) -> String {
+        outbound::effective(startwrt, self.chosen_gateway().as_deref())
     }
 
     pub(crate) fn wan_access(&self) -> WanAccess {
@@ -494,8 +518,12 @@ fn wan_access_destinations(wa: &WanAccess) -> Vec<String> {
     }
 }
 
+fn profile_gateway<Id: Ord>(cfgs: &Configs, profile: &Profile<Id>) -> String {
+    outbound::effective(&cfgs["startwrt"], profile.outbound.as_deref())
+}
+
 fn profile_dns(cfgs: &Configs, profile: &Profile) -> dns::ProfileDns {
-    dns::profile_dns(cfgs, &profile.outbound, &profile.dns_override)
+    dns::outbound_dns(cfgs, &profile_gateway(cfgs, profile), &profile.dns_override)
 }
 
 fn is_profile_dnsmasq(section: &Section<'_>) -> bool {
@@ -527,20 +555,97 @@ fn remove_smartdns_servers(section: &mut Section<'_>, owns: impl Fn(&str) -> boo
     changed
 }
 
-fn remove_router_dns_forwarding(cfgs: &mut Configs) -> bool {
-    let upstream = dns::system_dnsmasq_upstream();
-    main_dnsmasq(cfgs).is_some_and(|section| {
-        remove_smartdns_servers(section, |server| server == upstream.as_str())
-    })
+/// Whether StartWRT wrote this `server` entry on the router's own instance.
+fn owns_router_upstream(server: &str) -> bool {
+    let upstream = server.rsplit('/').next().unwrap_or(server);
+    [
+        dns::SMARTDNS_SYSTEM_PORT,
+        dns::SMARTDNS_ROUTER_PORT,
+        dns::WAN_RESOLVER_PORT,
+    ]
+    .iter()
+    .any(|port| upstream == dns::loopback_upstream(*port))
+        || upstream.split_once('@').is_some_and(|(_, interface)| {
+            interface.starts_with(crate::vpn_client::INTERFACE_PREFIX)
+        })
 }
 
-fn rewrite_router_dns_forwarding(cfgs: &mut Configs) {
-    if dns::get_system_dns_servers(cfgs).is_empty() {
-        remove_router_dns_forwarding(cfgs);
-    } else if let Some(section) = main_dnsmasq(cfgs) {
-        section.push_list("server", dns::system_dnsmasq_upstream());
+fn remove_wan_resolver(cfgs: &mut Configs) -> bool {
+    let before = cfgs["dhcp"].sections.len();
+    cfgs["dhcp"]
+        .sections
+        .retain(|section| section.name().as_deref() != Some(WAN_RESOLVER_DNSMASQ));
+    cfgs["dhcp"].sections.len() != before
+}
+
+fn remove_router_dns_forwarding(cfgs: &mut Configs) -> bool {
+    let resolver = remove_wan_resolver(cfgs);
+    let upstreams = main_dnsmasq(cfgs)
+        .is_some_and(|section| remove_smartdns_servers(section, owns_router_upstream));
+    resolver || upstreams
+}
+
+/// The `server` entries that carry the router's own lookups. Empty leaves it on
+/// the ISP's resolvers.
+fn router_upstreams(cfgs: &Configs, wan_resolver: u16) -> Vec<String> {
+    let system = outbound::system(&cfgs["startwrt"]);
+    let mut upstreams = match dns::outbound_dns(cfgs, &system.gateway, &system.dns) {
+        dns::ProfileDns::Isp => return Vec::new(),
+        dns::ProfileDns::System => vec![dns::loopback_upstream(dns::SMARTDNS_SYSTEM_PORT)],
+        dns::ProfileDns::Group { .. } => vec![dns::loopback_upstream(dns::SMARTDNS_ROUTER_PORT)],
+        dns::ProfileDns::Vpn { servers, via } => dns::vpn_upstreams(&servers, &via),
+    };
+    if system.gateway != DEFAULT_WAN_ZONE {
+        let wan_resolver = dns::loopback_upstream(wan_resolver);
+        upstreams.extend(
+            outbound::wan_resolved_names(cfgs)
+                .into_iter()
+                .map(|name| format!("/{name}/{wan_resolver}")),
+        );
+    }
+    upstreams
+}
+
+fn rewrite_router_dns_forwarding(cfgs: &mut Configs) -> Result<(), Error> {
+    let isp = dns::get_system_dns_servers(cfgs).is_empty();
+    let upstreams = router_upstreams(
+        cfgs,
+        if isp {
+            dns::WAN_RESOLVER_PORT
+        } else {
+            dns::SMARTDNS_SYSTEM_PORT
+        },
+    );
+    remove_wan_resolver(cfgs);
+    if isp && outbound::system(&cfgs["startwrt"]).gateway != DEFAULT_WAN_ZONE {
+        cfgs["dhcp"].append(
+            &WanResolver {
+                port: dns::WAN_RESOLVER_PORT,
+                listen_address: vec![Ipv4Addr::LOCALHOST.to_string()],
+                nonwildcard: "1".into(),
+                localuse: "0".into(),
+                leasefile: dnsmasq_leasefile("wan_resolver"),
+                dhcpscript: crate::device_ident::FINGERPRINT_SCRIPT_PATH.to_string(),
+            },
+            Some(WAN_RESOLVER_DNSMASQ),
+        )?;
+    }
+    let Some(section) = main_dnsmasq(cfgs) else {
+        return Ok(());
+    };
+    let mut current = section.words("server");
+    current.retain(|server| owns_router_upstream(server));
+    if current == upstreams {
+        return Ok(());
+    }
+    remove_smartdns_servers(section, owns_router_upstream);
+    if !upstreams.is_empty() {
+        for upstream in upstreams {
+            section.push_list("server", upstream);
+        }
         section.set_option("noresolv", "1");
     }
+    Ok(())
 }
 
 /// Releases the router and profiles from StartWRT's SmartDNS service.
@@ -559,9 +664,11 @@ pub(crate) fn remove_smartdns_forwarding(cfgs: &mut Configs) -> bool {
 }
 
 /// Rewrite DNS forwarding (dnsmasq sections) for the router and ALL profiles.
-/// Call after any operation that changes system DNS settings.
+/// Call after any operation that changes a gateway's DNS settings, the router's
+/// outbound settings, or an outbound VPN's server.
+/// `cfgs` must hold [`DNS_FORWARDING_CONFIGS`].
 pub(crate) fn rewrite_all_dns_forwarding(cfgs: &mut Configs) -> Result<(), Error> {
-    rewrite_router_dns_forwarding(cfgs);
+    rewrite_router_dns_forwarding(cfgs)?;
 
     // Collect all profiles first to avoid borrow issues
     let profiles: Vec<Profile> = cfgs["startwrt"]
@@ -587,7 +694,8 @@ pub(crate) fn rewrite_all_dns_forwarding(cfgs: &mut Configs) -> Result<(), Error
                         })
                         .unwrap_or(Ipv4Addr::new(0, 0, 0, 0))
                 },
-                outbound: uci_profile.outbound.unwrap_or_else(|| "wan".into()),
+                outbound: uci_profile.chosen_gateway(),
+                gateway: String::new(),
                 lan_access: LanAccess::All, // Not used by rewrite_dns_forwarding
                 wan_access: WanAccess::All, // Not used by rewrite_dns_forwarding
                 dns_override,
@@ -603,6 +711,22 @@ pub(crate) fn rewrite_all_dns_forwarding(cfgs: &mut Configs) -> Result<(), Error
         rewrite_dns_redirect(cfgs, profile)?;
     }
     Ok(())
+}
+
+pub(crate) const DNS_FORWARDING_CONFIGS: &[&str] =
+    &["startwrt", "network", "dhcp", "firewall", "system"];
+
+#[derive(TypedSection)]
+#[uci(ty = "dnsmasq")]
+struct WanResolver {
+    port: u16,
+    /// Naming loopback as the interface instead also takes its other addresses.
+    listen_address: Vec<String>,
+    nonwildcard: String,
+    localuse: String,
+    leasefile: String,
+    /// `device_ident` adds this to every instance that lacks it.
+    dhcpscript: String,
 }
 
 pub async fn heal_dns_forwarding<C: CtrlContext>(ctx: C) -> Result<(), Error> {
@@ -633,12 +757,7 @@ async fn rewrite_dns_forwarding_at(uci_root: &Path) -> Result<(bool, Vec<String>
     let mut retries = 4;
     loop {
         let arena = Arena::new();
-        let mut cfgs = parse_all(
-            uci_root,
-            &arena,
-            &["startwrt", "network", "dhcp", "firewall"],
-        )
-        .await?;
+        let mut cfgs = parse_all(uci_root, &arena, DNS_FORWARDING_CONFIGS).await?;
         let before = dns_forwarding_snapshot(&cfgs);
         rewrite_all_dns_forwarding(&mut cfgs)?;
         let interfaces: Vec<String> = cfgs["startwrt"]
@@ -749,17 +868,36 @@ fn lan_forwarding_name(interface: &str, dest_zone: &str) -> String {
     owned_name(interface, &format!("to_{dest}"))
 }
 
-fn upsert_named<'a, T: TypedSection<'a>>(
+/// UCI section names share a namespace across types.
+fn named_section_index<'a, T: TypedSection<'a>>(
+    config: &uciedit::Config<'a>,
+    name: &str,
+) -> Result<Option<usize>, Error> {
+    let Some((index, section)) = config
+        .sections
+        .iter()
+        .enumerate()
+        .find(|(_, s)| s.name().as_deref() == Some(name))
+    else {
+        return Ok(None);
+    };
+    let ty = section.ty();
+    if !T::is_type(&ty) {
+        return Err(Error::new(
+            eyre!("UCI section {name:?} already exists with type {ty:?}"),
+            ErrorKind::Duplicate,
+        ));
+    }
+    Ok(Some(index))
+}
+
+pub(crate) fn upsert_named<'a, T: TypedSection<'a>>(
     config: &mut uciedit::Config<'a>,
     name: &str,
     value: &T,
 ) -> Result<(), Error> {
-    match config
-        .sections
-        .iter_mut()
-        .find(|s| T::is_type(&s.ty()) && s.name().as_deref() == Some(name))
-    {
-        Some(section) => section.set(value)?,
+    match named_section_index::<T>(config, name)? {
+        Some(index) => config.sections[index].set(value)?,
         None => config.append(value, Some(name))?,
     }
     Ok(())
@@ -781,7 +919,7 @@ fn reconcile_owned<'a, T: TypedSection<'a>>(
     let mut cursor = config.sections.iter().position(|s| owned(s) || wanted(s));
     config.sections.retain(|s| !owned(s) || wanted(s));
     for (name, value) in desired {
-        let found = config.sections.iter().position(|s| named(s, name));
+        let found = named_section_index::<T>(config, name)?;
         cursor = Some(match (found, cursor) {
             (Some(index), Some(cursor)) if index < cursor => {
                 let mut section = config.sections.remove(index);
@@ -807,6 +945,9 @@ fn reconcile_owned<'a, T: TypedSection<'a>>(
 }
 
 const PROFILE_DNSMASQ_PREFIX: &str = "dns_";
+/// Answers the router's `wan_resolved_names` from the ISP's resolvers. Shares
+/// the profiles' prefix, and no profile interface can hold this name.
+const WAN_RESOLVER_DNSMASQ: &str = "dns_wan_resolver";
 
 pub(crate) fn dnsmasq_section_name(interface: &str) -> String {
     format!("{PROFILE_DNSMASQ_PREFIX}{interface}")
@@ -833,14 +974,11 @@ pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> R
     }
 
     let servers: Vec<String> = match profile_dns(cfgs, profile) {
-        dns::ProfileDns::Group { .. } => vec![dns::smartdns_upstream(dns::smartdns_port_for_vlan(
+        dns::ProfileDns::Group { .. } => vec![dns::loopback_upstream(dns::smartdns_port_for_vlan(
             profile.id.vlan_tag,
         ))],
-        dns::ProfileDns::Vpn { servers, via } => servers
-            .into_iter()
-            .map(|ip| format!("{ip}@{via}"))
-            .collect(),
-        dns::ProfileDns::System => vec![dns::system_dnsmasq_upstream()],
+        dns::ProfileDns::Vpn { servers, via } => dns::vpn_upstreams(&servers, &via),
+        dns::ProfileDns::System => vec![dns::loopback_upstream(dns::SMARTDNS_SYSTEM_PORT)],
         dns::ProfileDns::Isp => vec![],
     };
 
@@ -922,10 +1060,8 @@ pub(crate) fn get_config(
         id: id.clone(),
         owns_lan: id.interface == "lan",
         gateway_ip: Ipv4Addr::new(0, 0, 0, 0),
-        outbound: match &uciprofile {
-            Some(p) => p.outbound.clone().unwrap_or_else(|| "wan".to_string()),
-            None => "wan".to_string(),
-        },
+        outbound: uciprofile.as_ref().and_then(UciProfile::chosen_gateway),
+        gateway: String::new(),
         lan_access: LanAccess::SameProfile,
         wan_access: WanAccess::None,
         dns_override: uciprofile
@@ -970,6 +1106,7 @@ pub(crate) fn get_config(
         .map_or(WanAccess::All, UciProfile::wan_access);
     (wip_profile.lan_access, wip_profile.access_to_new_profiles) =
         read_lan_access(cfgs, &lookup, id, uciprofile.as_ref())?;
+    wip_profile.gateway = profile_gateway(cfgs, &wip_profile);
     wip_profile.dns_source = profile_dns(cfgs, &wip_profile).source().into();
     Ok(wip_profile)
 }
@@ -1252,15 +1389,12 @@ fn delete_config(
         true
     });
 
-    // Remove policy routing entries for this profile
-    let route_name = format!("prt_{}", id.interface);
-    let local_route_name = format!("plr_{}", id.interface);
-    let rule_name = format!("prr_{}", id.interface);
+    // A reused VLAN table must not inherit the deleted profile's routing.
     cfgs["network"].sections.retain(|s| {
-        let n = s.name();
-        n.as_deref() != Some(route_name.as_str())
-            && n.as_deref() != Some(local_route_name.as_str())
-            && n.as_deref() != Some(rule_name.as_str())
+        s.name()
+            .as_deref()
+            .and_then(|name| profile_routing_interface(&s.ty(), name))
+            != Some(id.interface.as_str())
     });
 
     // Remove WireGuard WAN firewall rule (src: "wan", not caught by zone cleanup above)
@@ -1433,7 +1567,7 @@ async fn reapply_schedules_after_reload() {
 }
 
 /// When the first bridge-vlan is about to be created on a bridge, we must also create
-/// a VLAN 1 entry with all existing bridge ports. Once VLAN filtering is active, any
+/// an Admin VLAN entry with all existing bridge ports. Once VLAN filtering is active, any
 /// port without an explicit VLAN entry loses all traffic.
 fn ensure_vlan_filtering(cfgs: &mut Configs, bridge_name: &str) -> Result<(), Error> {
     let has_any = cfgs["network"].sections.iter().any(|s| {
@@ -1458,17 +1592,23 @@ fn ensure_vlan_filtering(cfgs: &mut Configs, bridge_name: &str) -> Result<(), Er
         .next()
         .unwrap_or_default();
 
-    // Create VLAN 1 with all bridge ports as PRIMARY (untagged + PVID)
+    let admin = admin_vlan(&cfgs["startwrt"]);
+    let lan_tagged = crate::ethernet::lan_tagged_on_ports(cfgs, bridge_name, admin);
+    if lan_tagged {
+        crate::trunk::initialize_without_delegation(&mut cfgs["startwrt"], bridge_name)?;
+    }
     if !bridge_ports.is_empty() {
         cfgs["network"].append(
             &NetworkBridgeVlan {
                 device: bridge_name.to_string(),
-                vlan: 1,
+                vlan: admin,
                 ports: bridge_ports
-                    .into_iter()
-                    .map(|port| NetworkVlanPort {
-                        port,
-                        tagging: Some(NetworkVlanPortTagging::PRIMARY),
+                    .iter()
+                    .map(|port| {
+                        crate::trunk::member(
+                            port,
+                            lan_tagged && crate::ethernet::is_wired_port(port),
+                        )
                     })
                     .collect(),
             },
@@ -1476,16 +1616,20 @@ fn ensure_vlan_filtering(cfgs: &mut Configs, bridge_name: &str) -> Result<(), Er
         )?;
     }
 
-    attach_lan_to_vlan1(cfgs, bridge_name)
+    attach_lan_to_vlan(cfgs, bridge_name, admin)
 }
 
-/// Moves the `lan` interface from the bare bridge onto its VLAN 1 device,
-/// where a filtering bridge delivers the Admin VLAN.
-pub(crate) fn attach_lan_to_vlan1(cfgs: &mut Configs, bridge_name: &str) -> Result<(), Error> {
+/// Moves the `lan` interface from the bare bridge onto the bridge's device for
+/// a VLAN, where a filtering bridge delivers it.
+pub(crate) fn attach_lan_to_vlan(
+    cfgs: &mut Configs,
+    bridge_name: &str,
+    vlan: u16,
+) -> Result<(), Error> {
     for section in &mut cfgs["network"].sections {
         if let Ok(mut iface) = section.get::<NetworkInterface>() {
             if section.name().as_deref() == Some("lan") && iface.device == bridge_name {
-                iface.device = format!("{bridge_name}.1");
+                iface.device = format!("{bridge_name}.{vlan}");
                 section.set(&iface)?;
             }
         }
@@ -1622,26 +1766,14 @@ pub async fn set<C: CtrlContext>(
                     }
                     removed_vpns.apply_post_reload().await;
                 }
-                // Keep the schedule crontab in sync: its window-start commands
-                // embed the egress zone ("wan" vs "vpn_<X>"), which depends on
-                // this profile's outbound — so an outbound change must rewrite
-                // them, or the next blackout boundary would REJECT toward the
-                // stale zone.
-                if let Err(e) = regenerate_schedule_crontab(&ctx).await {
-                    tracing::error!(
-                        "Failed to regenerate schedule crontab after profile update: {e}"
-                    );
-                }
-                if ctx.effectful() {
-                    let _ = crate::run_quiet_async(
-                        tokio::process::Command::new("/etc/init.d/cron").arg("restart"),
-                    )
-                    .await;
-                }
+                sync_schedule_crontab(&ctx).await;
                 let mut changes = Vec::new();
                 if let Some(ref old) = old_state {
-                    if old.outbound.as_deref() != Some(&profile.outbound) {
-                        changes.push(format!("outbound: {}", profile.outbound));
+                    if old.outbound != profile.outbound {
+                        changes.push(format!(
+                            "outbound: {}",
+                            profile.outbound.as_deref().unwrap_or("system gateway")
+                        ));
                     }
                     let new_wan = wan_access_type_str(&profile.wan_access);
                     if old.wan_access.as_deref() != Some(&new_wan) {
@@ -1669,6 +1801,19 @@ pub async fn set<C: CtrlContext>(
                 return Ok(out);
             }
         }
+    }
+}
+
+/// The crontab's blackout commands name each profile's egress zone. Call after
+/// changing a gateway that carries a profile.
+pub(crate) async fn sync_schedule_crontab(ctx: &impl CtrlContext) {
+    if let Err(e) = regenerate_schedule_crontab(ctx).await {
+        tracing::error!("Failed to regenerate schedule crontab: {e}");
+    }
+    if ctx.effectful() {
+        let _ =
+            crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/cron").arg("restart"))
+                .await;
     }
 }
 
@@ -1704,8 +1849,9 @@ fn set_config<C: CtrlContext>(
     cfgs: &mut Configs,
     profile: &Profile<ProfileIdOpt>,
 ) -> Result<(ProfileId, Option<OldProfileState>), Error> {
-    crate::vpn_client::guard_outbound_available(cfgs, &profile.outbound)?;
-    let ipv6 = is_ipv6_enabled(cfgs) && outbound_supports_ipv6(cfgs, &profile.outbound);
+    let gateway = profile_gateway(cfgs, profile);
+    crate::vpn_client::guard_outbound_available(cfgs, &gateway)?;
+    let ipv6 = is_ipv6_enabled(cfgs) && outbound_supports_ipv6(cfgs, &gateway);
     // Check fullname uniqueness before renaming
     if let Some(given_fullname) = &profile.id.fullname {
         let pre_lookup = Lookup::parse(ctx.clone(), cfgs)?;
@@ -1733,14 +1879,14 @@ fn set_config<C: CtrlContext>(
             }
             if profile.id.matches(&existing_profile.id().into()) {
                 old_state = Some(OldProfileState {
-                    outbound: existing_profile.outbound.clone(),
+                    outbound: existing_profile.chosen_gateway(),
                     wan_access: existing_profile.wan_access.clone(),
                     access_to_new_profiles: existing_profile.access_to_new_profiles,
                     dns_override: existing_profile.dns_override.clone(),
                     gateway_ip: None, // filled from network config below
                 });
                 existing_profile.access_to_new_profiles = grants_access_to_new_profiles(profile);
-                existing_profile.outbound = Some(profile.outbound.clone());
+                existing_profile.outbound = outbound::to_stored(profile.outbound.as_deref());
                 existing_profile.wan_access = Some(wan_access_type_str(&profile.wan_access));
                 existing_profile.wan_access_list = wan_access_destinations(&profile.wan_access);
                 existing_profile.dns_override =
@@ -1755,6 +1901,7 @@ fn set_config<C: CtrlContext>(
         id: lookup.resolve(&profile.id)?.clone(),
         gateway_ip: profile.gateway_ip,
         outbound: profile.outbound.clone(),
+        gateway: String::new(),
         lan_access: match &profile.lan_access {
             LanAccess::All => LanAccess::All,
             LanAccess::SameProfile => LanAccess::SameProfile,
@@ -1825,7 +1972,7 @@ fn set_config<C: CtrlContext>(
         let bridge_name = found_bridge
             .as_ref()
             .ok_or_else(|| Error::new(eyre!("missing LAN bridge"), ErrorKind::MissingLanBridge))?;
-        // Transition to VLAN filtering: ensure VLAN 1 exists for existing bridge ports
+        // Transition to VLAN filtering: ensure the Admin VLAN exists for existing bridge ports
         ensure_vlan_filtering(cfgs, bridge_name)?;
         let has_bridge_vlan = cfgs["network"].sections.iter().any(|s| {
             s.get::<NetworkBridgeVlan>()
@@ -1857,23 +2004,14 @@ fn set_config<C: CtrlContext>(
     Ok((profile.id, old_state))
 }
 
-/// Re-apply a profile's full firewall/dhcp/dns/routing config from its current
-/// UCI state. Used after a profile's outbound is reset to "wan" (because its VPN
-/// was deleted or disabled) so the dedicated-vpn-zone forwarding (`<zone> →
-/// vpn_<wg>`) is rebuilt as `<zone> → wan`. Mirrors the rewrite sequence at the
-/// tail of `set_config`; the VPN delete/disable paths previously ran only
-/// `rewrite_routing` + `rewrite_dns_forwarding`, leaving the profile with no
-/// `→ wan` forwarding (fw4 then dropped all of its WAN traffic).
-pub(crate) fn reapply_profile_config<C: CtrlContext>(
-    ctx: &C,
-    cfgs: &mut Configs,
-    query: ProfileIdOpt,
-) -> Result<(), Error> {
-    let profile = get_config(ctx.clone(), cfgs, query)?;
-    rewrite_firewall(ctx, cfgs, &profile, &[], false)?;
-    rewrite_dhcp(ctx, cfgs, &profile)?;
-    rewrite_dns_forwarding(cfgs, &profile)?;
-    rewrite_routing(ctx, cfgs, &profile)?;
+/// Reapplies every profile that follows the system gateway.
+pub(crate) fn reapply_followers<C: CtrlContext>(ctx: &C, cfgs: &mut Configs) -> Result<(), Error> {
+    for id in list_config(ctx.clone(), cfgs)? {
+        let profile = get_config(ctx.clone(), cfgs, id.into())?;
+        if profile.outbound.is_none() {
+            set_config(ctx.clone(), cfgs, &profile.into())?;
+        }
+    }
     Ok(())
 }
 
@@ -1890,7 +2028,7 @@ pub(crate) fn rewrite_admin_egress<C: CtrlContext>(
     };
     let profile = get_config(ctx.clone(), cfgs, query)?;
     let interface = &profile.id.interface;
-    let outbound_zone = resolve_outbound_zone(&profile.outbound);
+    let outbound_zone = resolve_outbound_zone(&profile_gateway(cfgs, &profile));
     let forwarding = profile_wan_forwarding(&profile, lan_zone, &outbound_zone);
     reconcile_owned(
         &mut cfgs["firewall"],
@@ -2005,8 +2143,9 @@ fn create_config(
     profile: &Profile<ProfileIdOpt>,
     pre_allocated_interface: Option<String>,
 ) -> Result<ProfileId, Error> {
-    crate::vpn_client::guard_outbound_available(cfgs, &profile.outbound)?;
-    let ipv6 = is_ipv6_enabled(cfgs) && outbound_supports_ipv6(cfgs, &profile.outbound);
+    let gateway = profile_gateway(cfgs, profile);
+    crate::vpn_client::guard_outbound_available(cfgs, &gateway)?;
+    let ipv6 = is_ipv6_enabled(cfgs) && outbound_supports_ipv6(cfgs, &gateway);
     let interface = if profile.owns_lan {
         if Lookup::parse(ctx.clone(), cfgs)?.lan_owner.is_some() {
             return Err(Error::new(
@@ -2068,8 +2207,7 @@ fn create_config(
         .ok_or_else(|| Error::new(eyre!("missing LAN bridge"), ErrorKind::MissingLanBridge))?;
     let vlan_tag = match profile.id.vlan_tag {
         Some(chosen_tag) => {
-            // 802.1Q reserves 0 and 4095.
-            if chosen_tag == 0 || chosen_tag >= 4095 {
+            if !VLAN_IDS.contains(&chosen_tag) {
                 return Err(Error::new(
                     eyre!("VLAN tag out of range: {chosen_tag}"),
                     ErrorKind::ReservedVlanTag,
@@ -2083,7 +2221,7 @@ fn create_config(
             }
             chosen_tag
         }
-        None => (101..4095_u16)
+        None => (101..VLAN_IDS.end)
             .find(|t| !existing_tags.contains(t))
             .expect("we somehow exausted all vlan tags, that should be impossible"),
     };
@@ -2141,7 +2279,7 @@ fn create_config(
             },
             Some(&interface),
         )?;
-        // Transition to VLAN filtering: ensure VLAN 1 exists for existing bridge ports
+        // Transition to VLAN filtering: ensure the Admin VLAN exists for existing bridge ports
         ensure_vlan_filtering(cfgs, &found_bridge)?;
         // Create the bridge-vlan so br-lan.<vlan> can exist; only trunks are members
         let ports = crate::trunk::trunk_ports(cfgs, &found_bridge, &profile_vlans(&ctx, cfgs)?)?
@@ -2156,17 +2294,8 @@ fn create_config(
             },
             None,
         )?;
-        // Create wifi-vlan sections so hostapd knows about this VLAN at boot
-        for iface_name in crate::wifi::find_ap_interface_names(cfgs)? {
-            cfgs["wireless"].append(
-                &WifiVlan {
-                    name: interface.clone(),
-                    network: interface.clone(),
-                    vid: vlan_tag,
-                    iface: Some(iface_name),
-                },
-                None,
-            )?;
+        for ap in crate::wifi::find_ap_interface_names(cfgs)? {
+            crate::wifi::append_profile_vlan(&mut cfgs["wireless"], &ap, &interface, vlan_tag)?;
         }
     }
     let mut granting = Vec::new();
@@ -2178,12 +2307,14 @@ fn create_config(
             }
         }
     }
+    let vpn_slot = allocate_vpn_slot(&cfgs["startwrt"], vlan_tag)?;
     cfgs["startwrt"].append(
         &UciProfile {
             fullname: fullname.clone(),
             interface: interface.clone(),
             vlan_tag,
-            outbound: Some(profile.outbound.clone()),
+            vpn_slot,
+            outbound: outbound::to_stored(profile.outbound.as_deref()),
             access_to_new_profiles: grants_access_to_new_profiles(profile),
             lan_access: None,
             lan_access_list: Vec::new(),
@@ -2203,6 +2334,7 @@ fn create_config(
         },
         gateway_ip: profile.gateway_ip,
         outbound: profile.outbound.clone(),
+        gateway: String::new(),
         lan_access: match &profile.lan_access {
             LanAccess::All => LanAccess::All,
             LanAccess::SameProfile => LanAccess::SameProfile,
@@ -2308,7 +2440,7 @@ fn rewrite_firewall(
     // zone, ensured by ensure_vpn_outbound_zone in rewrite_routing) for
     // VPN-routed profiles — the dedicated zone carries masq6=1 so NAT applies
     // on VPN egress without touching wan6.
-    let outbound_zone = resolve_outbound_zone(&profile.outbound);
+    let outbound_zone = resolve_outbound_zone(&profile_gateway(cfgs, &profile));
 
     let interface = &profile.id.interface;
     let fullname = firewall_profile_label(&profile.id);
@@ -2556,7 +2688,8 @@ pub fn rewrite_dhcp(
     cfgs: &mut Configs,
     profile: &Profile,
 ) -> Result<(), Error> {
-    let ipv6 = is_ipv6_enabled(cfgs) && outbound_supports_ipv6(cfgs, &profile.outbound);
+    let gateway = profile_gateway(cfgs, profile);
+    let ipv6 = is_ipv6_enabled(cfgs) && outbound_supports_ipv6(cfgs, &gateway);
     let ra_value = if ipv6 { "server" } else { "disabled" }.to_string();
     let dhcpv6_value = if ipv6 { "server" } else { "disabled" }.to_string();
     // When IPv6 routes through a VPN, force odhcpd to advertise this router as
@@ -2565,7 +2698,7 @@ pub fn rewrite_dhcp(
     // so LAN clients have no IPv6 default route and traffic never reaches the
     // policy-routing layer. `wan` keeps odhcpd's default behavior (mode 2 —
     // advertise only if wan6 has a default), so we don't override there.
-    let ra_default_value = if ipv6 && profile.outbound != "wan" {
+    let ra_default_value = if ipv6 && gateway != DEFAULT_WAN_ZONE {
         Some("1".to_string())
     } else {
         None
@@ -2631,40 +2764,72 @@ pub fn rewrite_dhcp(
     Ok(())
 }
 
+const OUTBOUND_ROUTING_SECTIONS: [(&str, &str); 8] = [
+    (NetworkRoute::TY, "prt_"),
+    (NetworkRoute::TY, "prtb_"),
+    (NetworkRoute::TY, "plr_"),
+    (NetworkRule::TY, "prr_"),
+    (NetworkRoute6::TY, "prt6_"),
+    (NetworkRoute6::TY, "prt6b_"),
+    (NetworkRule6::TY, "prl6_"),
+    (NetworkRule6::TY, "prr6_"),
+];
+
+fn outbound_routing_interface<'name>(ty: &str, name: &'name str) -> Option<&'name str> {
+    OUTBOUND_ROUTING_SECTIONS
+        .into_iter()
+        .filter(|&(section_ty, _)| section_ty == ty)
+        .find_map(|(_, prefix)| name.strip_prefix(prefix))
+}
+
+/// Ownership requires a generated name paired with its UCI section type.
+fn profile_routing_interface<'name>(ty: &str, name: &'name str) -> Option<&'name str> {
+    outbound_routing_interface(ty, name)
+        .or_else(|| crate::vpn_server::peer_routing_interface(ty, name))
+}
+
+/// Removes generated policy routing whose owning profile no longer exists.
+/// Returns whether the network config changed.
+pub(crate) fn remove_orphaned_routing(cfgs: &mut Configs) -> Result<bool, Error> {
+    let mut profiles = BTreeSet::new();
+    for section in &cfgs["startwrt"].sections {
+        if let Some(profile) = section.get_typed::<UciProfile>()? {
+            profiles.insert(profile.interface);
+        }
+    }
+    let before = cfgs["network"].sections.len();
+    cfgs["network"].sections.retain(|s| {
+        s.name()
+            .as_deref()
+            .and_then(|name| profile_routing_interface(&s.ty(), name))
+            .map_or(true, |interface| profiles.contains(interface))
+    });
+    Ok(cfgs["network"].sections.len() != before)
+}
+
 pub(crate) fn rewrite_routing(
     _ctx: &impl CtrlContext,
     cfgs: &mut Configs,
     profile: &Profile,
 ) -> Result<(), Error> {
-    let route_name = format!("prt_{}", profile.id.interface);
-    let route_block_name = format!("prtb_{}", profile.id.interface);
-    let local_route_name = format!("plr_{}", profile.id.interface);
-    let rule_name = format!("prr_{}", profile.id.interface);
-    let route6_name = format!("prt6_{}", profile.id.interface);
-    let route6_block_name = format!("prt6b_{}", profile.id.interface);
-    let local6_rule_name = format!("prl6_{}", profile.id.interface);
-    let rule6_name = format!("prr6_{}", profile.id.interface);
-    let mark_rule_name = format!("dnat_mark_{}", profile.id.interface);
+    let interface = profile.id.interface.as_str();
+    let [route, block, local_route, rule, route6, block6, local6_rule, rule6] =
+        OUTBOUND_ROUTING_SECTIONS.map(|(_, prefix)| format!("{prefix}{interface}"));
+    let mark_rule_name = format!("dnat_mark_{interface}");
 
-    // 1. Remove old route/rule/mark for this profile (both v4 and v6 siblings,
-    //    incl. the kill-switch fallback routes)
     cfgs["network"].sections.retain(|s| {
-        let n = s.name();
-        n.as_deref() != Some(route_name.as_str())
-            && n.as_deref() != Some(route_block_name.as_str())
-            && n.as_deref() != Some(local_route_name.as_str())
-            && n.as_deref() != Some(rule_name.as_str())
-            && n.as_deref() != Some(route6_name.as_str())
-            && n.as_deref() != Some(route6_block_name.as_str())
-            && n.as_deref() != Some(local6_rule_name.as_str())
-            && n.as_deref() != Some(rule6_name.as_str())
+        s.name()
+            .as_deref()
+            .and_then(|name| outbound_routing_interface(&s.ty(), name))
+            != Some(interface)
     });
     cfgs["firewall"]
         .sections
         .retain(|s| s.name().as_deref() != Some(mark_rule_name.as_str()));
 
+    let gateway = profile_gateway(cfgs, profile);
     // 2. If outbound is "wan", main table suffices — no policy routing needed
-    if profile.outbound == "wan" {
+    if gateway == DEFAULT_WAN_ZONE {
         // Clean up any stale VPN peer routes from when this profile used a VPN outbound
         crate::vpn_server::sync_peer_policy_routes(cfgs, &profile.id.interface)?;
         return Ok(());
@@ -2672,58 +2837,54 @@ pub(crate) fn rewrite_routing(
 
     // Whether this VPN carries IPv6. The v6 policy routing (rules + unreachable
     // fallback) is installed for every VPN-routed profile so v6 always fails
-    // closed; the per-VLAN default points at the tunnel only when the VPN
+    // closed; the default points at the tunnel only when the VPN
     // actually carries v6 (otherwise the unreachable fallback is the only
     // default). RA/address service stays gated by is_ipv6_enabled in
     // rewrite_dhcp — that controls whether clients GET v6, independent of where
     // v6 routes if present.
-    let vpn_has_v6 = outbound_supports_ipv6(cfgs, &profile.outbound);
-
-    // 3. The per-VLAN table's defaults: through the VPN, else unreachable.
+    let vpn_has_v6 = outbound_supports_ipv6(cfgs, &gateway);
+    let stored = uci_profile(&cfgs["startwrt"], &profile.id.interface).ok_or_else(|| {
+        Error::new(
+            eyre!("missing profile: {}", profile.id.interface),
+            ErrorKind::MissingProfile,
+        )
+    })?;
+    let table = u32::from(stored.vpn_slot());
     append_fail_closed_defaults(
         cfgs,
-        &profile.outbound,
-        profile.id.vlan_tag as u32,
+        &gateway,
+        table,
         vpn_has_v6,
         FailClosedDefaults {
-            route: &route_name,
-            block: &route_block_name,
-            route6: &route6_name,
-            block6: &route6_block_name,
+            route: &route,
+            block: &block,
+            route6: &route6,
+            block6: &block6,
         },
     )?;
 
-    // 4. Create connected route for the profile's local subnet so LAN traffic
-    //    stays local instead of being sent through the VPN tunnel:
-    //    config route 'plr_<interface>'
-    //      option interface '<interface>'
-    //      option target '<network>/24'
-    //      option table '<vlan_tag>'
     let octets = profile.gateway_ip.octets();
     let network_addr = format!("{}.{}.{}.0/24", octets[0], octets[1], octets[2]);
-    cfgs["network"].append(
+    upsert_named(
+        &mut cfgs["network"],
+        &local_route,
         &NetworkRoute {
             interface: profile.id.interface.clone(),
             target: network_addr.clone(),
-            table: Some(profile.id.vlan_tag as u32),
+            table: Some(table),
             ..Default::default()
         },
-        Some(&local_route_name),
     )?;
 
-    // 5. Create ip rule:
-    //    config rule 'prr_<interface>'
-    //      option src '<network_addr>/24'
-    //      option lookup '<vlan_tag>'
-    //      option priority '200'
-    cfgs["network"].append(
+    upsert_named(
+        &mut cfgs["network"],
+        &rule,
         &NetworkRule {
             src: Some(network_addr),
-            lookup: Some(profile.id.vlan_tag as u32),
+            lookup: Some(table),
             priority: Some(VPN_ROUTING_PRIORITY),
             ..Default::default()
         },
-        Some(&rule_name),
     )?;
 
     // 5b. IPv6 policy routing. Installed for EVERY VPN-routed profile (mirrors
@@ -2745,12 +2906,13 @@ pub(crate) fn rewrite_routing(
     //         unreachable) and never leaks. The v4 path has no equivalent
     //         because its per-VLAN table is seeded with explicit local/sibling
     //         routes (plr_/pxr_). This matches upstream `pbr`'s escape rule.
-    //       * `prr6_<iface>`: lookup <vlan_tag>, the per-VLAN table holding
-    //         the VPN default route (or the unreachable kill switch).
+    //       * `prr6_<iface>`: the profile's VPN default or unreachable route.
     //     netifd matches `in: <logical_iface>` against logical interface names
     //     (iprule.c:194) and substitutes the kernel netdev at install time
     //     (iprule.c:134), so we pass the profile interface name directly.
-    cfgs["network"].append(
+    upsert_named(
+        &mut cfgs["network"],
+        &local6_rule,
         &NetworkRule6 {
             in_iface: Some(profile.id.interface.clone()),
             lookup: Some(254), // main
@@ -2758,16 +2920,16 @@ pub(crate) fn rewrite_routing(
             priority: Some(VPN_ROUTING_V6_LOCAL_PRIORITY),
             ..Default::default()
         },
-        Some(&local6_rule_name),
     )?;
-    cfgs["network"].append(
+    upsert_named(
+        &mut cfgs["network"],
+        &rule6,
         &NetworkRule6 {
             in_iface: Some(profile.id.interface.clone()),
-            lookup: Some(profile.id.vlan_tag as u32),
+            lookup: Some(table),
             priority: Some(VPN_ROUTING_PRIORITY),
             ..Default::default()
         },
-        Some(&rule6_name),
     )?;
 
     // 6. DNAT-return marking: replies to inbound port-forwarded connections must
@@ -2787,7 +2949,7 @@ pub(crate) fn rewrite_routing(
     //    masq=1/masq6=1. The per-profile forwardings created by rewrite_firewall
     //    target this zone (not wan), so NAT (incl. NAT66) applies on the VPN
     //    egress while wan6's GUA path and inbound port-forwards stay intact.
-    ensure_vpn_outbound_zone(cfgs, &profile.outbound)?;
+    ensure_vpn_outbound_zone(cfgs, &gateway)?;
 
     // 8. Add /32 peer routes so locally-generated responses (DNS, HTTP) reach
     //    VPN clients via wg_X instead of being caught by the /24 subnet route
@@ -2815,7 +2977,9 @@ pub(crate) fn append_fail_closed_defaults(
     carries_ipv6: bool,
     names: FailClosedDefaults,
 ) -> Result<(), Error> {
-    cfgs["network"].append(
+    upsert_named(
+        &mut cfgs["network"],
+        names.route,
         &NetworkRoute {
             interface: outbound.to_string(),
             target: "0.0.0.0/0".to_string(),
@@ -2823,9 +2987,10 @@ pub(crate) fn append_fail_closed_defaults(
             table: Some(table),
             ..Default::default()
         },
-        Some(names.route),
     )?;
-    cfgs["network"].append(
+    upsert_named(
+        &mut cfgs["network"],
+        names.block,
         &NetworkRoute {
             interface: "loopback".to_string(),
             target: "0.0.0.0/0".to_string(),
@@ -2834,10 +2999,11 @@ pub(crate) fn append_fail_closed_defaults(
             kind: Some("unreachable".to_string()),
             ..Default::default()
         },
-        Some(names.block),
     )?;
     if carries_ipv6 {
-        cfgs["network"].append(
+        upsert_named(
+            &mut cfgs["network"],
+            names.route6,
             &NetworkRoute6 {
                 interface: outbound.to_string(),
                 target: "::/0".to_string(),
@@ -2845,10 +3011,11 @@ pub(crate) fn append_fail_closed_defaults(
                 table: Some(table),
                 ..Default::default()
             },
-            Some(names.route6),
         )?;
     }
-    cfgs["network"].append(
+    upsert_named(
+        &mut cfgs["network"],
+        names.block6,
         &NetworkRoute6 {
             interface: "loopback".to_string(),
             target: "::/0".to_string(),
@@ -2857,7 +3024,6 @@ pub(crate) fn append_fail_closed_defaults(
             kind: Some("unreachable".to_string()),
             ..Default::default()
         },
-        Some(names.block6),
     )?;
     Ok(())
 }
@@ -2949,20 +3115,7 @@ pub(crate) fn sync_cross_subnet_routes(cfgs: &mut Configs) -> Result<(), Error> 
         .sections
         .retain(|s| !s.name().as_deref().map_or(false, |n| n.starts_with("pxr_")));
 
-    // 2. Collect profiles with VPN routing (outbound != "wan")
-    let vpn_profiles: Vec<(String, u16)> = cfgs["startwrt"]
-        .sections
-        .iter()
-        .filter_map(|s| {
-            let p = s.get::<UciProfile>().ok()?;
-            let outbound = p.outbound.as_deref().unwrap_or("wan");
-            if outbound != "wan" {
-                Some((p.interface.clone(), p.vlan_tag))
-            } else {
-                None
-            }
-        })
-        .collect();
+    let vpn_profiles = vpn_routing_tables(&cfgs["startwrt"]);
 
     if vpn_profiles.is_empty() {
         return Ok(());
@@ -2989,7 +3142,7 @@ pub(crate) fn sync_cross_subnet_routes(cfgs: &mut Configs) -> Result<(), Error> 
         .collect();
 
     // 4. For each VPN profile, add routes for all sibling subnets
-    for (vpn_iface, vlan_tag) in &vpn_profiles {
+    for (vpn_iface, table) in &vpn_profiles {
         for (sibling_iface, subnet) in &subnets {
             if sibling_iface == vpn_iface {
                 continue; // self-route already handled by rewrite_routing
@@ -2998,7 +3151,7 @@ pub(crate) fn sync_cross_subnet_routes(cfgs: &mut Configs) -> Result<(), Error> 
                 &NetworkRoute {
                     interface: sibling_iface.clone(),
                     target: subnet.clone(),
-                    table: Some(*vlan_tag as u32),
+                    table: Some(*table),
                     ..Default::default()
                 },
                 Some(&format!("pxr_{}_{}", vpn_iface, sibling_iface)),
@@ -3104,27 +3257,23 @@ pub(crate) fn ensure_vpn_outbound_zone(cfgs: &mut Configs, wg_name: &str) -> Res
     Ok(zone_name)
 }
 
-/// VPN interfaces that some profile routes its outbound traffic through.
-fn profile_vpn_outbounds(cfgs: &Configs) -> std::collections::HashSet<String> {
-    let mut referenced_vpns = std::collections::HashSet::new();
-    for section in &cfgs["startwrt"].sections {
-        if section.ty() != "profile" {
-            continue;
-        }
-        if let Ok(profile) = section.get::<UciProfile>() {
-            let outbound = profile.outbound.unwrap_or_else(|| "wan".to_string());
-            if outbound != "wan" {
-                referenced_vpns.insert(outbound);
-            }
-        }
-    }
-    referenced_vpns
+/// VPN interfaces that carry the router's or some profile's outbound traffic.
+fn outbound_vpns(cfgs: &Configs) -> std::collections::HashSet<String> {
+    let startwrt = &cfgs["startwrt"];
+    startwrt
+        .sections
+        .iter()
+        .filter_map(|section| section.get::<UciProfile>().ok())
+        .map(|profile| profile.gateway(startwrt))
+        .chain([outbound::system(startwrt).gateway])
+        .filter(|gateway| gateway != DEFAULT_WAN_ZONE)
+        .collect()
 }
 
-/// Removes `wg_X` entries no profile routes through from the wan zone.
+/// Removes `wg_X` entries that carry no outbound traffic from the wan zone.
 /// Returns whether the firewall config changed.
 pub(crate) fn strip_unreferenced_wan_zone_vpns(cfgs: &mut Configs) -> Result<bool, Error> {
-    let referenced_vpns = profile_vpn_outbounds(cfgs);
+    let referenced_vpns = outbound_vpns(cfgs);
     for section in &mut cfgs["firewall"].sections {
         if let Ok(mut zone) = section.get::<FirewallZone>() {
             if zone.name == DEFAULT_WAN_ZONE {
@@ -3143,9 +3292,9 @@ pub(crate) fn strip_unreferenced_wan_zone_vpns(cfgs: &mut Configs) -> Result<boo
 }
 
 /// After routing changes, remove `vpn_<X>` zones (and any forwardings or rules
-/// that reference them) when no profile uses `wg_X` as outbound.
+/// that reference them) when neither the router nor a profile uses `wg_X`.
 pub(crate) fn cleanup_orphaned_vpn_zones(cfgs: &mut Configs) {
-    let referenced_vpns = profile_vpn_outbounds(cfgs);
+    let referenced_vpns = outbound_vpns(cfgs);
     let referenced_zone_names: std::collections::HashSet<String> = referenced_vpns
         .iter()
         .map(|wg| resolve_outbound_zone(wg))
@@ -3377,12 +3526,15 @@ fn owns_admin_lan(section: &Section<'_>) -> bool {
             }))
 }
 
+const DEFAULT_ADMIN_VLAN: u16 = 1;
+
 fn default_admin_profile() -> UciProfile {
     UciProfile {
         fullname: "Admin".into(),
         interface: crate::lan::LAN_INTERFACE.into(),
-        vlan_tag: 1,
-        outbound: Some(DEFAULT_WAN_ZONE.into()),
+        vlan_tag: DEFAULT_ADMIN_VLAN,
+        vpn_slot: None,
+        outbound: None,
         access_to_new_profiles: true,
         lan_access: Some(LanAccessMode::All),
         lan_access_list: Vec::new(),
@@ -3403,11 +3555,67 @@ pub(crate) fn admin_allows_unrestricted_wan(startwrt: &uciedit::Config<'_>) -> R
         Some(section) => section.get::<UciProfile>()?,
         None => default_admin_profile(),
     };
-    let outbound = profile.outbound.as_deref().unwrap_or(DEFAULT_WAN_ZONE);
-    Ok(outbound == DEFAULT_WAN_ZONE && matches!(profile.wan_access(), WanAccess::All))
+    Ok(profile.gateway(startwrt) == DEFAULT_WAN_ZONE
+        && matches!(profile.wan_access(), WanAccess::All))
 }
 
-/// Registers the LAN as Admin in `startwrt` alone. An existing LAN owner stays unchanged.
+fn recorded_vlan(section: &Section<'_>) -> Option<u16> {
+    section.option("vlan_tag")?.parse().ok()
+}
+
+/// The Admin profile's VLAN, else 1.
+pub(crate) fn admin_vlan(startwrt: &uciedit::Config<'_>) -> u16 {
+    startwrt
+        .sections
+        .iter()
+        .find(|section| owns_admin_lan(section))
+        .and_then(recorded_vlan)
+        .unwrap_or(DEFAULT_ADMIN_VLAN)
+}
+
+pub(crate) fn uci_profile(startwrt: &uciedit::Config<'_>, interface: &str) -> Option<UciProfile> {
+    startwrt
+        .sections
+        .iter()
+        .filter_map(|section| section.get::<UciProfile>().ok())
+        .find(|profile| profile.interface == interface)
+}
+
+pub(crate) fn vpn_routing_tables(startwrt: &uciedit::Config<'_>) -> Vec<(String, u32)> {
+    startwrt
+        .sections
+        .iter()
+        .filter_map(|section| section.get::<UciProfile>().ok())
+        .filter(|profile| profile.gateway(startwrt) != DEFAULT_WAN_ZONE)
+        .map(|profile| {
+            let table = u32::from(profile.vpn_slot());
+            (profile.interface, table)
+        })
+        .collect()
+}
+
+/// An override when the VLAN ID cannot serve as a new profile's VPN slot.
+fn allocate_vpn_slot(startwrt: &uciedit::Config<'_>, vlan: u16) -> Result<Option<u16>, Error> {
+    let taken: BTreeSet<_> = startwrt
+        .sections
+        .iter()
+        .filter_map(|section| section.get::<UciProfile>().ok())
+        .map(|profile| profile.vpn_slot())
+        .collect();
+    let available = |slot: &u16| !(253..=255).contains(slot) && !taken.contains(slot);
+    if available(&vlan) {
+        Ok(None)
+    } else {
+        VLAN_IDS
+            .clone()
+            .find(available)
+            .map(Some)
+            .ok_or_else(|| Error::new(eyre!("no free VPN routing table"), ErrorKind::InvalidValue))
+    }
+}
+
+/// Registers the LAN as Admin in `startwrt` alone, on the VLAN the LAN rides.
+/// An existing LAN owner stays unchanged.
 pub async fn bootstrap_admin_profile(uci_root: impl AsRef<Path>) -> Result<(), Error> {
     let uci_root = uci_root.as_ref();
     let arena = Arena::new();
@@ -3415,10 +3623,53 @@ pub async fn bootstrap_admin_profile(uci_root: impl AsRef<Path>) -> Result<(), E
     if cfgs["startwrt"].sections.iter().any(owns_admin_lan) {
         return Ok(());
     }
-    cfgs["startwrt"].append(&default_admin_profile(), Some(crate::lan::LAN_INTERFACE))?;
+    let network = parse_all(uci_root, &arena, &["network"]).await?;
+    let tagged_lan = lan_vlan(&network["network"], DEFAULT_LAN_BRIDGE);
+    if tagged_lan.is_some() {
+        crate::trunk::initialize_without_delegation(&mut cfgs["startwrt"], DEFAULT_LAN_BRIDGE)?;
+    }
+    let vlan_tag = tagged_lan.unwrap_or(DEFAULT_ADMIN_VLAN);
+    let admin = UciProfile {
+        vlan_tag,
+        vpn_slot: allocate_vpn_slot(&cfgs["startwrt"], vlan_tag)?,
+        ..default_admin_profile()
+    };
+    cfgs["startwrt"].append(&admin, Some(crate::lan::LAN_INTERFACE))?;
     cfgs["startwrt"].append(&UciPreferences::default(), Some("preferences"))?;
     dump_all(uci_root, cfgs).await?;
     Ok(())
+}
+
+/// Old and corrected VLAN IDs. Preserves the LAN, VPN allocation and trunks.
+pub(crate) fn repair_legacy_admin_vlan(cfgs: &mut Configs) -> Result<Option<(u16, u16)>, Error> {
+    let Some(vlan) =
+        lan_vlan(&cfgs["network"], DEFAULT_LAN_BRIDGE).filter(|&vlan| vlan != DEFAULT_ADMIN_VLAN)
+    else {
+        return Ok(None);
+    };
+    let sections = &cfgs["startwrt"].sections;
+    let Some(index) = sections.iter().position(owns_admin_lan) else {
+        return Ok(None);
+    };
+    if recorded_vlan(&sections[index]) != Some(DEFAULT_ADMIN_VLAN) {
+        return Ok(None);
+    }
+    if sections
+        .iter()
+        .any(|section| section.ty() == UciProfile::TY && recorded_vlan(section) == Some(vlan))
+    {
+        tracing::warn!("the LAN rides VLAN {vlan}, which another profile holds; the Admin profile keeps its tag");
+        return Ok(None);
+    }
+    let tags = profile_vlans(&crate::ServerContext::default(), cfgs)?;
+    let delegated = crate::trunk::trunk_ports(cfgs, DEFAULT_LAN_BRIDGE, &tags)?;
+    crate::trunk::store(&mut cfgs["startwrt"], DEFAULT_LAN_BRIDGE, delegated)?;
+    let admin = &mut cfgs["startwrt"].sections[index];
+    if admin.option("vpn_slot").is_none() {
+        admin.set_option("vpn_slot", DEFAULT_ADMIN_VLAN);
+    }
+    admin.set_option("vlan_tag", vlan);
+    Ok(Some((DEFAULT_ADMIN_VLAN, vlan)))
 }
 
 /// Stores the LAN Access mode of every profile saved before the mode was
@@ -3473,7 +3724,7 @@ pub(crate) fn name_profile_firewall_sections(cfgs: &mut Configs) -> Result<bool,
     for section in &cfgs["startwrt"].sections {
         if let Some(profile) = section.get_typed::<UciProfile>()? {
             let zone = find_zone_for_interface(cfgs, &profile.interface);
-            let egress = resolve_outbound_zone(profile.outbound.as_deref().unwrap_or("wan"));
+            let egress = resolve_outbound_zone(&profile.gateway(&cfgs["startwrt"]));
             let lan_zones: BTreeSet<String> = match profile.lan_access {
                 Some(LanAccessMode::SameProfile) => BTreeSet::new(),
                 Some(LanAccessMode::Whitelist) => profile
@@ -3689,7 +3940,8 @@ pub async fn edit<C: CtrlContext>(ctx: C, args: EditArgs) -> Result<ProfileId, E
         let template = Profile {
             id: args.get.clone(),
             gateway_ip: std::net::Ipv4Addr::new(192, 168, 1, 1),
-            outbound: "wan".to_string(),
+            outbound: None,
+            gateway: String::new(),
             lan_access: LanAccess::All,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -3961,7 +4213,7 @@ pub(crate) async fn regenerate_schedule_crontab(ctx: &impl CtrlContext) -> Resul
             // Block traffic toward the profile's egress zone — "wan" for
             // wan-routed profiles, "vpn_<wg_X>" for VPN-routed ones (else the
             // blackout wouldn't cover VPN egress).
-            let egress = resolve_outbound_zone(profile.outbound.as_deref().unwrap_or("wan"));
+            let egress = resolve_outbound_zone(&profile.gateway(&cfgs["startwrt"]));
             let sec = format!("{SCHEDULE_RULE_PREFIX}{iface}");
 
             // Project this profile's windows into deconflicted block/unblock cron
@@ -4049,7 +4301,7 @@ pub(crate) async fn evaluate_and_apply_schedules(ctx: &impl CtrlContext) -> Resu
         if let Some(profile) = section.get_typed::<UciProfile>()? {
             iface_egress.insert(
                 profile.interface.clone(),
-                resolve_outbound_zone(profile.outbound.as_deref().unwrap_or("wan")),
+                resolve_outbound_zone(&profile.gateway(&cfgs["startwrt"])),
             );
             let windows = parse_schedule_windows(&profile.wan_schedule);
 
@@ -4340,6 +4592,122 @@ config dhcp 'iot'
             .unwrap();
         let after = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
         assert!(after.contains("option remote_access 'never'"), "{after}");
+    }
+
+    #[tokio::test]
+    async fn bootstrap_registers_admin_on_the_vlan_the_lan_rides() {
+        for (device, vlan) in [
+            ("br-lan", 1),
+            ("br-lan.1", 1),
+            ("br-lan.10", 10),
+            ("br-lan.254", 254),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("startwrt"), "").unwrap();
+            std::fs::write(
+                dir.path().join("network"),
+                format!(
+                    "config interface 'lan'\n\toption device '{device}'\n\toption proto 'static'\n"
+                ),
+            )
+            .unwrap();
+            bootstrap_admin_profile(dir.path()).await.unwrap();
+            let after = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
+            let arena = Arena::new();
+            let cfg = uciedit::Config::parse_str(&arena, &after).unwrap();
+            let admin = uci_profile(&cfg, crate::lan::LAN_INTERFACE).unwrap();
+            assert_eq!(admin.vlan_tag, vlan, "{device}");
+            assert!(!(253..=255).contains(&admin.vpn_slot()), "{device}");
+        }
+    }
+
+    const TAGGED_LAN_STARTWRT: &str = "\
+config profile 'lan'
+\toption fullname 'Admin'
+\toption interface 'lan'
+\toption vlan_tag '1'
+\toption outbound 'wan'
+\toption lan_access 'all'
+
+config profile 'guest'
+\toption fullname 'Guest'
+\toption interface 'guest'
+\toption vlan_tag '101'
+";
+
+    async fn admin_on_lan_vlan_for(device: &str, startwrt: &str) -> (bool, String) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("network"),
+            format!("config interface 'lan'\n\toption device '{device}'\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("startwrt"), startwrt).unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
+            .await
+            .unwrap();
+        let changed = repair_legacy_admin_vlan(&mut cfgs).unwrap().is_some();
+        (changed, cfgs["startwrt"].dump_str())
+    }
+
+    #[tokio::test]
+    async fn the_admin_profile_takes_the_lans_tag_and_keeps_its_vpn_slot() {
+        let (changed, after) = admin_on_lan_vlan_for("br-lan.10", TAGGED_LAN_STARTWRT).await;
+        assert!(changed);
+        let arena = Arena::new();
+        let startwrt = uciedit::Config::parse_str(&arena, &after).unwrap();
+        let admin = uci_profile(&startwrt, crate::lan::LAN_INTERFACE).unwrap();
+        assert_eq!(admin.vlan_tag, 10);
+        assert_eq!(admin.vpn_slot(), 1);
+        assert_eq!(admin.chosen_gateway(), None);
+        assert!(matches!(admin.lan_access, Some(LanAccessMode::All)));
+        assert_eq!(uci_profile(&startwrt, "guest").unwrap().vlan_tag, 101);
+        let slot = allocate_vpn_slot(&startwrt, 1).unwrap().unwrap();
+        assert_ne!(slot, 1);
+        assert_ne!(slot, 101);
+    }
+
+    #[tokio::test]
+    async fn an_admin_profile_already_on_the_lans_vlan_is_left_alone() {
+        for (device, startwrt) in [
+            ("br-lan", TAGGED_LAN_STARTWRT.to_owned()),
+            ("br-lan.1", TAGGED_LAN_STARTWRT.to_owned()),
+            (
+                "br-lan.10",
+                TAGGED_LAN_STARTWRT.replacen("vlan_tag '1'", "vlan_tag '10'", 1),
+            ),
+        ] {
+            let (changed, after) = admin_on_lan_vlan_for(device, &startwrt).await;
+            assert!(!changed, "{device}");
+            assert_eq!(after, startwrt, "{device}");
+        }
+    }
+
+    #[test]
+    fn the_admin_vlan_is_the_lan_owners_tag_else_1() {
+        let tagged = |tag: &str| {
+            TAGGED_LAN_STARTWRT.replacen("vlan_tag '1'", &format!("vlan_tag '{tag}'"), 1)
+        };
+        for (startwrt, vlan) in [
+            (String::new(), 1),
+            (tagged("1"), 1),
+            (tagged("10"), 10),
+            (tagged("one"), 1),
+        ] {
+            let arena = Arena::new();
+            let config = uciedit::Config::parse_str(&arena, &startwrt).unwrap();
+            assert_eq!(admin_vlan(&config), vlan, "{startwrt}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tag_another_profile_holds_is_not_given_to_admin() {
+        let (changed, after) = admin_on_lan_vlan_for("br-lan.101", TAGGED_LAN_STARTWRT).await;
+        assert!(!changed);
+        assert_eq!(after, TAGGED_LAN_STARTWRT);
+        let (changed, _) = admin_on_lan_vlan_for("br-lan.10", "").await;
+        assert!(!changed, "no profile owns the LAN");
     }
 
     #[tokio::test]
@@ -4653,7 +5021,8 @@ config wifi-vlan
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wan".into(),
+            outbound: None,
+            gateway: String::new(),
             lan_access,
             wan_access,
             dns_override: Vec::new(),
@@ -5459,7 +5828,8 @@ config dhcp 'lan'
                 vlan_tag: Some(200),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 200, 1),
-            outbound: "wan".into(),
+            outbound: None,
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -5544,7 +5914,8 @@ config dhcp 'lan'
                 vlan_tag: None,
             },
             gateway_ip,
-            outbound: "wan".into(),
+            outbound: None,
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -5601,7 +5972,8 @@ config dhcp 'lan'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wan".into(),
+            outbound: None,
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::Whitelist(vec!["1.1.1.1/32".into(), "8.8.8.8/32".into()]),
             dns_override: Vec::new(),
@@ -5679,7 +6051,8 @@ config dhcp 'lan'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wan".into(),
+            outbound: None,
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::Blacklist(vec!["10.0.0.0/8".into()]),
             dns_override: Vec::new(),
@@ -5757,7 +6130,8 @@ config dhcp 'lan'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wan".into(),
+            outbound: None,
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::Whitelist(vec!["1.1.1.1/32".into(), "8.8.8.8/32".into()]),
             dns_override: Vec::new(),
@@ -5821,7 +6195,8 @@ config dhcp 'lan'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wg_test".into(),
+            outbound: Some("wg_test".into()),
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -5855,9 +6230,49 @@ config dhcp 'lan'
         .unwrap();
 
         assert_eq!(
-            result.outbound, "wg_test",
+            result.outbound.as_deref(),
+            Some("wg_test"),
             "outbound should persist through set_config"
         );
+    }
+
+    #[tokio::test]
+    async fn profile_save_preserves_network_config_on_a_routing_name_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        let network_path = dir.path().join("network");
+        let mut network = std::fs::read_to_string(&network_path).unwrap();
+        network.push_str(
+            "\nconfig interface 'prt_lan'\n\toption proto 'dhcp'\n\toption device 'eth2'\n",
+        );
+        std::fs::write(&network_path, &network).unwrap();
+        let mut profile: Profile<ProfileIdOpt> = get(
+            ctx.clone(),
+            ProfileIdOpt {
+                fullname: None,
+                interface: Some("lan".into()),
+                vlan_tag: None,
+            },
+        )
+        .await
+        .unwrap()
+        .into();
+        profile.outbound = Some("wg_test".into());
+
+        let error = set(
+            ctx,
+            DeserializeStdin(ProfileSetRequest {
+                profile,
+                force: false,
+            }),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Duplicate);
+        assert!(error.to_string().contains("prt_lan"));
+        assert_eq!(std::fs::read_to_string(network_path).unwrap(), network);
     }
 
     #[tokio::test]
@@ -5903,7 +6318,8 @@ config dhcp 'lan'
                 vlan_tag: Some(99),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 1, 1),
-            outbound: "wan".into(),
+            outbound: None,
+            gateway: String::new(),
             lan_access: LanAccess::All,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -5949,7 +6365,8 @@ config dhcp 'lan'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wg_test".into(),
+            outbound: Some("wg_test".into()),
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -6053,7 +6470,8 @@ config dhcp 'lan'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wg_test".into(),
+            outbound: Some("wg_test".into()),
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -6115,7 +6533,8 @@ config dhcp 'lan'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wan".into(),
+            outbound: None,
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -6162,7 +6581,8 @@ config dhcp 'lan'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wg_test".into(),
+            outbound: Some("wg_test".into()),
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -6189,7 +6609,8 @@ config dhcp 'lan'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wan".into(),
+            outbound: None,
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -6254,7 +6675,8 @@ config dhcp 'lan'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wg_test".into(),
+            outbound: Some("wg_test".into()),
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -6306,7 +6728,8 @@ config dhcp 'lan'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wg_test".into(),
+            outbound: Some("wg_test".into()),
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -6331,7 +6754,8 @@ config dhcp 'lan'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wan".into(),
+            outbound: None,
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -6379,7 +6803,8 @@ config dhcp 'lan'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wg_test".into(),
+            outbound: Some("wg_test".into()),
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -6446,7 +6871,8 @@ config dhcp 'lan'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wg_test".into(),
+            outbound: Some("wg_test".into()),
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -6467,12 +6893,7 @@ config dhcp 'lan'
     }
 
     #[tokio::test]
-    async fn test_reapply_restores_wan_forwarding_after_vpn_reset() {
-        // Reproduces the VPN-delete/disable cleanup bug: a profile routed through
-        // a VPN, once its outbound is reset to "wan", must get its firewall
-        // forwarding rebuilt as `<zone> → wan` (not left pointing at the removed
-        // vpn_<wg> zone) and its kill-switch routes removed — otherwise all WAN
-        // traffic is dropped.
+    async fn leaving_a_vpn_restores_wan_forwarding() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = TestContext(dir.path().to_path_buf());
         setup_configs_with_ipv6_vpn(dir.path());
@@ -6494,7 +6915,8 @@ config dhcp 'lan'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wg_v6".into(),
+            outbound: Some("wg_v6".into()),
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -6524,27 +6946,12 @@ config dhcp 'lan'
             "precondition: v6 kill switch present"
         );
 
-        // 2. Simulate the VPN delete/disable reset: outbound → "wan" in UCI
-        //    (what reset_profiles_using_vpn does), then the fixed cleanup path.
-        for section in &mut cfgs["startwrt"].sections {
-            if let Some(mut p) = section.get_typed::<UciProfile>().unwrap() {
-                if p.interface == "guest" {
-                    p.outbound = Some("wan".to_string());
-                    section.set(&p).unwrap();
-                }
-            }
-        }
-        reapply_profile_config(
-            &ctx,
-            &mut cfgs,
-            ProfileIdOpt {
-                fullname: None,
-                interface: Some("guest".into()),
-                vlan_tag: None,
-            },
-        )
-        .unwrap();
-        cleanup_orphaned_vpn_zones(&mut cfgs);
+        // 2. The profile returns to the system gateway, which is the WAN.
+        let profile = Profile {
+            outbound: None,
+            ..profile
+        };
+        set_config(ctx.clone(), &mut cfgs, &profile).unwrap();
 
         // 3. WAN forwarding restored; vpn zone + its forwarding + kill switch gone.
         assert!(
@@ -6590,7 +6997,39 @@ config dhcp 'lan'
     async fn test_delete_profile_removes_routing() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = TestContext(dir.path().to_path_buf());
-        setup_configs(dir.path());
+        setup_configs_with_ipv6_vpn(dir.path());
+        let mut startwrt = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
+        startwrt.push_str(
+            "\n\
+config vpn_server 'wg_guest'
+\toption interface 'wg_guest'
+\toption profile_interface 'guest'
+\toption label 'Guest VPN'
+\toption listen_port '51820'
+\toption endpoint 'vpn.example.com'
+",
+        );
+        std::fs::write(dir.path().join("startwrt"), startwrt).unwrap();
+        let mut network = std::fs::read_to_string(dir.path().join("network")).unwrap();
+        network.push_str(
+            "\n\
+config interface 'wg_guest'
+\toption proto 'wireguard'
+\toption private_key 'aGkmAm6PEDDjyZx/Lwc8AfwlVWuJOaKB6E5Hp+JqgVc='
+\toption listen_port '51820'
+\tlist addresses '192.168.101.254/32'
+
+config wireguard_wg_guest 'wg_guest_0'
+\toption public_key 'aGkmAm6PEDDjyZx/Lwc8AfwlVWuJOaKB6E5Hp+JqgVc='
+\toption route_allowed_ips '1'
+\tlist allowed_ips '192.168.101.200/32'
+
+config interface 'prt_uplink'
+\toption proto 'dhcp'
+\toption device 'eth1'
+",
+        );
+        std::fs::write(dir.path().join("network"), network).unwrap();
 
         // Set guest outbound to VPN first
         let arena = Arena::new();
@@ -6609,7 +7048,8 @@ config dhcp 'lan'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wg_test".into(),
+            outbound: Some("wg_v6".into()),
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -6618,6 +7058,28 @@ config dhcp 'lan'
             owns_lan: false,
         };
         set_config(ctx.clone(), &mut cfgs, &profile).unwrap();
+        let routing = [
+            "prt_guest",
+            "prtb_guest",
+            "plr_guest",
+            "prr_guest",
+            "prt6_guest",
+            "prt6b_guest",
+            "prl6_guest",
+            "prr6_guest",
+            "vpr_guest_200",
+            "vsl6_guest",
+            "vsr6_guest",
+        ];
+        for name in routing {
+            assert!(
+                cfgs["network"]
+                    .sections
+                    .iter()
+                    .any(|s| s.name().as_deref() == Some(name)),
+                "precondition: {name} written for a VPN-routed profile"
+            );
+        }
         dump_all(ctx.uci_root(), cfgs).await.unwrap();
 
         // Now delete the guest profile
@@ -6641,21 +7103,118 @@ config dhcp 'lan'
         )
         .unwrap();
 
-        // Route and rule should be gone
-        assert!(
-            !cfgs2["network"]
-                .sections
-                .iter()
-                .any(|s| s.name().as_deref() == Some("prt_guest")),
-            "route should be removed on profile delete"
+        for name in routing {
+            assert!(
+                !cfgs2["network"]
+                    .sections
+                    .iter()
+                    .any(|s| s.name().as_deref() == Some(name)),
+                "{name} should be removed on profile delete"
+            );
+        }
+        assert!(cfgs2["network"]
+            .sections
+            .iter()
+            .any(|s| s.name().as_deref() == Some("prt_uplink")));
+    }
+
+    #[tokio::test]
+    async fn orphaned_routing_is_removed_and_live_routing_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("startwrt"),
+            "config profile 'guest'\n\toption fullname 'Guest'\n\toption interface 'guest'\n\toption vlan_tag '101'\n",
+        )
+        .unwrap();
+        let routing = |interface: &str| {
+            [
+                ("route", format!("prt_{interface}")),
+                ("route", format!("prtb_{interface}")),
+                ("route", format!("plr_{interface}")),
+                ("rule", format!("prr_{interface}")),
+                ("route6", format!("prt6_{interface}")),
+                ("route6", format!("prt6b_{interface}")),
+                ("rule6", format!("prl6_{interface}")),
+                ("rule6", format!("prr6_{interface}")),
+                ("route", format!("vpr_{interface}_200")),
+                ("rule6", format!("vsl6_{interface}")),
+                ("rule6", format!("vsr6_{interface}")),
+            ]
+        };
+        let mut network: String = routing("guest")
+            .into_iter()
+            .chain(routing("gone"))
+            .map(|(ty, name)| format!("config {ty} '{name}'\n\n"))
+            .collect();
+        network.push_str(
+            "\
+config interface 'prt_uplink'
+\toption proto 'dhcp'
+\toption device 'eth1'
+
+config interface 'vpr_uplink_200'
+\toption proto 'dhcp'
+\toption device 'eth2'
+
+config route 'vpr_uplink_backup'
+\toption interface 'prt_uplink'
+\toption target '192.0.2.0/24'
+
+config route 'pxr_gone_x'
+\toption interface 'guest'
+\toption target '192.168.101.0/24'
+\toption table '103'
+",
         );
-        assert!(
-            !cfgs2["network"]
-                .sections
-                .iter()
-                .any(|s| s.name().as_deref() == Some("prr_guest")),
-            "rule should be removed on profile delete"
+        std::fs::write(dir.path().join("network"), network).unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["startwrt", "network"])
+            .await
+            .unwrap();
+
+        assert!(remove_orphaned_routing(&mut cfgs).unwrap());
+        let left: Vec<String> = cfgs["network"]
+            .sections
+            .iter()
+            .filter_map(|s| s.name().map(|n| n.to_string()))
+            .collect();
+        let mut kept: Vec<_> = routing("guest").into_iter().map(|(_, name)| name).collect();
+        kept.extend(
+            [
+                "prt_uplink",
+                "vpr_uplink_200",
+                "vpr_uplink_backup",
+                "pxr_gone_x",
+            ]
+            .map(String::from),
         );
+        assert_eq!(left, kept);
+        assert!(!remove_orphaned_routing(&mut cfgs).unwrap());
+    }
+
+    #[tokio::test]
+    async fn orphaned_routing_keeps_an_unreadable_profiles_routing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("startwrt"),
+            "config profile 'guest'\n\toption interface 'guest'\n\toption vlan_tag '101'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("network"),
+            "config route 'prtb_guest'\n\toption interface 'loopback'\n\toption target '0.0.0.0/0'\n\toption table '101'\n\toption type 'unreachable'\n",
+        )
+        .unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["startwrt", "network"])
+            .await
+            .unwrap();
+
+        assert!(remove_orphaned_routing(&mut cfgs).is_err());
+        assert!(cfgs["network"]
+            .sections
+            .iter()
+            .any(|s| s.name().as_deref() == Some("prtb_guest")));
     }
 
     #[tokio::test]
@@ -6680,7 +7239,8 @@ config dhcp 'lan'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wan".into(),
+            outbound: None,
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: vec![DnsServer {
@@ -6731,7 +7291,8 @@ config dhcp 'lan'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wan".into(),
+            outbound: None,
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: vec![
@@ -6811,7 +7372,8 @@ config dhcp 'lan'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wan".into(),
+            outbound: None,
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -7515,7 +8077,8 @@ config dhcp 'guest'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wg_v6".into(),
+            outbound: Some("wg_v6".into()),
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -7637,7 +8200,8 @@ config dhcp 'guest'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wg_v6".into(),
+            outbound: Some("wg_v6".into()),
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -7704,7 +8268,8 @@ config dhcp 'guest'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wan".into(),
+            outbound: None,
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -7745,7 +8310,8 @@ config dhcp 'guest'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wg_v4".into(),
+            outbound: Some("wg_v4".into()),
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -7839,7 +8405,8 @@ config dhcp 'guest'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wg_v6".into(),
+            outbound: Some("wg_v6".into()),
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -7855,7 +8422,7 @@ config dhcp 'guest'
 
         // Then: switch back to wan → IPv6 sections should be removed
         let profile_wan = Profile {
-            outbound: "wan".into(),
+            outbound: None,
             ..profile_vpn
         };
         set_config(ctx, &mut cfgs, &profile_wan).unwrap();
@@ -7931,7 +8498,8 @@ config dhcp 'guest'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wg_v6".into(),
+            outbound: Some("wg_v6".into()),
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -8000,7 +8568,8 @@ config dhcp 'guest'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wg_v6".into(),
+            outbound: Some("wg_v6".into()),
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -8017,7 +8586,7 @@ config dhcp 'guest'
         // Then: switch outbound to v4-only wg_v4. v4 routing must persist; v6
         // sections must be cleaned up because outbound_supports_ipv6 gates off.
         let profile_v4 = Profile {
-            outbound: "wg_v4".into(),
+            outbound: Some("wg_v4".into()),
             ..profile_v6
         };
         set_config(ctx, &mut cfgs, &profile_v4).unwrap();
@@ -8104,7 +8673,7 @@ config dhcp 'guest'
         .unwrap();
         let ctx = TestContext(dir.path().to_path_buf());
         let arena = Arena::new();
-        let mut cfgs = parse_all(ctx.uci_root(), &arena, &["network", "dhcp"])
+        let mut cfgs = parse_all(ctx.uci_root(), &arena, &["network", "startwrt", "dhcp"])
             .await
             .unwrap();
 
@@ -8115,7 +8684,8 @@ config dhcp 'guest'
                 vlan_tag: 1,
             },
             gateway_ip: Ipv4Addr::new(192, 168, 1, 1),
-            outbound: "wg0".into(),
+            outbound: Some("wg0".into()),
+            gateway: String::new(),
             lan_access: LanAccess::All,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -8132,7 +8702,8 @@ config dhcp 'guest'
                 vlan_tag: 101,
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wg0".into(),
+            outbound: Some("wg0".into()),
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -8179,7 +8750,8 @@ config dhcp 'guest'
                 vlan_tag: tag,
             },
             gateway_ip: Ipv4Addr::new(192, 168, 102, 1),
-            outbound: "wan".into(),
+            outbound: None,
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -8228,6 +8800,60 @@ config dhcp 'guest'
         )
         .unwrap_err();
         assert_eq!(err.kind, ErrorKind::DuplicateVlanTag);
+    }
+
+    #[tokio::test]
+    async fn the_first_filter_keeps_a_tagged_lan_tagged_on_its_ports() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        let network = std::fs::read_to_string(dir.path().join("network"))
+            .unwrap()
+            .replace(
+                "config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '99'\n\n",
+                "",
+            )
+            .replace(
+                "config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '101'\n\n",
+                "",
+            );
+        assert!(
+            !network.contains("bridge-vlan"),
+            "fixture must start without VLAN filtering"
+        );
+        std::fs::write(dir.path().join("network"), network).unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(
+            ctx.uci_root(),
+            &arena,
+            &["startwrt", "network", "firewall", "dhcp", "wireless"],
+        )
+        .await
+        .unwrap();
+
+        for (interface, subnet) in [("third", 102), ("fourth", 103)] {
+            let mut profile = profile_with_tag(None);
+            profile.id.fullname = Some(interface.into());
+            profile.gateway_ip = Ipv4Addr::new(192, 168, subnet, 1);
+            let id =
+                create_config(ctx.clone(), &mut cfgs, &profile, Some(interface.into())).unwrap();
+            let vlan = cfgs["network"]
+                .sections
+                .iter()
+                .filter_map(|section| section.get::<NetworkBridgeVlan>().ok())
+                .find(|vlan| vlan.vlan == id.vlan_tag)
+                .unwrap();
+            assert!(vlan.ports.is_empty(), "{interface}");
+        }
+        let network = cfgs["network"].dump_str();
+        let admin = network
+            .split("config ")
+            .find(|section| {
+                section.starts_with("bridge-vlan") && section.contains("option vlan '99'")
+            })
+            .unwrap();
+        assert!(admin.contains("list ports 'eth0:t'"), "{network}");
+        assert!(network.contains("option device 'br-lan.99'"), "{network}");
     }
 
     #[tokio::test]
@@ -8297,7 +8923,8 @@ config dhcp 'guest'
                 vlan_tag: None,
             },
             gateway_ip: Ipv4Addr::new(192, 168, 102, 1),
-            outbound: "wan".into(),
+            outbound: None,
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -8413,7 +9040,8 @@ config dhcp 'guest'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wan".into(),
+            outbound: None,
+            gateway: String::new(),
             lan_access: LanAccess::All,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -8430,7 +9058,8 @@ config dhcp 'guest'
                 vlan_tag: None,
             },
             gateway_ip: Ipv4Addr::new(192, 168, 102, 1),
-            outbound: "wan".into(),
+            outbound: None,
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -8492,7 +9121,8 @@ config dhcp 'guest'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wan".into(),
+            outbound: None,
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -8517,7 +9147,8 @@ config dhcp 'guest'
                 vlan_tag: None,
             },
             gateway_ip: Ipv4Addr::new(192, 168, 102, 1),
-            outbound: "wan".into(),
+            outbound: None,
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -8911,7 +9542,8 @@ config dhcp 'guest'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: outbound.into(),
+            outbound: (outbound != DEFAULT_WAN_ZONE).then(|| outbound.into()),
+            gateway: String::new(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override,
@@ -9386,6 +10018,35 @@ config forwarding
         let forwardings = forwardings(&cfgs);
         assert!(!forwardings.contains(&("lan".into(), "wan".into())));
         assert!(forwardings.contains(&("vlan_guest".into(), "wan".into())));
+    }
+
+    #[tokio::test]
+    async fn profile_save_rejects_a_firewall_name_held_by_another_section_type() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        append(
+            dir.path(),
+            "firewall",
+            "\nconfig redirect 'profile_guest_wan_reject'\n\toption name 'Mine'\n\toption src 'lan'\n\toption target 'DNAT'\n",
+        );
+        let arena = Arena::new();
+        let mut cfgs = parse_all(
+            ctx.uci_root(),
+            &arena,
+            &["startwrt", "network", "firewall", "dhcp"],
+        )
+        .await
+        .unwrap();
+
+        let error =
+            set_config(ctx.clone(), &mut cfgs, &whitelisted_guest(&["1.1.1.1/32"])).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Duplicate);
+        assert!(
+            error.to_string().contains("profile_guest_wan_reject"),
+            "{error}"
+        );
     }
 
     #[tokio::test]

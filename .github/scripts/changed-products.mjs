@@ -130,6 +130,22 @@ export const OS_IMAGE_PATHS = [
   '.github/actions/setup-build/**',
 ]
 
+// The StartWRT OpenWrt packages' inputs beyond the Rust and web sources: a pull request touching one also builds the packages.
+export const WRT_APK_PATHS = [
+  'projects/start-wrt/build/build-rust.sh',
+  'projects/start-wrt/build/builder-alias.sh',
+  'projects/start-wrt/package/**',
+  'projects/start-wrt/backend/files/**',
+  'projects/start-wrt/backend/hotplug/**',
+  'projects/start-wrt/backend/nftables/**',
+  'projects/start-wrt/build/build-apk.sh',
+  'projects/start-wrt/build/openwrt-sdk-version',
+  'projects/start-wrt/build/openwrt-version',
+  'projects/start-wrt/build.mk',
+  '.github/workflows/start-wrt.yaml',
+  '.github/actions/setup-build/**',
+]
+
 // A change to the workflow that builds a product, or to how it classifies, rebuilds the product.
 function workflowInputs(workflow) {
   return [
@@ -189,7 +205,7 @@ export function productsOf(workflow) {
   )
 }
 
-// The products, and whether the StartOS images, that the changed paths rebuild.
+// The products, and whether the StartOS images and StartWRT packages, that the changed paths rebuild.
 export function classify(paths, event, workflow) {
   const affected = productsOf(workflow).filter(product => {
     const { workflow: builder, paths: inputs, release } = PRODUCTS[product]
@@ -203,13 +219,17 @@ export function classify(paths, event, workflow) {
   const osImage =
     affected.includes('start-os') &&
     paths.some(path => matches(OS_IMAGE_PATHS, path))
-  return { affected, osImage }
+  const wrtApk =
+    affected.includes('start-wrt') &&
+    paths.some(path => matches(WRT_APK_PATHS, path))
+  return { affected, osImage, wrtApk }
 }
 
-function output(products, { affected, osImage }) {
+function output(products, { affected, osImage, wrtApk }) {
   return [
     ...products.map(product => `${product}=${affected.includes(product)}`),
     `os-image=${osImage}`,
+    `wrt-apk=${wrtApk}`,
     `products=${affected.join(' ')}`,
   ].join('\n')
 }
@@ -243,6 +263,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
       output(products, {
         affected: products,
         osImage: products.includes('start-os'),
+        wrtApk: products.includes('start-wrt'),
       }),
     )
   } else {

@@ -75,7 +75,7 @@ Profil bezpieczeństwa, do którego dołączają urządzenia podłączone do por
 
 Przekazuje wybór profilu przełącznikowi zarządzalnemu podłączonemu do portu. Port przenosi każdy profil bezpieczeństwa jako tagowany VLAN, a o tym, do którego profilu należy każdy z portów przełącznika, decydują jego własne ustawienia – każdy, kto może zalogować się do przełącznika, ma więc dostęp do wszystkich profili. Ruch docierający do portu bez tagu VLAN nie uzyskuje dostępu. Niedostępne dla portów USB.
 
-Port delegowany wyświetla **Przełącznik zarządzalny**, a jego przycisk **Identyfikatory VLAN** pokazuje identyfikator VLAN każdego profilu. Skonfiguruj przełącznik z użyciem tych identyfikatorów; Admin to zawsze VLAN 1.
+Port delegowany wyświetla **Przełącznik zarządzalny**, a jego przycisk **Identyfikatory VLAN** pokazuje identyfikator VLAN każdego profilu. Skonfiguruj przełącznik z użyciem tych identyfikatorów.
 
 ### Zmień port WAN
 
@@ -183,6 +183,19 @@ IPv6 umożliwia bezpośrednią osiągalność Twoich urządzeń z internetu bez 
 Długość prefiksu określa rozmiar przestrzeni adresowej IPv6 Twojej sieci LAN. Wybierz wartość od /48 do /64, nie krótszą niż prefiks delegowany przez dostawcę. Podsumowanie pokazuje ten rozmiar jako **Delegowany prefiks** (**Brak**, gdy nie ma delegacji).
 
 Na przykład przy delegacji /56 możesz użyć /56, /60 lub /64 dla swojej sieci LAN; przy delegacji /64 użyj /64. Dla większości sieci domowych zalecany jest prefiks /64.`,
+  '/outbound-traffic': `## Ruch wychodzący
+
+Określa, jak router łączy się z Internetem na własne potrzeby, na przykład przy sprawdzaniu i pobieraniu aktualizacji. Profile z ustawieniem „Użyj bramy systemowej” korzystają z tej samej bramy.
+
+### Brama
+
+„WAN” to zwykłe połączenie internetowe. Wybierz VPN, aby wysyłać przez niego ten ruch, zarówno zapytania DNS, jak i połączenia. Jeśli VPN przestanie działać, ruch zostanie zatrzymany zamiast przejść przez WAN.
+
+Synchronizacja czasu i własne połączenie VPN z jego serwerem zawsze używają WAN, ponieważ VPN potrzebuje obu, zanim będzie mógł się połączyć.
+
+### DNS
+
+„Użyj DNS bramy” rozwiązuje nazwy przez serwery DNS wybranej bramy. „Statyczny” używa do trzech własnych serwerów do zapytań routera. Profile nigdy nie używają tych serwerów statycznych.`,
   '/outbound': `## Wychodzące VPN
 
 Wychodzące VPN kierują Twój ruch internetowy przez szyfrowane tunele do zdalnych serwerów, zwiększając prywatność i bezpieczeństwo.
@@ -203,7 +216,7 @@ Kieruj jeden VPN przez drugi w celu dodatkowej prywatności. Twój ruch przechod
 Prześlij plik konfiguracyjny WireGuard od swojego dostawcy VPN (Mullvad, ProtonVPN, IVPN itp.), aby utworzyć nowego klienta VPN.`,
   '/outbound/vpn': `## Wychodzące VPN
 
-<details><summary>Etykieta</summary> Przyjazna nazwa identyfikująca to połączenie VPN. Użyj czegoś opisowego, jak „Mullvad Szwecja” lub „Praca VPN”. </details> <details><summary>Łączy się przez</summary> Jak ten VPN dociera do własnego serwera VPN:<ul><li><b>Internet:</b> Bezpośrednio przez internet.</li><li><b>Inny VPN:</b> Przez tunel innego VPN, dla dodatkowej prywatności. Twój ruch jest szyfrowany wielokrotnie i przechodzi przez wiele serwerów, a następnie wychodzi do internetu z serwera tego VPN.</li></ul><b>Uwaga:</b> Łańcuchowanie VPN zwiększa opóźnienia i może zmniejszyć prędkości. </details> <details><summary>Serwery DNS</summary> Serwery, z którymi przez tunel łączą się profile kierowane przez tę sieć VPN, niemające własnych serwerów DNS. Pozostaw puste, aby używać własnych systemowych serwerów DNS przez tunel — lub, gdy system używa DNS dostawcy internetu, jego serwerów poza tunelem. </details> <details><summary>Ścieżka połączenia</summary> Pokazuje szyfrowane tunele, przez które przechodzi Twój ruch w drodze do internetu. Każdy tunel zaczyna się na routerze i kończy na swoim serwerze VPN. Gdy ten VPN łączy się przez inny, jego tunel biegnie wewnątrz tamtego: serwer tamtego VPN otwiera tunel zewnętrzny i przekazuje wewnętrzny do serwera tego VPN, skąd Twój ruch wychodzi do internetu.</details>`,
+<details><summary>Etykieta</summary> Przyjazna nazwa identyfikująca to połączenie VPN. Użyj czegoś opisowego, jak „Mullvad Szwecja” lub „Praca VPN”. </details> <details><summary>Łączy się przez</summary> Jak ten VPN dociera do własnego serwera VPN:<ul><li><b>Internet:</b> Bezpośrednio przez internet.</li><li><b>Inny VPN:</b> Przez tunel innego VPN, dla dodatkowej prywatności. Twój ruch jest szyfrowany wielokrotnie i przechodzi przez wiele serwerów, a następnie wychodzi do internetu z serwera tego VPN.</li></ul><b>Uwaga:</b> Łańcuchowanie VPN zwiększa opóźnienia i może zmniejszyć prędkości. </details> <details><summary>Serwery DNS</summary> Serwery, z którymi przez tunel łączą się profile kierowane przez tę sieć VPN, niemające własnych serwerów DNS. Pozostaw puste, aby używać własnych systemowych serwerów DNS przez tunel — lub, gdy system używa DNS dostawcy internetu, 1.1.1.1 (Cloudflare) przez tunel. </details> <details><summary>Ścieżka połączenia</summary> Pokazuje szyfrowane tunele, przez które przechodzi Twój ruch w drodze do internetu. Każdy tunel zaczyna się na routerze i kończy na swoim serwerze VPN. Gdy ten VPN łączy się przez inny, jego tunel biegnie wewnątrz tamtego: serwer tamtego VPN otwiera tunel zewnętrzny i przekazuje wewnętrzny do serwera tego VPN, skąd Twój ruch wychodzi do internetu.</details>`,
   '/outbound/dialog': `## Wychodzące VPN
 
 Klienci VPN tworzą wychodzące połączenie z serwerem VPN, umożliwiając urządzeniom wysyłanie i odbieranie danych tak, jakby były bezpośrednio połączone z siecią prywatną. Maskuje Twój adres IP, omija ograniczenia geograficzne i chroni poufne dane w publicznych sieciach Wi-Fi.
@@ -233,11 +246,11 @@ Opisowa nazwa profilu bezpieczeństwa, taka jak „Goście” lub „Urządzenia
 
 ### DNS
 
-Których serwerów DNS używają urządzenia w tym profilu — systemowych („System”), własnych niestandardowych serwerów profilu („Niestandardowe”) lub, w przypadku kierowania przez VPN, serwerów VPN („VPN”). „Zapasowy (1.1.1.1)” oznacza, że profil kierowany przez VPN nie ma własnych serwerów DNS ani serwerów VPN czy systemu, więc rozwiązuje nazwy przez tunel za pomocą 1.1.1.1 (Cloudflare).
+Których serwerów DNS używają urządzenia w tym profilu — serwerów WAN („WAN”), własnych serwerów profilu („Statyczny”) lub serwerów VPN („VPN”), gdy jego bramą jest VPN. „Zapasowy (1.1.1.1)” oznacza, że ani profil, ani jego VPN, ani WAN nie mają ustawionych serwerów, więc profil za VPN rozwiązuje nazwy przez tunel za pomocą 1.1.1.1 (Cloudflare).
 
 ### Wychodzący
 
-Jak ruch z tego profilu dociera do internetu — bezpośrednio („Bezpośredni”) lub przez jednego z Twoich klientów VPN (pokazanego z nazwy).
+Brama, przez którą ruch tego profilu dociera do Internetu — WAN lub jeden z klientów VPN (pokazany z nazwy). „(System)” oznacza, że profil korzysta z bramy systemowej ustawionej w sekcji Ruch wychodzący.
 
 ### Dostęp LAN
 
@@ -266,9 +279,9 @@ Kontroluje, z którymi innymi profilami ten profil może się komunikować w sie
 
 Gdy dostęp LAN jest ustawiony na „Biała lista”, włączenie tej opcji przyznaje również dostęp do wszelkich profili utworzonych w przyszłości — przydatne dla profili administracyjnych, które powinny mieć dostęp do wszystkich segmentów sieci.
 
-### Routing wychodzący
+### Brama
 
-Wybierz, jak ruch z tego profilu dociera do internetu. Wybierz „Bezpośredni” dla normalnego dostępu do internetu lub „VPN”, aby kierować cały ruch profilu przez jednego z Twoich klientów VPN.
+Co przenosi ruch internetowy tego profilu. „Użyj bramy systemowej” stosuje ustawienie ze strony Ruch wychodzący. Wybierz „WAN” lub VPN, aby nadać temu profilowi własną bramę. Jeśli wybrany VPN przestanie działać, ruch zostanie zatrzymany zamiast przejść przez WAN.
 
 ### Dostęp WAN
 
@@ -282,7 +295,7 @@ Ta sekcja jest wyłączona, gdy dostęp WAN jest ustawiony na „Brak” — int
 
 ### DNS
 
-Wybierz, czy ten profil używa systemowych serwerów DNS, czy własnych. Wybierz „Niestandardowe”, aby określić do trzech serwerów DNS, każdy z opcjonalnym szyfrowaniem DoH (DNS over HTTPS) dla bezpiecznych zapytań.`,
+„Użyj DNS bramy” rozwiązuje nazwy przez serwery DNS bramy tego profilu. Wybierz „Statyczny”, aby określić do trzech serwerów DNS, każdy z opcjonalnym szyfrowaniem DoH (DNS over HTTPS) dla bezpiecznych zapytań.`,
   '/profiles/blackout': `## Profile – Czasy wyłączenia
 
 Okno wyłączenia blokuje dostęp WAN (internetowy) dla wszystkich urządzeń w tym profilu w określonym okresie czasu. Poza oknami wyłączenia obowiązują normalne reguły dostępu WAN profilu.

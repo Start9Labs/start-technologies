@@ -75,7 +75,7 @@ El perfil de seguridad al que se unen los dispositivos conectados al puerto. Cam
 
 Delega la elección del perfil en un switch gestionado conectado al puerto. El puerto transporta cada perfil de seguridad como una VLAN etiquetada, y la configuración del propio switch decide a qué perfil pertenece cada uno de sus puertos, así que cualquiera que pueda iniciar sesión en el switch puede acceder a todos los perfiles. El tráfico que llega al puerto sin etiqueta VLAN no obtiene acceso. No disponible en puertos USB.
 
-Un puerto delegado muestra **Switch gestionado**, y su botón **IDs de VLAN** lista el ID de VLAN de cada perfil. Configura el switch con estos IDs; Admin es siempre la VLAN 1.
+Un puerto delegado muestra **Switch gestionado**, y su botón **IDs de VLAN** lista el ID de VLAN de cada perfil. Configura el switch con estos IDs.
 
 ### Cambiar puerto WAN
 
@@ -183,6 +183,19 @@ IPv6 permite que tus dispositivos sean directamente accesibles desde internet si
 La longitud de prefijo determina el tamaño del espacio de direcciones IPv6 de tu LAN. Elige un valor de /48 a /64, no más corto que el prefijo delegado por tu proveedor. El resumen muestra ese tamaño como **Prefijo delegado** (**Ninguno** si no hay delegación).
 
 Por ejemplo, con una delegación /56 puedes usar /56, /60 o /64 para tu LAN; con una delegación /64, usa /64. Se recomienda un prefijo /64 para la mayoría de las redes domésticas.`,
+  '/outbound-traffic': `## Tráfico saliente
+
+Elige cómo llega el router a internet para su propio tráfico, como la búsqueda y descarga de actualizaciones. Los perfiles con «Usar la puerta de enlace del sistema» siguen la misma puerta de enlace.
+
+### Puerta de enlace
+
+«WAN» es tu conexión normal a internet. Selecciona una VPN para enviar este tráfico a través de ella, tanto las consultas DNS como las conexiones. Si la VPN se cae, el tráfico se detiene en lugar de pasar a la WAN.
+
+La sincronización horaria y la conexión de la propia VPN con su servidor siempre usan la WAN, porque la VPN necesita ambas antes de poder conectarse.
+
+### DNS
+
+«Usar el DNS de la puerta de enlace» resuelve con los servidores DNS de la puerta de enlace seleccionada. «Estática» usa hasta tres servidores propios para las consultas del router. Los perfiles nunca usan estos servidores estáticos.`,
   '/outbound': `## VPN salientes
 
 Las VPN salientes enrutan tu tráfico de internet a través de túneles cifrados hacia servidores remotos, mejorando la privacidad y la seguridad.
@@ -203,7 +216,7 @@ Enruta una VPN a través de otra para mayor privacidad. Tu tráfico pasa por var
 Sube un archivo de configuración de WireGuard de tu proveedor de VPN (Mullvad, ProtonVPN, IVPN, etc.) para crear un nuevo cliente VPN.`,
   '/outbound/vpn': `## VPN salientes
 
-<details><summary>Etiqueta</summary> Un nombre amigable para identificar esta conexión VPN. Usa algo descriptivo como «Mullvad Suecia» o «VPN del trabajo». </details> <details><summary>Se conecta a través de</summary> Cómo llega esta VPN a su propio servidor VPN:<ul><li><b>Internet:</b> Directamente por internet.</li><li><b>Otra VPN:</b> A través del túnel de la otra VPN, para mayor privacidad. Tu tráfico se cifra varias veces y pasa por varios servidores; luego sale a internet desde el servidor de esta VPN.</li></ul><b>Nota:</b> Encadenar VPN aumenta la latencia y puede reducir las velocidades. </details> <details><summary>Servidores DNS</summary> Resolutores a los que acceden a través del túnel los perfiles enrutados por esta VPN sin servidores DNS propios. Déjelo en blanco para usar los servidores DNS personalizados del sistema a través del túnel o, si el sistema usa el DNS de su proveedor de Internet, los servidores de este fuera del túnel. </details> <details><summary>Ruta de conexión</summary> Muestra los túneles cifrados por los que viaja tu tráfico hasta internet. Cada túnel empieza en el router y termina en su servidor VPN. Cuando esta VPN se conecta a través de otra, su túnel va dentro del de la otra: el servidor de esa VPN abre el túnel exterior y pasa el interior al servidor de esta VPN, desde donde tu tráfico sale a internet.</details>`,
+<details><summary>Etiqueta</summary> Un nombre amigable para identificar esta conexión VPN. Usa algo descriptivo como «Mullvad Suecia» o «VPN del trabajo». </details> <details><summary>Se conecta a través de</summary> Cómo llega esta VPN a su propio servidor VPN:<ul><li><b>Internet:</b> Directamente por internet.</li><li><b>Otra VPN:</b> A través del túnel de la otra VPN, para mayor privacidad. Tu tráfico se cifra varias veces y pasa por varios servidores; luego sale a internet desde el servidor de esta VPN.</li></ul><b>Nota:</b> Encadenar VPN aumenta la latencia y puede reducir las velocidades. </details> <details><summary>Servidores DNS</summary> Resolutores a los que acceden a través del túnel los perfiles enrutados por esta VPN sin servidores DNS propios. Déjelo en blanco para usar los servidores DNS personalizados del sistema a través del túnel o, si el sistema usa el DNS de su proveedor de Internet, 1.1.1.1 (Cloudflare) también a través del túnel. </details> <details><summary>Ruta de conexión</summary> Muestra los túneles cifrados por los que viaja tu tráfico hasta internet. Cada túnel empieza en el router y termina en su servidor VPN. Cuando esta VPN se conecta a través de otra, su túnel va dentro del de la otra: el servidor de esa VPN abre el túnel exterior y pasa el interior al servidor de esta VPN, desde donde tu tráfico sale a internet.</details>`,
   '/outbound/dialog': `## VPN salientes
 
 Los clientes VPN crean una conexión saliente a un servidor VPN, permitiendo a los dispositivos enviar y recibir datos como si estuvieran conectados directamente a la red privada. Enmascara tu dirección IP, sortea restricciones geográficas y protege los datos sensibles en redes Wi-Fi públicas.
@@ -233,11 +246,11 @@ Un nombre descriptivo para el perfil de seguridad, como «Invitados» o «Dispos
 
 ### DNS
 
-Qué servidores DNS usan los dispositivos de este perfil: los del sistema («Sistema»), los servidores personalizados del propio perfil («Personalizado») o, cuando se enruta a través de una VPN, los de la VPN («VPN»). «Respaldo (1.1.1.1)» significa que un perfil enrutado por una VPN no tiene servidores DNS propios, de la VPN ni del sistema, por lo que resuelve a través del túnel con 1.1.1.1 (Cloudflare).
+Qué servidores DNS usan los dispositivos de este perfil: los de la WAN («WAN»), los propios del perfil («Estática») o los de la VPN («VPN») cuando su puerta de enlace es una VPN. «Respaldo (1.1.1.1)» significa que ni el perfil, ni su VPN, ni la WAN tienen servidores definidos, por lo que un perfil con VPN resuelve a través del túnel con 1.1.1.1 (Cloudflare).
 
 ### Saliente
 
-Cómo alcanza internet el tráfico de este perfil: directamente («Directo») o a través de uno de tus clientes VPN (mostrado por su nombre).
+La puerta de enlace que lleva el tráfico de este perfil a internet: la WAN o uno de tus clientes VPN (mostrado por su nombre). «(Sistema)» significa que el perfil sigue la puerta de enlace del sistema, definida en Tráfico saliente.
 
 ### Acceso LAN
 
@@ -266,9 +279,9 @@ Controla con qué otros perfiles puede comunicarse este perfil en la red local. 
 
 Cuando el acceso LAN está configurado como «Lista blanca», activar esta opción concede también acceso a cualquier perfil creado en el futuro: útil para perfiles de administrador que deben alcanzar todos los segmentos de la red.
 
-### Enrutamiento saliente
+### Puerta de enlace
 
-Elige cómo alcanza internet el tráfico de este perfil. Selecciona «Directo» para acceso normal a internet, o «VPN» para enrutar todo el tráfico del perfil a través de uno de tus clientes VPN.
+Qué lleva el tráfico de internet de este perfil. «Usar la puerta de enlace del sistema» sigue la página Tráfico saliente. Selecciona «WAN» o una VPN para dar a este perfil su propia puerta de enlace. Si una VPN seleccionada se cae, el tráfico se detiene en lugar de pasar a la WAN.
 
 ### Acceso WAN
 
@@ -282,7 +295,7 @@ Esta sección se desactiva cuando el acceso WAN está configurado como «Ninguno
 
 ### DNS
 
-Elige si este perfil usa los servidores DNS del sistema o los suyos propios. Selecciona «Personalizado» para especificar hasta tres servidores DNS, cada uno con cifrado DoH (DNS over HTTPS) opcional para búsquedas seguras.`,
+«Usar el DNS de la puerta de enlace» resuelve con los servidores DNS de la puerta de enlace de este perfil. Selecciona «Estática» para especificar hasta tres servidores DNS, cada uno con cifrado DoH (DNS over HTTPS) opcional para búsquedas seguras.`,
   '/profiles/blackout': `## Perfiles – Apagados
 
 Un apagado bloquea el acceso WAN (internet) para todos los dispositivos de este perfil durante el periodo de tiempo especificado. Las reglas normales de acceso WAN del perfil se aplican fuera de los apagados.

@@ -971,12 +971,7 @@ pub async fn dns_set<C: CtrlContext>(
     let mut retries = 4;
     loop {
         let arena = Arena::new();
-        let mut cfgs = parse_all(
-            ctx.uci_root(),
-            &arena,
-            &["startwrt", "network", "dhcp", "firewall"],
-        )
-        .await?;
+        let mut cfgs = parse_all(ctx.uci_root(), &arena, profiles::DNS_FORWARDING_CONFIGS).await?;
 
         cfgs["startwrt"]
             .sections

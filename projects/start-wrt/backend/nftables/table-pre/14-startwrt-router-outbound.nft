@@ -1,0 +1,27 @@
+# Marks the connections the router itself opens towards the WAN. The ip rules in
+# `outbound.rs` send marked packets to the system gateway's VPN and refuse them
+# while it is down. Without those rules the mark has no effect.
+#
+# `meta skuid` matches only packets of a userspace socket. WireGuard's own
+# packets come from the kernel and keep following the main table.
+#
+# Group 453 is OpenWrt's `dnsmasq`, which SmartDNS also runs under. Both bind the
+# queries of a VPN to its interface, and their other queries belong to the WAN.
+#
+# Ports 67 and 547 renew the WAN's own leases. Port 123 sets the clock, which a
+# tunnel needs before it can come up.
+
+chain startwrt_router_outbound {
+	type route hook output priority mangle; policy accept;
+
+	meta mark != 0x0 return
+	oifname { "lo", "br-lan*", "wg_*" } return
+	ct direction reply return
+	fib daddr type != unicast return
+
+	ct state new meta skgid 453 return
+	ct state new udp dport { 67, 123, 547 } return
+	ct state new meta skuid >= 0 ct mark set ct mark or 0x100
+
+	ct mark and 0x100 == 0x100 meta mark set meta mark or 0x100
+}

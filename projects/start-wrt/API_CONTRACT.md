@@ -262,7 +262,11 @@ A typed response stream (the web UI) receives `FullProgress` items and a null fi
 result, or the update's error; `progress` is then null. Other callers receive a GUID
 for WebSocket progress streaming. Canceling observation does not cancel an accepted
 update, and revoking the requesting key ends observation. Refused on a package
-install (§ 19).
+install (§ 19). While a `system.update` request is checking for, downloading,
+verifying or applying an update, another `system.update` is refused
+(`InvalidRequest`) until the first returns without an update or its update fails.
+A mirror that cannot be reached within 30 seconds, or does not answer within 60, is
+skipped for the asset's next URL; a download that stops sending for 60 seconds fails.
 
 ```rust
 // Request:
@@ -860,19 +864,25 @@ struct EthernetSetResult {
     leaving_profile: Vec<DeviceLeavingProfile>,
 }
 // Backend: detects ports changing profile and finds their devices via the
-// bridge FDB. A preview applies nothing and returns the devices that have a
-// reservation or published port for a port's old profile. A change keeps both:
-// they apply again when the device returns to that profile. Otherwise it
-// applies the bridge-VLAN/WAN update, then reloads network + firewall.
+// bridge FDB. A preview runs the save's configuration validation without
+// applying the layout and returns the devices that have a reservation or
+// published port for a port's old profile. Both apply again when the device
+// returns to that profile. A save writes the bridge-VLAN/WAN update, then
+// reloads network + firewall. A successful preview does not rule out a write
+// error.
 // A recorded USB port the request omits keeps its profile; a USB port as
 // `wan_port` fails with InvalidValue.
 //
 // Trunks: a port with `trunk: true` joins every profile's bridge VLAN tagged,
-// including Admin's, and a profile created later joins it too. A trunk turns
-// on bridge VLAN filtering even when Admin is the only profile. A port becoming
-// a trunk is not a profile change (its devices keep the VLAN the switch gives
-// them); a trunk returning to a profile is, and the preview places each device
-// behind it in the VLAN the switch tagged it with.
+// including Admin's, and a profile created later joins it too. Carrying the
+// inherited Admin VLAN tagged does not delegate a port. Unassigned ports keep
+// that tagging; an explicit profile assignment makes the port untagged. On a
+// bridge without VLAN filtering every port is Admin's, and assigning one to
+// Admin writes no bridge VLAN.
+// A trunk turns on bridge VLAN filtering even when Admin is the only profile.
+// A port becoming a trunk is not a profile change (its devices keep the VLAN
+// the switch gives them); a trunk returning to a profile is, and the preview
+// places each device behind it in the VLAN the switch tagged it with.
 // Errors: `InvalidTrunkPort` (1027) for a trunk with a profile, on the WAN
 // port, or on a USB port.
 ```
@@ -1484,8 +1494,11 @@ struct OutboundVpn {
     /// "Internet" or another VPN's label (for chaining)
     target: String,
     enabled: bool,
-    /// Which security profiles route through this VPN
+    /// The profiles whose traffic this VPN carries, those that follow the
+    /// system gateway included
     used_by: Vec<String>,
+    /// Whether this VPN is the system gateway (`outbound.get`)
+    used_by_router: bool,
     /// True when the WG config supplied at least one IPv6 `Address`. Non-admin
     /// profiles pointed at an outbound VPN with `supports_ipv6 == false` get
     /// IPv6 disabled (RA/DHCPv6) to avoid leaking around the tunnel. The admin
@@ -1651,8 +1664,8 @@ struct OutboundVpnDeleteRequest {
 }
 // Response: null
 // Backend: removes UCI interface+peer sections and reloads network. Fails with
-// VpnHasDependents while another VPN chains through it; profiles routed through
-// it revert to `wan`.
+// VpnHasDependents while another VPN chains through it, and with VpnInUse (1029)
+// while it carries the router's or a profile's traffic.
 ```
 
 ### `vpn-client.set-enabled`
@@ -1666,8 +1679,44 @@ struct OutboundVpnSetEnabledRequest {
 // Response: null
 // Backend: sets/clears UCI disabled flag, brings the WG interface up/down, and
 // reloads network. Disabling fails with VpnHasDependents while another VPN
-// chains through it, and reverts profiles routed through it to `wan`.
+// chains through it, and with VpnInUse while it carries the router's or a
+// profile's traffic.
 ```
+
+### `outbound.get`
+
+```rust
+// Request: {}
+
+#[derive(Serialize, Deserialize)]
+struct SystemOutbound {
+    /// "wan" or an outbound VPN's interface. Carries the router's own
+    /// connections and those of every profile whose `outbound` is null.
+    gateway: String,
+    /// Servers for the router's own lookups, reached through `gateway`. Empty
+    /// uses the gateway's DNS. Profiles never use them.
+    dns: Vec<DnsServer>,
+}
+// Response: SystemOutbound
+```
+
+### `outbound.set`
+
+```rust
+// Request: SystemOutbound
+// Response: null
+// Errors: NotFound for an unknown gateway, VpnDisabled for a disabled VPN.
+// Backend: stores `startwrt.system_outbound`, reapplies every profile that
+// follows it, and rewrites the router's policy rules (`router_outbound_*`) and
+// DNS forwarding. An nftables chain marks the connections the router's own
+// programs open; the rules send marked packets to the VPN's routing table and
+// refuse them while the VPN is down. Time sync, the lookups of its servers, a
+// VPN's own packets, and the lookup of the server of a VPN that connects over
+// the WAN always use the WAN.
+```
+
+A profile stores a pinned WAN as `outbound 'direct'`. An absent `outbound`, or the
+`wan` that releases before 1.6.0 stored, follows the system gateway.
 
 ---
 
@@ -1842,6 +1891,8 @@ struct Wifi {
     passwords: Vec<Password>,
 }
 // Response: Wifi
+// A router whose wireless config declares no radio has no radios, no passwords
+// and an empty `ssid`. A radio without an access point is `CorruptedWifi`.
 ```
 
 ### `wifi.set`
@@ -1866,11 +1917,15 @@ struct WifiSetResult {
     /// `DeviceLeavingProfile` (see ethernet.set).
     leaving_profile: Vec<DeviceLeavingProfile>,  // `leavingProfile`
 }
+// A router without a radio refuses every request, preview included, with
+// `InvalidRequest` before anything is written.
 // Backend: a profile losing its last WiFi password is "vacated"; its WiFi devices
 // (matched by current profile, since per-SSID mapping isn't available) move off
-// that subnet. A preview applies nothing and returns those with a reservation or
-// published port for the vacated profile. A change keeps both: they apply again
-// when the device returns to that profile.
+// that subnet. A preview runs the save's configuration validation without
+// applying the settings and returns those with a reservation or published port
+// for the vacated profile. Both apply again when the device returns to that
+// profile. Saving can still fail while writing the configuration or reloading
+// Wi-Fi.
 // A `country` the regulatory database does not define is rejected with
 // `InvalidValue` before anything is written; codes are upper-case, as in the
 // database, so `us` is rejected. `null` clears it and returns the radios to the
@@ -2059,8 +2114,10 @@ struct Profile<ProfileId> {
     interface: String,
     vlan_tag: u16,
     gateway_ip: String,
-    /// "wan" for default WAN, or outbound VPN interface name
-    outbound: String,
+    /// "wan", an outbound VPN's interface, or null for the system gateway
+    outbound: Option<String>,
+    /// "wan" or the outbound VPN that carries the profile's traffic
+    gateway: String,
     lan_access: LanAccess<ProfileId>,
     wan_access: WanAccess,
     access_to_new_profiles: bool,
@@ -2089,7 +2146,11 @@ struct Profile<ProfileIdOpt> {
     interface: Option<String>,
     vlan_tag: Option<u16>,
     gateway_ip: String,
-    outbound: String,
+    /// "wan", an outbound VPN's interface, or null for the system gateway
+    outbound: Option<String>,
+    /// Ignored
+    #[serde(default)]
+    gateway: String,
     lan_access: LanAccess<ProfileIdOpt>,
     wan_access: WanAccess,
     access_to_new_profiles: bool,
@@ -2103,7 +2164,7 @@ struct Profile<ProfileIdOpt> {
 // Response: ProfileId
 // Errors: `ReservedVlanTag` (1028) for a vlan_tag of 0 or 4095 and above,
 //   `DuplicateVlanTag` for one another profile holds, Admin's included.
-// Validation: the Subnet rules below. outbound must be "wan" or an outbound VPN that vpn-client.list reports as
+// Validation: the Subnet rules below. outbound must be null, "wan", or an outbound VPN that vpn-client.list reports as
 //   enabled: an unknown interface (or one that is a VPN server rather than a
 //   client) is ErrorKind::NotFound, a disabled one ErrorKind::VpnDisabled.
 //   A disabled VPN's tunnel never comes up, so routing a profile through it
@@ -2595,7 +2656,15 @@ session (the router's root password), and a StartWRT firmware image refuses both
 with `InvalidRequest`. Neither has a CLI subcommand of its own: `startwrt-cli
 adopt [--dry-run] [--resolve-conflicts]` runs the same adopt in its own process,
 then restarts the daemon. Guest mode keeps LuCI on plain HTTP; adoption turns on
-the HTTP→HTTPS redirect. For the LuCI proxy, the package enforces uhttpd's RFC1918
+the HTTP→HTTPS redirect. A LAN on a VLAN of `br-lan` stays there, and the Admin
+profile records that VLAN's ID. When filtering starts on an unfiltered bridge,
+unassigned ports keep carrying the tagged Admin VLAN without being delegated.
+Correcting that record on an already adopted router preserves existing VPN
+routing tables and issued peer addresses. Explicit tagged Admin Wi-Fi passwords
+follow the corrected tag together with the mappings they select; default
+passwords and unrelated, shared or ambiguous bindings stay unchanged. Live
+netifd reloads the bindings before the corrected Admin tag is saved, without
+forcing radios on. For the LuCI proxy, the package enforces uhttpd's RFC1918
 filter against the original connection addresses.
 
 ### `adopt.status`
@@ -2779,6 +2848,8 @@ The daemon (`backend/ctrl/src/bins/daemon.rs`) also serves:
 | `published-ports.reconcile`         | Published Ports | Internal, hotplug           |
 | `published-ports.wan-changed`       | Published Ports | Internal, hotplug           |
 | `published-ports.sync-hairpin`      | Published Ports | Internal, WAN-schedule cron |
+| `outbound.get`                      | Outbound        |                             |
+| `outbound.set`                      | Outbound        |                             |
 | `vpn-client.list`                   | Outbound VPN    |                             |
 | `vpn-client.create`                 | Outbound VPN    |                             |
 | `vpn-client.update`                 | Outbound VPN    |                             |

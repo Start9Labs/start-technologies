@@ -545,8 +545,8 @@ pub async fn ipv6_set<C: CtrlContext>(
         let mut profile_ipv6_map: HashMap<String, bool> = HashMap::new();
         for section in &cfgs["startwrt"].sections {
             if let Ok(p) = section.get::<profiles::UciProfile>() {
-                let outbound = p.outbound.unwrap_or_else(|| "wan".to_string());
-                let has_ipv6 = ipv6_requested && profiles::outbound_supports_ipv6(&cfgs, &outbound);
+                let gateway = p.gateway(&cfgs["startwrt"]);
+                let has_ipv6 = ipv6_requested && profiles::outbound_supports_ipv6(&cfgs, &gateway);
                 profile_ipv6_map.insert(p.interface.clone(), has_ipv6);
             }
         }

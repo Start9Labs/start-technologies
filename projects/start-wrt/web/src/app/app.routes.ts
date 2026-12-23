@@ -49,6 +49,10 @@ export const routes: Routes = [
             loadChildren: () => import('./routes/wifi'),
           },
           {
+            path: 'outbound-traffic',
+            loadComponent: () => import('./routes/outbound-traffic'),
+          },
+          {
             path: 'outbound',
             loadChildren: () => import('./routes/outbound'),
           },

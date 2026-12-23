@@ -1,19 +1,12 @@
 import { Component, effect, inject } from '@angular/core'
 import { toSignal } from '@angular/core/rxjs-interop'
 import { NonNullableFormBuilder, ReactiveFormsModule } from '@angular/forms'
-import { TuiAnimated, tuiMarkControlAsTouchedAndValidate } from '@taiga-ui/cdk'
-import {
-  TuiError,
-  TuiInput,
-  TuiLabel,
-  TuiRadio,
-  TuiTextfield,
-  TuiTitle,
-} from '@taiga-ui/core'
+import { tuiMarkControlAsTouchedAndValidate } from '@taiga-ui/cdk'
+import { TuiTitle } from '@taiga-ui/core'
 import { provideTranslatedValidationErrors } from 'src/app/i18n/validation-errors'
-import { TuiSwitch } from '@taiga-ui/kit'
-import { TuiElasticContainer, TuiHeader } from '@taiga-ui/layout'
+import { TuiHeader } from '@taiga-ui/layout'
 import { startWith } from 'rxjs'
+import { DnsFields } from 'src/app/components/dns-fields'
 import { Footer } from 'src/app/components/footer'
 import { Form } from 'src/app/components/form'
 import {
@@ -23,13 +16,11 @@ import {
 import { CustomValidators } from 'src/app/utils/validators'
 import { DnsService } from './service'
 import {
-  DNS_LABELS,
-  DNS_MODES,
   DNS_VALIDATION_ERRORS,
   DnsForm,
   getDnsForm,
   updateDnsValidators,
-} from './utils'
+} from 'src/app/utils/dns-form'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 
 @Component({
@@ -43,42 +34,7 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
       (reset.prevent)="form.reset(service.data())"
       (ngSubmit)="onSave()"
     >
-      <section>
-        @for (mode of dnsModes; track $index) {
-          <label tuiLabel>
-            <input
-              type="radio"
-              tuiRadio
-              formControlName="mode"
-              [value]="mode"
-            />
-            {{ labels[mode] | i18n }}{{ $first ? (' (Default)' | i18n) : '' }}
-          </label>
-        }
-      </section>
-      <tui-elastic-container>
-        @if (mode() === 'custom') {
-          @for (label of ['Primary', 'Secondary', 'Tertiary']; track $index) {
-            <section tuiAnimated>
-              <tui-textfield>
-                <label tuiLabel>
-                  {{ label | i18n }}{{ $first ? '' : (' (optional)' | i18n) }}
-                </label>
-                <input tuiInput [formControlName]="'custom' + ($index + 1)" />
-              </tui-textfield>
-              <label tuiLabel>
-                <input
-                  type="checkbox"
-                  tuiSwitch
-                  [formControlName]="'custom' + ($index + 1) + 'Tls'"
-                />
-                {{ 'Secure (DoH)' | i18n }}
-              </label>
-            </section>
-            <tui-error [formControlName]="'custom' + ($index + 1)" />
-          }
-        }
-      </tui-elastic-container>
+      <div [dnsFields]="labels" [mode]="mode()"></div>
       @if (service.data()) {
         <footer appFooter></footer>
       }
@@ -89,16 +45,9 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
     ReactiveFormsModule,
     TuiHeader,
     TuiTitle,
-    TuiTextfield,
-    TuiError,
-    TuiInput,
-    TuiLabel,
-    TuiRadio,
-    TuiSwitch,
+    DnsFields,
     Form,
     Footer,
-    TuiElasticContainer,
-    TuiAnimated,
     i18nPipe,
   ],
   providers: [
@@ -109,8 +58,7 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 export default class Dns {
   protected readonly builder = inject(NonNullableFormBuilder)
   protected readonly service = injectFormService<DnsForm>()
-  protected readonly labels = DNS_LABELS
-  protected readonly dnsModes = DNS_MODES
+  protected readonly labels = { isp: 'Get from ISP', custom: 'Custom' }
   protected readonly form = getDnsForm(this.builder, [CustomValidators.ipv4()])
   protected readonly mode = toSignal(
     this.form.controls.mode.valueChanges.pipe(
