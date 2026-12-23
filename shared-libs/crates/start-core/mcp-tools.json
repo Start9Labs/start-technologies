@@ -1188,7 +1188,7 @@
             "timestamp": { "type": "string" },
             "generation": {
               "type": "string",
-              "description": "Identifies the completed copy beneath the volume's encrypted `data` directory."
+              "description": "Names the folder holding the copy beneath the volume's encrypted `data` directory."
             }
           },
           "required": ["name", "timestamp", "generation"],

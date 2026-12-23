@@ -2,4 +2,4 @@
 release-notes: true
 ---
 
-- Repeat shared-volume backups can reuse files from the previous copy on the same target, reducing writes and the free space needed. Shared-volume backups and restores have no overall time limit.
+- Repeat shared-volume backups update the existing backup on the target, copying only new and changed files instead of the whole volume and no longer needing room for a second full copy. A backup that fails partway can leave that target's copy partly updated. Shared-volume backups and restores have no overall time limit.
