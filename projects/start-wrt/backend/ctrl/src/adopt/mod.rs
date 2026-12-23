@@ -17,7 +17,7 @@ use uciedit::{Arena, TypedSection};
 
 use crate::prelude::*;
 use crate::utils::DeserializeStdin;
-use crate::CtrlContext;
+use crate::{init_script_status, run_init_script, CtrlContext};
 
 pub const STATE_DIR: &str = "/etc/startwrt";
 
@@ -46,6 +46,8 @@ const SMARTDNS_AREA: &str = "smartdns";
 /// The SmartDNS configuration adoption replaced; the package's removal puts it back.
 const STOCK_SMARTDNS_CONF: &str = "smartdns.conf";
 const ADOPT_LOCK_PATH: &str = "/var/lock/startwrt-adopt.lock";
+/// Package removal starts before it clears the saved adoption flag.
+pub(crate) const REMOVING_MARKER: &str = "/tmp/startwrt.removing";
 /// Present from an apply's writes until its reloads finish; a reboot clears it.
 /// Names the widest scope still owed.
 const RELOAD_PENDING_PATH: &str = "/var/run/startwrt-adopt.reload";
@@ -967,23 +969,6 @@ async fn reload_services(report: &AdoptReport) -> Result<(), Error> {
     Ok(())
 }
 
-async fn init_script_status(init: &Path, arg: &str) -> Result<std::process::ExitStatus, Error> {
-    crate::run_quiet_async(tokio::process::Command::new(init).arg(arg))
-        .await
-        .with_ctx(|_| (ErrorKind::Network, format!("{} {arg}", init.display())))
-}
-
-async fn run_init_script(init: &Path, arg: &str) -> Result<(), Error> {
-    let status = init_script_status(init, arg).await?;
-    if !status.success() {
-        return Err(Error::new(
-            eyre!("{} {arg} failed: {status}", init.display()),
-            ErrorKind::Network,
-        ));
-    }
-    Ok(())
-}
-
 fn print_report(report: &AdoptReport, opts: Options) {
     for line in report_lines(report, opts) {
         println!("{line}");
@@ -1129,6 +1114,7 @@ pub(crate) async fn run_release_network() -> Result<(), Error> {
             ErrorKind::InvalidRequest,
         ));
     }
+    let _lock = crate::outbound::lock_policy().await?;
     let uci_root = Path::new("/etc/config");
     if !read_install(uci_root).await?.adopted
         && !Path::new(STATE_DIR)

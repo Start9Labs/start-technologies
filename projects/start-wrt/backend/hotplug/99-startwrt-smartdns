@@ -1,11 +1,8 @@
 #!/bin/sh
-# Restart SmartDNS when a device its upstreams bind to comes up, and give it the
-# ISP's servers when the WAN's change.
 CONF=/etc/smartdns/smartdns.conf
-case "$ACTION" in ifup|ifupdate) ;; *) exit 0 ;; esac
-case "$INTERFACE" in
-wan|wan6)
-    grep -q -- '-group isp' "$CONF" 2>/dev/null && startwrt-cli refresh-dns 2>/dev/null &
+case "$ACTION:$INTERFACE" in
+ifup:wan|ifup:wan6|ifupdate:wan|ifupdate:wan6|ifdown:wan|ifdown:wan6)
+    startwrt-cli refresh-dns 2>/dev/null &
     exit 0
     ;;
 esac

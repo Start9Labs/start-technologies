@@ -269,8 +269,8 @@ done
 /etc/init.d/uhttpd restart 2>/dev/null
 # A reinstall resumes the adopted configuration with StartWRT's state, identity and CA.
 if [ -n "$$adopted" ]; then
-	/usr/bin/startwrt-cli release-network || echo 'startwrt: could not release router network policy' >&2
 	touch $$removing
+	/usr/bin/startwrt-cli release-network || echo 'startwrt: could not release router network policy' >&2
 	# The next install saves the two files this removal put back.
 	rm -f $$snapshot/uhttpd $$snapshot/luci
 	sed -i '/^uhttpd /d; /^luci /d' $$snapshot/.manifest 2>/dev/null

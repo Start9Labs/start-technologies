@@ -4,21 +4,20 @@
 #
 # 0x100 marks the router's own traffic. 0x200 marks what must use the WAN's own
 # routes: WireGuard's packets, which keep the socket of the packet inside them and
-# get the mark from the interface `fwmark`; DHCP; NTP, which a tunnel needs before
-# it can come up; and SmartDNS, the only resolver that may ask the WAN's servers.
-# SmartDNS runs as root in OpenWrt's `dnsmasq` group (453), and dnsmasq itself
-# as that group's user.
+# get the mark from the interface `fwmark`; DHCP and NTP; and SmartDNS's WAN
+# upstream sockets, marked by the generated configuration.
 
 chain startwrt_router_outbound {
 	type route hook output priority mangle; policy accept;
 
+	# Stale forwarders cannot reach the WAN listener during a gateway change.
+	ip daddr 127.0.0.1 meta l4proto { tcp, udp } th dport 5300 drop
 	meta mark != 0x0 return
 	oifname { "lo", "br-lan*" } return
 	# Loopback is gone while the network restarts.
 	ip daddr 127.0.0.0/8 drop
 	ct direction reply return
 	fib daddr type != unicast return
-	meta skuid 0 meta skgid 453 meta mark set 0x200 return
 	udp dport { 67, 123, 547 } meta mark set 0x200 return
 	oifname "wg_*" return
 	ip daddr @router_outbound_local oifname != { $wan_devices, "startwrt-none" } return

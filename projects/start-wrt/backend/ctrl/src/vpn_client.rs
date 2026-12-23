@@ -2164,6 +2164,7 @@ pub(crate) fn rewrite_vpn_chain_routes(
     }
 
     let mut remarked = Vec::new();
+    let direct_wan = crate::outbound::direct_wan_fwmark();
     for client in &clients {
         let via = (client.target != "Internet")
             .then(|| client_by_label(cfgs, &client.target))
@@ -2171,7 +2172,7 @@ pub(crate) fn rewrite_vpn_chain_routes(
         let chain = via
             .and_then(|target| target.chain_id)
             .map(|id| format!("{:#x}", chain_mark(id)));
-        let fwmark = chain.as_deref().unwrap_or(crate::outbound::DIRECT_WAN_MARK);
+        let fwmark = chain.as_deref().unwrap_or(&direct_wan);
         for section in &mut cfgs["network"].sections {
             if section.name().as_deref() != Some(client.interface.as_str()) {
                 continue;
@@ -2188,7 +2189,7 @@ pub(crate) fn rewrite_vpn_chain_routes(
         let Some(name) = name.filter(|name| servers.contains(name)) else {
             continue;
         };
-        if set_interface_option(section, "fwmark", Some(crate::outbound::DIRECT_WAN_MARK)) {
+        if set_interface_option(section, "fwmark", Some(&direct_wan)) {
             remarked.push(name);
         }
     }
@@ -5618,8 +5619,8 @@ config wireguard_wg_inner 'inner_peer0'
         );
 
         assert_eq!(
-            interface_option(&cfgs, "wg_a", "fwmark").as_deref(),
-            Some(crate::outbound::DIRECT_WAN_MARK)
+            interface_option(&cfgs, "wg_a", "fwmark"),
+            Some(crate::outbound::direct_wan_fwmark())
         );
         assert_eq!(interface_option(&cfgs, "wg_a", "nohostroute"), None);
         assert_eq!(
@@ -5702,8 +5703,8 @@ config wireguard_wg_inner 'inner_peer0'
         assert!(section(&cfgs, "vcm_block_backup").is_some());
         assert!(section(&cfgs, "vcm6_block_backup").is_some());
         assert_eq!(
-            interface_option(&cfgs, "wg_c", "fwmark").as_deref(),
-            Some(crate::outbound::DIRECT_WAN_MARK)
+            interface_option(&cfgs, "wg_c", "fwmark"),
+            Some(crate::outbound::direct_wan_fwmark())
         );
         assert_eq!(interface_option(&cfgs, "wg_c", "nohostroute"), None);
 

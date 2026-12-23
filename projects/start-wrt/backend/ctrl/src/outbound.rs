@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use rpc_toolkit::{from_fn_async_local, HandlerExt, ParentHandler};
 use serde::{Deserialize, Serialize};
+use startos::util::FileLock;
 use tracing::instrument;
 use uciedit::openwrt::{FirewallZone, InterfaceProto, NetworkInterface, NetworkRule, NetworkRule6};
 use uciedit::{dump_all, parse_all, Arena, Config, Configs, Section, TypedSection};
@@ -27,12 +28,11 @@ const PINNED_WAN: &str = "direct";
 /// Set by `router-outbound.nft` on the router's own connections.
 const ROUTER_MARK: &str = "0x100/0x100";
 const UNMARKED: &str = "0x0/0xffffffff";
-/// Keeps direct WireGuard transport and bootstrap datagrams on WAN routing.
-pub(crate) const DIRECT_WAN_MARK: &str = "0x200";
+/// Keeps transport and resolver sockets out of the router's VPN fallback.
+pub(crate) const DIRECT_WAN_MARK: u32 = 0x200;
 /// Installed by the package and the image. fw4 skips a missing include.
 const NFT_PATH: &str = "/usr/share/startwrt/router-outbound.nft";
-/// Names the sections `rewrite_router_policy` owns. The prerm removes the
-/// firewall ones.
+/// Names the sections package removal detaches from netifd and fw4.
 const ROUTER_POLICY_PREFIX: &str = "router_outbound";
 /// The chain of `router-outbound.nft` that drops marked packets bound for the WAN.
 const DENY_CHAIN: &str = "startwrt_router_outbound_deny";
@@ -40,6 +40,15 @@ const DENY_CHAIN: &str = "startwrt_router_outbound_deny";
 const LOCAL_SET: &str = "router_outbound_local";
 /// After the main table (32766) and the default table (32767).
 const FALLBACK_PRIORITY: u32 = 32800;
+const POLICY_LOCK: &str = "/var/lock/startwrt-outbound.lock";
+
+pub(crate) fn direct_wan_fwmark() -> String {
+    format!("{DIRECT_WAN_MARK:#x}")
+}
+
+pub(crate) async fn lock_policy() -> Result<FileLock, Error> {
+    Ok(FileLock::new(POLICY_LOCK, true).await?)
+}
 
 #[derive(Debug, Default, TypedSection)]
 #[uci(ty = "system_outbound")]
@@ -330,9 +339,7 @@ enum Change {
     Dns,
 }
 
-/// Puts the protection of a VPN gateway in force before the gateway is saved. A
-/// saved VPN then never has router traffic on the WAN: a later failure leaves that
-/// traffic refused.
+/// Blocks router egress and stale WAN DNS forwards before the gateway is saved.
 async fn protect(uci_root: &Path) -> Result<(), Error> {
     let mut retries = 4;
     loop {
@@ -348,16 +355,15 @@ async fn protect(uci_root: &Path) -> Result<(), Error> {
         match dump_all(uci_root, cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => retries -= 1,
             Err(e) => return Err(e.into()),
-            Ok(()) => return reload_router_firewall(Some("")).await,
+            Ok(()) => return reload_router_firewall(true).await,
         }
     }
 }
 
 async fn activate(uci_root: &Path, change: Change) -> Result<(), Error> {
     let lookup = saved_lookup(uci_root).await?;
-    // SmartDNS may ask the WAN's servers, so its configuration changes first.
+    reload_router_firewall(lookup.is_some()).await?;
     dns::apply_smartdns_groups(dns::load_smartdns_groups(uci_root).await?).await?;
-    reload_router_firewall(lookup.as_deref()).await?;
     // A retry of a saved gateway must still install its missing routes.
     if change == Change::Gateway || !router_rules_match(lookup.as_deref()).await {
         profiles::reload_system_full().await?;
@@ -380,9 +386,9 @@ async fn saved_lookup(uci_root: &Path) -> Result<Option<String>, Error> {
 }
 
 /// Verifies the WAN deny before changing routes; fw4 can skip its include.
-async fn reload_router_firewall(lookup: Option<&str>) -> Result<(), Error> {
+async fn reload_router_firewall(deny_expected: bool) -> Result<(), Error> {
     crate::published_ports::reload_firewall_wait().await?;
-    if held_off_wan().await != lookup.is_some() {
+    if held_off_wan().await != deny_expected {
         return Err(inactive_policy());
     }
     Ok(())
@@ -391,10 +397,7 @@ async fn reload_router_firewall(lookup: Option<&str>) -> Result<(), Error> {
 /// netifd applies its rules after the reload command returns.
 async fn confirm_active(lookup: Option<&str>) -> Result<(), Error> {
     for _ in 0..40 {
-        if held_off_wan().await == lookup.is_some()
-            && router_rules_match(lookup).await
-            && !(lookup.is_some() && earlier_resolver_running().await)
-        {
+        if held_off_wan().await == lookup.is_some() && router_rules_match(lookup).await {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -416,15 +419,6 @@ async fn held_off_wan() -> bool {
         .output()
         .await
         .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains(" drop"))
-}
-
-/// Whether a SmartDNS from before the VPN was selected still answers from the WAN's
-/// servers.
-async fn earlier_resolver_running() -> bool {
-    let bound = format!("0100007F:{:04X} ", dns::SMARTDNS_SYSTEM_PORT);
-    tokio::fs::read_to_string("/proc/net/udp")
-        .await
-        .is_ok_and(|sockets| sockets.contains(&bound))
 }
 
 async fn router_rules_match(lookup: Option<&str>) -> bool {
@@ -467,6 +461,16 @@ fn rule_listing_matches(listing: &str, lookup: Option<&str>) -> bool {
 /// Restores the router's policy where the saved gateway lacks it, as after the
 /// package is reinstalled.
 pub async fn heal_router_policy<C: CtrlContext>(ctx: C) -> Result<(), Error> {
+    let _lock = if ctx.effectful() {
+        Some(lock_policy().await?)
+    } else {
+        None
+    };
+    repair_router_policy(&ctx).await
+}
+
+/// Effectful callers hold the policy lock through the reload.
+async fn repair_router_policy<C: CtrlContext>(ctx: &C) -> Result<(), Error> {
     let uci_root = ctx.uci_root();
     let changed = {
         let arena = Arena::new();
@@ -486,18 +490,9 @@ pub async fn heal_router_policy<C: CtrlContext>(ctx: C) -> Result<(), Error> {
         let lookup = saved_lookup(&uci_root).await?;
         let rules_match = router_rules_match(lookup.as_deref()).await;
         if changed || held_off_wan().await != lookup.is_some() || !rules_match {
-            reload_router_firewall(lookup.as_deref()).await?;
+            reload_router_firewall(lookup.is_some()).await?;
             if changed || !rules_match {
-                let status = crate::run_quiet_async(
-                    tokio::process::Command::new("/etc/init.d/network").arg("reload"),
-                )
-                .await?;
-                if !status.success() {
-                    return Err(Error::new(
-                        eyre!("network reload exited {status}"),
-                        ErrorKind::Network,
-                    ));
-                }
+                crate::run_init_script(Path::new("/etc/init.d/network"), "reload").await?;
             }
             confirm_active(lookup.as_deref()).await?;
         }
@@ -531,6 +526,11 @@ pub async fn set<C: CtrlContext>(
 }
 
 async fn apply<C: CtrlContext>(ctx: &C, req: &SystemOutbound) -> Result<(), Error> {
+    let _lock = if ctx.effectful() {
+        Some(lock_policy().await?)
+    } else {
+        None
+    };
     let uci_root = ctx.uci_root();
     if ctx.effectful() && req.gateway != DEFAULT_WAN_ZONE {
         {
@@ -566,9 +566,8 @@ async fn apply<C: CtrlContext>(ctx: &C, req: &SystemOutbound) -> Result<(), Erro
     Ok(())
 }
 
-/// Returns the live policy to the saved gateway's.
 async fn restore<C: CtrlContext>(ctx: &C) {
-    if let Err(e) = heal_router_policy(ctx.clone()).await {
+    if let Err(e) = repair_router_policy(ctx).await {
         tracing::error!("Failed to restore the router's outbound policy: {e}");
     }
 }
@@ -887,7 +886,18 @@ config timeserver 'ntp'
     #[test]
     fn bootstrap_datagrams_use_the_direct_wan_mark() {
         let script = include_str!("../../files/usr/share/startwrt/router-outbound.nft");
-        assert!(script.contains(&format!("meta mark set {DIRECT_WAN_MARK} return")));
+        assert!(script.contains(&format!("meta mark set {} return", direct_wan_fwmark())));
+    }
+
+    #[test]
+    fn vpn_protection_closes_the_previous_wan_dns_port_for_both_transports() {
+        let script = include_str!("../../files/usr/share/startwrt/router-outbound.nft");
+        let block = format!(
+            "ip daddr 127.0.0.1 meta l4proto {{ tcp, udp }} th dport {} drop",
+            dns::SMARTDNS_SYSTEM_PORT
+        );
+        let (before, _) = script.split_once("oifname { \"lo\"").unwrap();
+        assert!(before.contains(&block));
     }
 
     #[test]
@@ -950,7 +960,9 @@ config timeserver 'ntp'
             assert!(servers.iter().any(|s| s == server), "missing {server}");
         }
         let groups = dns::load_smartdns_groups(ctx.uci_root()).await.unwrap();
-        assert!(groups.iter().any(|g| g.name == "isp" && g.port == 5300));
+        assert!(groups.iter().any(|g| {
+            g.name == "isp" && g.port == 5300 && g.egress == dns::SmartDnsEgress::Unmarked
+        }));
     }
 
     #[tokio::test]
@@ -980,6 +992,18 @@ config timeserver 'ntp'
         choose(
             &ctx,
             SystemOutbound {
+                gateway: "wan".into(),
+                dns: dns.clone(),
+            },
+        )
+        .await;
+        let groups = dns::load_smartdns_groups(ctx.uci_root()).await.unwrap();
+        let conf = dns::generate_smartdns_conf(&groups);
+        assert!(!conf.contains("-set-mark"), "WAN-era sockets have no exemption");
+
+        choose(
+            &ctx,
+            SystemOutbound {
                 gateway: "wg_test".into(),
                 dns: dns.clone(),
             },
@@ -992,7 +1016,7 @@ config timeserver 'ntp'
         let names: Vec<&str> = groups.iter().map(|group| &*group.name).collect();
         assert_eq!(names, ["isp", "router"], "followers use the VPN's own DNS");
         assert_eq!(groups[1].port, 5299);
-        assert_eq!(groups[1].interface.as_deref(), Some("wg_test"));
+        assert_eq!(groups[1].egress, dns::SmartDnsEgress::Tunnel("wg_test".into()));
         assert!(text(&ctx.0, "dhcp").contains("10.2.0.1@wg_test"));
     }
 
@@ -1019,6 +1043,7 @@ config timeserver 'ntp'
         let groups = dns::load_smartdns_groups(ctx.uci_root()).await.unwrap();
         assert_eq!(groups[0].name, "isp");
         assert_eq!(groups[0].port, 5298);
+        assert_eq!(groups[0].egress, dns::SmartDnsEgress::WanOnly);
         assert!(groups.iter().all(|group| group.port != 5300));
     }
 

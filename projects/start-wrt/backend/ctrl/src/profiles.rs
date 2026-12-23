@@ -1436,18 +1436,7 @@ async fn reload_system_inner(restart_network: bool) -> Result<(), Error> {
         )
         .await;
     }
-    // odhcpd holds RA/DHCPv6 config in memory; restart so dhcp.*.ra_default
-    // (and other v6 advertisement changes) actually take effect.
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/odhcpd").arg("restart"))
-            .await;
-    dns::restart_smartdns().await;
-    if let Err(e) = crate::published_ports::reload_firewall_wait().await {
-        tracing::error!("Failed to reload the firewall: {e}");
-    }
-    let dnsmasq = crate::devices::reload_dnsmasq_checked().await;
-    reapply_schedules_after_reload().await;
-    dnsmasq
+    reload_network_dependents().await
 }
 
 /// Combined reload for operations that also need a WiFi restart (profile create/delete).
@@ -1483,18 +1472,19 @@ async fn reload_system_and_wifi_inner(restart_network: bool) -> Result<(), Error
     {
         tracing::warn!("WiFi restart failed: {e}");
     }
-    // odhcpd holds RA/DHCPv6 config in memory; restart so dhcp.*.ra_default
-    // (and other v6 advertisement changes) actually take effect.
+    reload_network_dependents().await
+}
+
+async fn reload_network_dependents() -> Result<(), Error> {
+    // odhcpd must see the updated DHCPv6 and RA settings.
     let _ =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/odhcpd").arg("restart"))
             .await;
-    dns::restart_smartdns().await;
-    if let Err(e) = crate::published_ports::reload_firewall_wait().await {
-        tracing::error!("Failed to reload the firewall: {e}");
-    }
+    let smartdns = dns::restart_smartdns().await;
+    let firewall = crate::published_ports::reload_firewall_wait().await;
     let dnsmasq = crate::devices::reload_dnsmasq_checked().await;
     reapply_schedules_after_reload().await;
-    dnsmasq
+    smartdns.and(firewall).and(dnsmasq)
 }
 
 /// Restores active WAN schedules after a firewall reload.
@@ -9556,7 +9546,7 @@ config dhcp 'guest'
         let servers = guest_dnsmasq_servers(&cfgs).expect("per-profile dnsmasq");
         assert!(servers.contains(&format!("127.0.0.1#{}", dns::smartdns_port_for_vlan(101))));
         let group = guest_group(&cfgs).expect("profile SmartDNS group");
-        assert_eq!(group.interface.as_deref(), Some("wg_v4"));
+        assert_eq!(group.egress, dns::SmartDnsEgress::Tunnel("wg_v4".into()));
         assert_eq!(group.servers, dns::fallback_dns_servers());
         let guest = get_config(ctx, &cfgs, guest_via("wg_v4", Vec::new()).id).unwrap();
         assert_eq!(guest.dns_source, "fallback");
@@ -9615,7 +9605,7 @@ config dhcp 'guest'
         let servers = guest_dnsmasq_servers(&cfgs).expect("per-profile dnsmasq");
         assert!(servers.contains(&format!("127.0.0.1#{}", dns::smartdns_port_for_vlan(101))));
         let group = guest_group(&cfgs).expect("profile SmartDNS group");
-        assert_eq!(group.interface.as_deref(), Some("wg_v4"));
+        assert_eq!(group.egress, dns::SmartDnsEgress::Tunnel("wg_v4".into()));
         assert_eq!(group.servers, vec![plain("1.1.1.1")]);
     }
 
@@ -9635,7 +9625,10 @@ config dhcp 'guest'
         .unwrap();
         set_config(ctx, &mut cfgs, &guest_via("wan", vec![plain("1.1.1.1")])).unwrap();
 
-        assert_eq!(guest_group(&cfgs).expect("profile group").interface, None);
+        assert_eq!(
+            guest_group(&cfgs).expect("profile group").egress,
+            dns::SmartDnsEgress::Unmarked
+        );
     }
 
     #[tokio::test]
@@ -9687,8 +9680,8 @@ config dhcp 'guest'
             .expect("startup installs the tunnel-bound system fallback")
             .contains(&"127.0.0.1#5401".to_string()));
         assert_eq!(
-            guest_group(&cfgs).unwrap().interface.as_deref(),
-            Some("wg_v4")
+            guest_group(&cfgs).unwrap().egress,
+            dns::SmartDnsEgress::Tunnel("wg_v4".into())
         );
 
         let modified = ["dhcp", "firewall", "network", "startwrt"].map(|name| {
@@ -9830,7 +9823,7 @@ config dhcp 'guest'
         assert!(servers.contains(&format!("127.0.0.1#{}", dns::smartdns_port_for_vlan(101))));
         assert!(!servers.contains(&format!("127.0.0.1#{}", dns::SMARTDNS_SYSTEM_PORT)));
         let group = guest_group(&cfgs).expect("profile SmartDNS group");
-        assert_eq!(group.interface.as_deref(), Some("wg_v4"));
+        assert_eq!(group.egress, dns::SmartDnsEgress::Tunnel("wg_v4".into()));
         assert_eq!(
             group.servers,
             vec![dns::DnsServer {
