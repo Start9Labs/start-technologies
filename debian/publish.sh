@@ -6,7 +6,8 @@
 #
 # Environment variables:
 #   GPG_PRIVATE_KEY  - Armored GPG private key (imported if set)
-#   GPG_KEY_ID       - GPG key ID for signing
+#   GPG_KEY_ID       - Primary key that signs, or a (sub)key spelled with a
+#                      trailing "!" to sign with exactly that key
 #   S3_ACCESS_KEY    - S3 access key
 #   S3_SECRET_KEY    - S3 secret key
 #   S3_ENDPOINT      - S3 endpoint (default: https://nyc3.digitaloceanspaces.com)
@@ -251,14 +252,36 @@ done
 )
 echo "Generated Release file"
 
+# GnuPG signs with a key's newest signing subkey unless the spec ends in "!".
+signing_key() {
+    case "$1" in
+        *!) printf '%s\n' "$1" ;;
+        *) gpg --batch --with-colons --list-secret-keys -- "$1" |
+            awk -F: '$1 == "fpr" { print $10 "!"; exit }' ;;
+    esac
+}
+
 # Sign if GPG key is available
 if [ -n "$GPG_KEY_ID" ]; then
+    SIGNING_KEY=$(signing_key "$GPG_KEY_ID")
+    if [ -z "$SIGNING_KEY" ]; then
+        echo "No secret key matches GPG_KEY_ID ${GPG_KEY_ID}" >&2
+        exit 1
+    fi
     (
         cd "$REPO_DIR/dists/${SUITE}"
-        gpg --default-key "$GPG_KEY_ID" --batch --yes --detach-sign -o Release.gpg Release
-        gpg --default-key "$GPG_KEY_ID" --batch --yes --clearsign -o InRelease Release
+        gpg --default-key "$SIGNING_KEY" --batch --yes --detach-sign -o Release.gpg Release
+        gpg --default-key "$SIGNING_KEY" --batch --yes --clearsign -o InRelease Release
     )
-    echo "Signed Release file with key ${GPG_KEY_ID}"
+    signed="$(mktemp -d)"
+    if ! "$REPO_ROOT/debian/verify-release.sh" "$KEYRING" "$REPO_DIR/dists/${SUITE}/InRelease" "$signed/Release" 2> "$signed/gpg.err"; then
+        echo "Refusing to publish: ${KEYRING} does not verify the new ${SUITE} InRelease" >&2
+        sed 's/^/  /' "$signed/gpg.err" >&2
+        rm -rf "$signed"
+        exit 1
+    fi
+    rm -rf "$signed"
+    echo "Signed Release file with key ${SIGNING_KEY}"
 else
     echo "Warning: GPG_KEY_ID not set, Release file is unsigned" >&2
 fi

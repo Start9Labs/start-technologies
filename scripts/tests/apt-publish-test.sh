@@ -165,4 +165,26 @@ publish "$A2" || { cat "$TMP/publish.log" >&2; fail 'retry of an interrupted pub
 grep -q 'pkg-a_2.0.0_amd64.deb' "$PACKAGES" || fail 'retry did not index the package'
 [ ! -e "$BUCKET/pool/main/p/pkg-a/pkg-a_1.0.0_amd64.deb" ] || fail 'retry kept the old version'
 
+signer() {
+    gpg --no-default-keyring --keyring "$1" --batch --status-fd 1 --verify "$BUCKET/dists/stable/InRelease" 2> /dev/null |
+        awk '$2 == "VALIDSIG" { print $3 }'
+}
+
+PRIMARY=$(gpg --batch --list-keys --with-colons | awk -F: '/^fpr/ { print $10; exit }')
+gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-add-key "$PRIMARY" nistp521/ecdsa sign never 2> /dev/null
+SUBKEY=$(gpg --batch --list-keys --with-colons | awk -F: '/^sub/ { s = 1 } s && /^fpr/ { print $10; exit }')
+[ -n "$SUBKEY" ] || fail 'test key has no signing subkey'
+
+publish "$B1" || { cat "$TMP/publish.log" >&2; fail 'publish after a signing subkey was added'; }
+[ "$(signer "$APT_KEYRING")" = "$PRIMARY" ] || fail 'a new signing subkey displaced the primary key'
+
+GPG_KEY_ID="$SUBKEY!" expect_refused 'signing key missing from the published keyring' "$B1"
+
+gpg --batch --quiet --export > "$TMP/keyring-with-subkey.gpg"
+GPG_KEY_ID="$SUBKEY!" APT_KEYRING="$TMP/keyring-with-subkey.gpg" publish "$B1" || {
+    cat "$TMP/publish.log" >&2
+    fail 'publish with an exact signing subkey'
+}
+[ "$(signer "$TMP/keyring-with-subkey.gpg")" = "$SUBKEY" ] || fail 'an exact signing subkey was not used'
+
 echo 'apt-publish-test: ok'
