@@ -17,8 +17,8 @@ StartWRT can be installed as a package on a router already running stock upstrea
 1.  Over SSH (`ssh root@192.168.1.1`), add Start9's package feed and its signing key, then install StartWRT:
 
     ```
-    wget -O /etc/apk/keys/startwrt.pem https://startwrt-images.nyc3.cdn.digitaloceanspaces.com/apk/stable/startwrt.pem
-    echo "https://startwrt-images.nyc3.cdn.digitaloceanspaces.com/apk/stable/$(cat /etc/apk/arch)/packages.adb" > /etc/apk/repositories.d/startwrt.list
+    wget -O /etc/apk/keys/startwrt.pem https://wrt.packages.start9.com/apk/stable/startwrt.pem
+    echo "https://wrt.packages.start9.com/apk/stable/$(cat /etc/apk/arch)/packages.adb" > /etc/apk/repositories.d/startwrt.list
     apk update
     apk add startwrt
     ```
@@ -163,8 +163,8 @@ Your configuration is preserved; the adopt step recognizes an already-adopted ro
 An OpenWrt `sysupgrade` keeps your configuration (the install lists StartWRT's state files in `/etc/sysupgrade.conf`) but **removes installed packages**, StartWRT included — this is how OpenWrt package management works on all squashfs devices. The kept configuration has LuCI listening only on the router itself, behind StartWRT, so until StartWRT is back the router has no web interface, and on an adopted router whose profiles use custom DNS servers, devices get no DNS answers. The upgrade removes Start9's feed and key with the package, so reinstall over SSH the same way as the [first install](#install):
 
 ```
-wget -O /etc/apk/keys/startwrt.pem https://startwrt-images.nyc3.cdn.digitaloceanspaces.com/apk/stable/startwrt.pem
-echo "https://startwrt-images.nyc3.cdn.digitaloceanspaces.com/apk/stable/$(cat /etc/apk/arch)/packages.adb" > /etc/apk/repositories.d/startwrt.list
+wget -O /etc/apk/keys/startwrt.pem https://wrt.packages.start9.com/apk/stable/startwrt.pem
+echo "https://wrt.packages.start9.com/apk/stable/$(cat /etc/apk/arch)/packages.adb" > /etc/apk/repositories.d/startwrt.list
 apk update
 apk add startwrt
 ```

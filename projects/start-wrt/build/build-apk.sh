@@ -7,6 +7,8 @@ set -eo pipefail
 #        Writes <OUT_PREFIX><architecture>.apk for each architecture.
 #        A relative STARTWRT_PREBUILT is taken from the repo root.
 #        STARTWRT_RELEASE and STARTWRT_FEED pass through to package/startwrt/Makefile.
+#        A package with a feed trusts the P-521 signing subkey of STARTWRT_FEED_KEYRING,
+#        taken from the repo root when relative.
 
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
@@ -54,12 +56,24 @@ if [ -z "$OUT_PREFIX" ]; then
 	echo "ERROR: OUT_PREFIX must name the destination path up to the architecture" >&2
 	exit 1
 fi
+case "$STARTWRT_FEED_KEYRING" in
+"" | /*) ;;
+*) STARTWRT_FEED_KEYRING="$ROOT/$STARTWRT_FEED_KEYRING" ;;
+esac
+if [ -n "$STARTWRT_FEED" ] && [ ! -f "$STARTWRT_FEED_KEYRING" ]; then
+	echo "ERROR: STARTWRT_FEED_KEYRING must name the keyring holding the feed's signing subkey" >&2
+	exit 1
+fi
 
 sdk_prepare
 
 # A package outside the SDK records its absolute path as the apk's origin.
 rm -rf "$SDK_ROOT/package/startwrt"
 cp -r "$ROOT/$PROJECT_DIR/package/startwrt" "$SDK_ROOT/package/startwrt"
+if [ -n "$STARTWRT_FEED" ]; then
+	node "$ROOT/$PROJECT_DIR/build/apk-key.mjs" public "$STARTWRT_FEED_KEYRING" \
+		>"$SDK_ROOT/package/startwrt/files/startwrt.pem"
+fi
 
 # The SDK's top-level make repackages every kernel module the package depends on.
 sdk_make() {

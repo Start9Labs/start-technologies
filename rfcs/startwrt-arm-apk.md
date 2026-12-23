@@ -223,6 +223,11 @@ No package trusts the CI key: a beta tester adds it. Packages from CI carry
 the run number as their release (`1.6.0-r<run>`), so a rebuilt version
 upgrades its predecessor.
 
+Decided 2026-12-23: the feed keys are the P-521 signing subkeys of
+Start9's apt keys, `apt/start9.gpg` for the stable feed and
+`apt/start9-alpha.gpg` for the beta one, and routers reach the feed under a
+Start9 hostname, `wrt.packages.start9.com`, rather than the CDN's.
+
 ### Docs + changelog
 
 New user-docs chapter: supported architectures, install/adopt semantics

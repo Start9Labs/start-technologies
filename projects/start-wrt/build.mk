@@ -106,16 +106,20 @@ $(STARTWRT_APK_BINS): $(call startwrt_musl_bin,%): $(STARTWRT_RUST_SRC) $(STARTW
 STARTWRT_APK_PREFIX := results/startwrt-$(STARTWRT_VERSION)-$(STARTWRT_SHORT_HASH)_
 STARTWRT_APKS := $(STARTWRT_APK_ARCHES:%=$(STARTWRT_APK_PREFIX)%.apk)
 # The signed feed these packages install and update from: what manage-release.sh
-# uploads to apk/stable/ in its STARTWRT_S3_BUCKET.
-STARTWRT_FEED_URL := https://startwrt-images.nyc3.cdn.digitaloceanspaces.com/apk/stable
+# uploads to apk/stable/ in its STARTWRT_S3_BUCKET, served under a Start9 hostname.
+STARTWRT_FEED_URL := https://wrt.packages.start9.com/apk/stable
+# Its signing key, and the one the packages trust, is this keyring's P-521 signing subkey.
+STARTWRT_FEED_KEYRING := apt/start9.gpg
 # CI numbers its builds, so a rebuilt version upgrades the build before it.
 STARTWRT_PKG_RELEASE ?= 1
 
 # The package labelled $(1), carrying the binary $(2), installing and updating from the feed $(3).
 define startwrt_apk
-$(STARTWRT_APK_PREFIX)$(1).apk: $(2) $(STARTWRT_PACKAGE_SRC) $(addprefix $(STARTWRT_DIR)/build/,build-apk.sh openwrt-sdk.sh openwrt-sdk-version)
+$(STARTWRT_APK_PREFIX)$(1).apk: $(2) $(STARTWRT_PACKAGE_SRC) $(addprefix $(STARTWRT_DIR)/build/,build-apk.sh openwrt-sdk.sh openwrt-sdk-version) \
+		$(if $(3),$(STARTWRT_FEED_KEYRING) $(STARTWRT_DIR)/build/apk-key.mjs)
 	STARTWRT_PREBUILT=$(2) STARTWRT_VERSION=$(STARTWRT_VERSION) \
 		STARTWRT_RELEASE=$(STARTWRT_PKG_RELEASE) STARTWRT_FEED=$(3) \
+		STARTWRT_FEED_KEYRING=$(if $(3),$(STARTWRT_FEED_KEYRING)) \
 		STARTWRT_PKGARCHES=$(1) OUT_PREFIX=$(STARTWRT_APK_PREFIX) \
 		./$(STARTWRT_DIR)/build/build-apk.sh
 endef

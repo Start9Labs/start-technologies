@@ -161,7 +161,7 @@ jobs:
       - name: Check the packages sign into a feed
         run: |
           key="$RUNNER_TEMP/throwaway.key.pem"
-          openssl ecparam -name prime256v1 -genkey -noout -out "$key"
+          openssl ecparam -name secp521r1 -genkey -noout -out "$key"
           projects/start-wrt/build/apk-feed.sh "$key" "$RUNNER_TEMP/feed" results/startwrt-*.apk
 
       # Mirrors build.mk's STARTWRT_APK_PREFIX: startwrt-<version>-<githash7>_<architecture>.apk.
@@ -322,6 +322,7 @@ jobs:
             /.prettierrc.json
             projects/start-wrt/backend/ctrl/Cargo.toml
             projects/start-wrt/build/
+            /apt/start9-alpha.gpg
             projects/start-wrt/release-notes/*
             projects/start-wrt/changelog/*
             scripts/
@@ -397,9 +398,10 @@ jobs:
           done
           exit "$status"
 
-      # The packages, signed with the CI key into the beta feed beside the stable one
-      # (build.mk's STARTWRT_FEED_URL). No package trusts that key; a beta tester
-      # adds it. manage-release.sh's `feed` signs releases with the production key.
+      # The packages, signed into the beta feed beside the stable one (build.mk's
+      # STARTWRT_FEED_URL) with the P-521 signing subkey of the alpha apt key,
+      # whose secret CI holds. No package trusts that key; a beta tester adds it.
+      # manage-release.sh's `feed` signs releases with the production key.
       - name: Download packages
         if: needs.apk.result == 'success'
         uses: actions/download-artifact@v8
@@ -418,16 +420,17 @@ jobs:
       - name: Publish the beta feed
         if: needs.apk.result == 'success'
         env:
-          APK_KEY: ${{ secrets.STARTWRT_APK_BETA_KEY }}
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
           FORCE_OVERWRITE: ${{ github.event.inputs.force-overwrite == 'true' }}
         run: |
-          if [ -z "$APK_KEY" ]; then
-            echo "::error::The STARTWRT_APK_BETA_KEY secret is unset."
+          if [ -z "$APT_GPG_PRIVATE_KEY" ]; then
+            echo "::error::The APT_GPG_PRIVATE_KEY secret is unset."
             exit 1
           fi
           key="$RUNNER_TEMP/startwrt-apk-beta.key.pem"
-          (umask 077; printf '%s\n' "$APK_KEY" > "$key")
           trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s\n' "$APT_GPG_PRIVATE_KEY" |
+            node projects/start-wrt/build/apk-key.mjs secret apt/start9-alpha.gpg > "$key")
           projects/start-wrt/build/apk-feed.sh "$key" "$RUNNER_TEMP/feed" packages/startwrt-*.apk
           scripts/s3-put-apk-feed.sh "$RUNNER_TEMP/feed" "$S3_BUCKET/apk/beta"
 

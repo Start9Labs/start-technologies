@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import {
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -12,6 +13,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { REPO } from './fixtures.mjs'
+import { openpgpKey } from './openpgp-fixture.mjs'
 
 const BUILD = 'abc1234'
 const RUN_SHA = BUILD + 'f'.repeat(33)
@@ -740,35 +742,38 @@ cmd_create_gh_release`,
   assert.ok(actions[3].includes('release-notes.json'), stderr)
 })
 
-// A key pair as openssl writes it, under the test's own directory.
-function keyPair(t, name) {
-  const dir = mkdtempSync(join(tmpdir(), 'wrt-feed-key-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const key = join(dir, `${name}.key.pem`)
-  const gen = spawnSync('openssl', [
-    'ecparam',
-    '-name',
-    'prime256v1',
-    '-genkey',
-    '-noout',
-    '-out',
-    key,
-  ])
-  assert.equal(gen.status, 0, String(gen.stderr))
-  const pub = spawnSync('openssl', ['ec', '-in', key, '-pubout'], {
-    encoding: 'utf8',
-  })
-  assert.equal(pub.status, 0, pub.stderr)
-  return { key, pub: pub.stdout }
+const APK_KEY_TOOL = 'projects/start-wrt/build/apk-key.mjs'
+
+// A feed signing key: a P-521 signing subkey in the public keyring, and its secret as apk takes it.
+function feedKey(t) {
+  const key = openpgpKey(t)
+  key.addSigningSubkey()
+  const keyring = key.keyring()
+  const secret = spawnSync(
+    'node',
+    [join(REPO, APK_KEY_TOOL), 'secret', keyring],
+    {
+      input: key.gpg('--export-secret-subkeys', key.primary),
+      encoding: 'utf8',
+    },
+  )
+  assert.equal(secret.status, 0, secret.stderr)
+  const pem = join(key.env.GNUPGHOME, 'apk.key.pem')
+  writeFileSync(pem, secret.stdout, { mode: 0o600 })
+  return { key: pem, keyring }
 }
 
-// A tree that builds packages, trusting the given feed key when there is one.
-function feedTree(t, pub) {
-  const { repo, git } = history(t, BUILDS_PACKAGES)
-  if (pub !== undefined) {
-    const files = join(repo, 'projects/start-wrt/package/startwrt/files')
-    mkdirSync(files, { recursive: true })
-    writeFileSync(join(files, 'startwrt.pem'), pub)
+// A tree that builds packages, trusting the feed keyring when there is one.
+function feedTree(t, keyring) {
+  const feed = keyring
+    ? 'STARTWRT_FEED_URL := https://feed.example.invalid/apk/stable\nSTARTWRT_FEED_KEYRING := apt/start9.gpg\n'
+    : ''
+  const { repo, git } = history(t, BUILDS_PACKAGES + feed)
+  if (keyring) {
+    mkdirSync(join(repo, 'apt'), { recursive: true })
+    mkdirSync(join(repo, 'projects/start-wrt/build'), { recursive: true })
+    copyFileSync(keyring, join(repo, 'apt/start9.gpg'))
+    copyFileSync(join(REPO, APK_KEY_TOOL), join(repo, APK_KEY_TOOL))
     git('add', '.')
     git('commit', '-qm', 'feed key')
   }
@@ -805,9 +810,9 @@ wrt_feed_published && echo published`,
 })
 
 test('only the key the packages trust signs their feed', t => {
-  const trusted = keyPair(t, 'trusted')
-  const other = keyPair(t, 'other')
-  const { repo, packages } = feedTree(t, trusted.pub)
+  const trusted = feedKey(t)
+  const other = feedKey(t)
+  const { repo, packages } = feedTree(t, trusted.keyring)
   for (const [key, message] of [
     [other.key, /is not the key start-wrt\/v1\.6\.0's packages trust/],
     [join(tmpdir(), 'no-such-key.pem'), /No feed signing key at/],
@@ -841,9 +846,25 @@ cmd_feed`,
   assert.match(stderr, /^upload s3:\/\/startwrt-images\/apk\/stable$/m)
 })
 
+test('a feed keyring without a P-521 signing subkey stops the feed', t => {
+  const { key } = feedKey(t)
+  const { repo, packages } = feedTree(t, openpgpKey(t).keyring())
+  const { status, stderr } = release(
+    t,
+    packages,
+    `REPO_ROOT=${repo}${FEED_STUBS}
+STARTWRT_APK_KEY=${key}
+cmd_feed`,
+  )
+  assert.notEqual(status, 0)
+  assert.match(stderr, /no P-521 signing subkey/)
+  assert.match(stderr, /Cannot derive the feed key from apt\/start9\.gpg/)
+  assert.doesNotMatch(stderr, /^(sign|upload) /m)
+})
+
 test('the feed waits for every package of the release', t => {
-  const { key, pub } = keyPair(t, 'trusted')
-  const { repo, packages } = feedTree(t, pub)
+  const { key, keyring } = feedKey(t)
+  const { repo, packages } = feedTree(t, keyring)
   const { status, stderr } = release(
     t,
     packages.slice(1),
@@ -857,8 +878,8 @@ cmd_feed`,
 })
 
 test('the feed counts as published once every architecture lists the version', t => {
-  const { pub } = keyPair(t, 'trusted')
-  const { repo } = feedTree(t, pub)
+  const { keyring } = feedKey(t)
+  const { repo } = feedTree(t, keyring)
   const [a53, generic] = ARCHES.split(' ')
   for (const [indexes, published] of [
     [{ [a53]: 'x1.6.0-r9x', [generic]: 'x1.6.0-r9x' }, true],

@@ -82,15 +82,13 @@ STARTWRT_BUILD_ARTIFACTS='startwrt-*.img.gz'
 # They have no registry slot: a release takes them from the run that built its images
 # until its GitHub release carries them.
 STARTWRT_PACKAGE_ARTIFACTS='startwrt-*.apk'
-# The signed apk feed those packages install and update from, which build.mk's
-# STARTWRT_FEED_URL names. `feed` signs a release's packages into it with the
-# production key; CI's deploy signs beta builds into apk/beta/ with its own key,
-# which no package trusts.
+# Where the signed apk feed those packages install and update from is uploaded;
+# build.mk's STARTWRT_FEED_URL serves it. `feed` signs a release's packages into it
+# with the production key, the P-521 signing subkey of build.mk's
+# STARTWRT_FEED_KEYRING. CI's deploy signs beta builds into apk/beta/ with the
+# alpha apt key's, which no package trusts.
 STARTWRT_FEED_S3="${STARTWRT_S3_BUCKET}/apk/stable"
-STARTWRT_FEED_CDN="${STARTWRT_S3_CDN}/apk/stable"
 STARTWRT_APK_KEY="${STARTWRT_APK_KEY:-$HOME/.startos/startwrt-apk.key.pem}"
-# The public key a release's packages install in /etc/apk/keys.
-STARTWRT_FEED_PUBKEY=projects/start-wrt/package/startwrt/files/startwrt.pem
 # Compat floor for `registry os version add`: the oldest installed version
 # allowed to upgrade to this one. An explicit beta floor (not a `^` caret) keeps
 # beta prerelease tags in range. The upper bound (<=$VERSION) is added in
@@ -1125,10 +1123,12 @@ cmd_pre_check() {
     fi
     # Before anything irreversible: the feed is the last step a missing key could stop.
     if [ "$KIND" = wrt ] && { [ -z "${DONE[feed]:-}" ] || [ -n "${FORCE:-}" ]; }; then
-        local feed_sha
+        local feed_sha trusted
         feed_sha=$(release_commit_sha)
-        if [ -n "$(wrt_feed_pubkey "$feed_sha")" ]; then
-            if wrt_check_feed_key "$feed_sha"; then
+        if ! trusted=$(wrt_feed_pubkey "$feed_sha"); then
+            errors=1
+        elif [ -n "$trusted" ]; then
+            if wrt_check_feed_key "$trusted"; then
                 echo "  ✓ ${STARTWRT_APK_KEY} signs the feed ${TAG}'s packages trust"
             else
                 errors=1
@@ -1807,34 +1807,52 @@ index_promote() {
     esac
 }
 
-# Empty for a tree whose packages trust no feed.
+# A variable projects/start-wrt/build.mk sets at a commit; empty when it sets none.
+wrt_build_var() {
+    git -C "$REPO_ROOT" show "$1:projects/start-wrt/build.mk" 2>/dev/null |
+        sed -nE "s/^$2[[:space:]]*:=[[:space:]]*//p"
+}
+
+# The public key a commit's packages install in /etc/apk/keys, derived as its
+# build derives it. Empty for a tree whose packages trust no feed.
 wrt_feed_pubkey() {
-    git -C "$REPO_ROOT" show "$1:$STARTWRT_FEED_PUBKEY" 2>/dev/null || true
+    local keyring tmp status
+    keyring=$(wrt_build_var "$1" STARTWRT_FEED_KEYRING)
+    [ -n "$keyring" ] || return 0
+    tmp=$(mktemp -d)
+    git -C "$REPO_ROOT" show "$1:projects/start-wrt/build/apk-key.mjs" > "$tmp/apk-key.mjs" \
+        && git -C "$REPO_ROOT" show "$1:$keyring" > "$tmp/keyring" \
+        && node "$tmp/apk-key.mjs" public "$tmp/keyring"
+    status=$?
+    rm -rf "$tmp"
+    [ "$status" -eq 0 ] || >&2 echo "  ✗ Cannot derive the feed key from ${keyring} at $1."
+    return "$status"
 }
 
 # Whether every architecture's stable index lists this version; true for a tree
 # without a feed.
 wrt_feed_published() {
-    local sha arches arch
+    local sha url arches arch
     sha=$(release_commit_sha) || return
-    [ -n "$(wrt_feed_pubkey "$sha")" ] || return 0
+    url=$(wrt_build_var "$sha" STARTWRT_FEED_URL)
+    [ -n "$url" ] || return 0
     arches=$(wrt_package_arches "$sha") || return
     for arch in $arches; do
-        curl -fsSL "$STARTWRT_FEED_CDN/$arch/packages.adb" 2>/dev/null | grep -aqF "${VERSION}-r" || return 1
+        curl -fsSL "$url/$arch/packages.adb" 2>/dev/null | grep -aqF "${VERSION}-r" || return 1
     done
 }
 
-# A feed signed with another key fails every router's `apk update`.
+# A feed signed with another key than the trusted one fails every router's `apk update`.
 wrt_check_feed_key() {
     local trusted signing
     if [ ! -r "$STARTWRT_APK_KEY" ]; then
         >&2 echo "  ✗ No feed signing key at ${STARTWRT_APK_KEY}; set STARTWRT_APK_KEY to the production key."
         return 1
     fi
-    trusted=$(openssl pkey -pubin -outform DER <<< "$(wrt_feed_pubkey "$1")" 2>/dev/null | sha256sum)
+    trusted=$(openssl pkey -pubin -outform DER <<< "$1" 2>/dev/null | sha256sum)
     signing=$(openssl pkey -in "$STARTWRT_APK_KEY" -pubout -outform DER 2>/dev/null | sha256sum)
     if [ "$signing" != "$trusted" ] || [ "$signing" = "$(sha256sum < /dev/null)" ]; then
-        >&2 echo "  ✗ ${STARTWRT_APK_KEY} is not the key ${TAG}'s packages trust (${STARTWRT_FEED_PUBKEY})."
+        >&2 echo "  ✗ ${STARTWRT_APK_KEY} is not the key ${TAG}'s packages trust, its feed keyring's P-521 signing subkey."
         return 1
     fi
 }
@@ -1844,13 +1862,14 @@ wrt_upload_feed() { "$SCRIPT_DIR/s3-put-apk-feed.sh" "$@"; }
 
 cmd_feed() {
     require_kind wrt
-    local sha expected dir name feed status
+    local sha trusted expected dir name feed status
     sha=$(release_commit_sha) || return
-    if [ -z "$(wrt_feed_pubkey "$sha")" ]; then
+    trusted=$(wrt_feed_pubkey "$sha") || return
+    if [ -z "$trusted" ]; then
         echo "Skipping feed: ${TAG}'s packages trust no feed key."
         return 0
     fi
-    wrt_check_feed_key "$sha" || return
+    wrt_check_feed_key "$trusted" || return
     expected=$(wrt_expected_packages "$sha") || return
     dir=$(release_dir)
     local -a packages=()
