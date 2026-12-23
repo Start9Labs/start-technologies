@@ -29,7 +29,7 @@ use crate::util::cpupower::{
     Epp, Governor, current_epp, get_available_epps, get_available_governors, set_epp, set_governor,
 };
 use crate::util::io::{copy_file, open_file, write_file_atomic};
-use crate::util::serde::{WithIoFormat, display_serializable};
+use crate::util::serde::{WithIoFormat, clearable, display_serializable};
 use crate::util::sync::Watch;
 use crate::{MAIN_DATA, PACKAGE_DATA};
 
@@ -140,7 +140,7 @@ pub async fn limit_container_memory() -> Result<(), Error> {
 #[serde(rename_all = "camelCase")]
 #[command(rename_all = "kebab-case")]
 pub struct ZramParams {
-    #[arg(long, help = "help.arg.enable-zram")]
+    #[arg(long, action = clap::ArgAction::Set, help = "help.arg.enable-zram")]
     enable: bool,
 }
 
@@ -1210,41 +1210,134 @@ pub enum SmtpSecurity {
 rpc_toolkit::reflect_ts!(SmtpSecurity);
 rpc_toolkit::ts_export!(SmtpSecurity, namespaces = [""]);
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Parser, VisitFields)]
-#[group(skip)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct SmtpValue {
-    #[arg(long, help = "help.arg.smtp-host")]
     #[serde(alias = "server")]
     pub host: String,
-    #[arg(long, help = "help.arg.smtp-port")]
     pub port: u16,
-    #[arg(long, help = "help.arg.smtp-from")]
     pub from: String,
-    #[arg(long, help = "help.arg.smtp-username")]
     #[serde(alias = "login")]
     pub username: String,
-    #[arg(long, help = "help.arg.smtp-password")]
     pub password: Option<String>,
-    #[arg(long, help = "help.arg.smtp-security")]
     #[serde(default)]
     pub security: SmtpSecurity,
 }
 
 rpc_toolkit::reflect_ts!(SmtpValue);
 rpc_toolkit::ts_export!(SmtpValue, namespaces = [""]);
-pub async fn set_system_smtp(ctx: RpcContext, smtp: SmtpValue) -> Result<(), Error> {
-    let smtp = Some(smtp);
+
+#[derive(Debug, Clone, Deserialize, Serialize, VisitFields)]
+#[serde(rename_all = "camelCase")]
+pub struct SetSmtpParams {
+    pub host: String,
+    pub port: u16,
+    pub from: String,
+    pub username: String,
+    /// Omitted keeps the stored password; `null` clears it.
+    #[serde(
+        default,
+        deserialize_with = "crate::util::serde::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[visit(wire = "Option<String>", type_attributes(visit::wire))]
+    pub password: Option<Option<String>>,
+    pub security: SmtpSecurity,
+}
+
+rpc_toolkit::reflect_ts!(SetSmtpParams);
+rpc_toolkit::ts_export!(SetSmtpParams, namespaces = [""]);
+
+pub async fn set_system_smtp(
+    ctx: RpcContext,
+    SetSmtpParams {
+        host,
+        port,
+        from,
+        username,
+        password,
+        security,
+    }: SetSmtpParams,
+) -> Result<(), Error> {
     ctx.db
         .mutate(|db| {
-            db.as_public_mut()
-                .as_server_info_mut()
-                .as_smtp_mut()
-                .ser(&smtp)
+            let smtp = db.as_public_mut().as_server_info_mut().as_smtp_mut();
+            let password = match password {
+                Some(password) => password,
+                None => smtp.de()?.and_then(|smtp| smtp.password),
+            };
+            smtp.ser(&Some(SmtpValue {
+                host,
+                port,
+                from,
+                username,
+                password,
+                security,
+            }))
         })
         .await
-        .result?;
-    Ok(())
+        .result
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Parser)]
+#[group(skip)]
+#[command(rename_all = "kebab-case")]
+pub struct CliSetSmtpParams {
+    #[arg(long, help = "help.arg.smtp-host")]
+    pub host: String,
+    #[arg(long, help = "help.arg.smtp-port")]
+    pub port: u16,
+    #[arg(long, help = "help.arg.smtp-from")]
+    pub from: String,
+    #[arg(long, help = "help.arg.smtp-username")]
+    pub username: String,
+    #[arg(long, help = "help.arg.smtp-password")]
+    pub password: Option<String>,
+    #[arg(
+        long,
+        conflicts_with = "password",
+        help = "help.arg.clear-smtp-password"
+    )]
+    pub clear_password: bool,
+    #[arg(long, help = "help.arg.smtp-security")]
+    pub security: SmtpSecurity,
+}
+
+impl From<CliSetSmtpParams> for SetSmtpParams {
+    fn from(
+        CliSetSmtpParams {
+            host,
+            port,
+            from,
+            username,
+            password,
+            clear_password,
+            security,
+        }: CliSetSmtpParams,
+    ) -> Self {
+        Self {
+            host,
+            port,
+            from,
+            username,
+            password: clearable(password, clear_password),
+            security,
+        }
+    }
+}
+
+pub async fn cli_set_system_smtp(
+    HandlerArgs {
+        context,
+        parent_method,
+        method,
+        params,
+        ..
+    }: HandlerArgs<CliContext, CliSetSmtpParams>,
+) -> Result<(), Error> {
+    context
+        .call_fronted(parent_method, method, &SetSmtpParams::from(params))
+        .await
 }
 pub async fn clear_system_smtp(ctx: RpcContext) -> Result<(), Error> {
     ctx.db
@@ -1262,15 +1355,23 @@ pub async fn clear_system_smtp(ctx: RpcContext) -> Result<(), Error> {
 #[derive(Debug, Clone, Deserialize, Serialize, Parser, VisitFields)]
 #[group(skip)]
 pub struct SetEchoipUrlsParams {
-    #[arg(help = "help.arg.echoip-urls")]
+    #[arg(
+        help = "help.arg.echoip-urls",
+        required_unless_present = "clear",
+        conflicts_with = "clear"
+    )]
     pub urls: Vec<url::Url>,
+    #[arg(long, help = "help.arg.clear-echoip-urls")]
+    #[serde(skip)]
+    #[visit(ts(skip))]
+    pub clear: bool,
 }
 
 rpc_toolkit::reflect_ts!(SetEchoipUrlsParams);
 
 pub async fn set_echoip_urls(
     ctx: RpcContext,
-    SetEchoipUrlsParams { urls }: SetEchoipUrlsParams,
+    SetEchoipUrlsParams { urls, .. }: SetEchoipUrlsParams,
 ) -> Result<(), Error> {
     ctx.db
         .mutate(|db| {
@@ -1404,12 +1505,13 @@ impl KeyboardOptions {
         Ok(())
     }
 
-    /// NOTE: will error if kiosk inactive
+    /// Returns an error when kiosk is inactive.
     pub async fn apply_to_session(&self) -> Result<(), Error> {
         let mut cmd = Command::new("setxkbmap");
         cmd.env("DISPLAY", ":0")
             .env("XAUTHORITY", "/home/kiosk/.Xauthority");
-        cmd.arg("-layout").arg(&*self.layout);
+        // An empty option resets the session's XKB options.
+        cmd.arg("-layout").arg(&*self.layout).args(["-option", ""]);
         if let Some(variant) = self.variant.as_deref() {
             cmd.arg("-variant").arg(variant);
         }
@@ -1447,7 +1549,150 @@ impl KeyboardOptions {
     }
 }
 
-pub async fn set_keyboard(ctx: RpcContext, options: KeyboardOptions) -> Result<(), Error> {
+#[derive(Debug, Clone, Deserialize, Serialize, VisitFields)]
+#[serde(rename_all = "camelCase")]
+pub struct SetKeyboardParams {
+    pub layout: InternedString,
+    /// Omitted keeps the stored keymap; `null` clears it.
+    #[serde(
+        default,
+        deserialize_with = "crate::util::serde::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[visit(wire = "Option<InternedString>", type_attributes(visit::wire))]
+    pub keymap: Option<Option<InternedString>>,
+    /// Omitted keeps the stored model; `null` clears it.
+    #[serde(
+        default,
+        deserialize_with = "crate::util::serde::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[visit(wire = "Option<InternedString>", type_attributes(visit::wire))]
+    pub model: Option<Option<InternedString>>,
+    /// Omitted keeps the stored variant; `null` clears it.
+    #[serde(
+        default,
+        deserialize_with = "crate::util::serde::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[visit(wire = "Option<InternedString>", type_attributes(visit::wire))]
+    pub variant: Option<Option<InternedString>>,
+    /// Omitted keeps the stored options; `[]` clears them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<InternedString>>,
+}
+
+rpc_toolkit::reflect_ts!(SetKeyboardParams);
+rpc_toolkit::ts_export!(SetKeyboardParams, namespaces = [""]);
+
+impl SetKeyboardParams {
+    fn apply(self, stored: Option<KeyboardOptions>) -> KeyboardOptions {
+        let stored = stored.as_ref();
+        KeyboardOptions {
+            layout: self.layout,
+            keymap: self
+                .keymap
+                .unwrap_or_else(|| stored.and_then(|s| s.keymap.clone())),
+            model: self
+                .model
+                .unwrap_or_else(|| stored.and_then(|s| s.model.clone())),
+            variant: self
+                .variant
+                .unwrap_or_else(|| stored.and_then(|s| s.variant.clone())),
+            options: self
+                .options
+                .unwrap_or_else(|| stored.map(|s| s.options.clone()).unwrap_or_default()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Parser)]
+#[group(skip)]
+#[command(rename_all = "kebab-case")]
+pub struct CliSetKeyboardParams {
+    #[arg(help = "help.arg.keyboard-layout")]
+    pub layout: InternedString,
+    #[arg(short, long, help = "help.arg.keyboard-keymap")]
+    pub keymap: Option<InternedString>,
+    #[arg(
+        long,
+        conflicts_with = "keymap",
+        help = "help.arg.clear-keyboard-keymap"
+    )]
+    pub clear_keymap: bool,
+    #[arg(short, long, help = "help.arg.keyboard-model")]
+    pub model: Option<InternedString>,
+    #[arg(long, conflicts_with = "model", help = "help.arg.clear-keyboard-model")]
+    pub clear_model: bool,
+    #[arg(short, long, help = "help.arg.keyboard-variant")]
+    pub variant: Option<InternedString>,
+    #[arg(
+        long,
+        conflicts_with = "variant",
+        help = "help.arg.clear-keyboard-variant"
+    )]
+    pub clear_variant: bool,
+    #[arg(short, long = "option", help = "help.arg.keyboard-option")]
+    pub options: Vec<InternedString>,
+    #[arg(
+        long,
+        conflicts_with = "options",
+        help = "help.arg.clear-keyboard-options"
+    )]
+    pub clear_options: bool,
+}
+
+impl From<CliSetKeyboardParams> for SetKeyboardParams {
+    fn from(
+        CliSetKeyboardParams {
+            layout,
+            keymap,
+            clear_keymap,
+            model,
+            clear_model,
+            variant,
+            clear_variant,
+            options,
+            clear_options,
+        }: CliSetKeyboardParams,
+    ) -> Self {
+        Self {
+            layout,
+            keymap: clearable(keymap, clear_keymap),
+            model: clearable(model, clear_model),
+            variant: clearable(variant, clear_variant),
+            options: (clear_options || !options.is_empty()).then_some(options),
+        }
+    }
+}
+
+pub async fn cli_set_keyboard(
+    HandlerArgs {
+        context,
+        parent_method,
+        method,
+        params,
+        ..
+    }: HandlerArgs<CliContext, CliSetKeyboardParams>,
+) -> Result<(), Error> {
+    context
+        .call_fronted(parent_method, method, &SetKeyboardParams::from(params))
+        .await
+}
+
+/// Omitted fields retain the last saved settings, including concurrent updates.
+pub async fn set_keyboard(ctx: RpcContext, params: SetKeyboardParams) -> Result<(), Error> {
+    static KEYBOARD_WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _writer = KEYBOARD_WRITER.lock().await;
+    let options = params.apply(
+        ctx.db
+            .peek()
+            .await
+            .as_public()
+            .as_server_info()
+            .as_keyboard()
+            .de()?,
+    );
     options.validate()?;
     options.apply_to_session().await.log_err();
     options.save().await?;

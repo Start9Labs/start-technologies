@@ -24,7 +24,7 @@ start-registry admin signer list
 start-registry info set-trust-signers <SIGNER_ID> [SIGNER_ID...]
 ```
 
-Run `start-registry info set-trust-signers` without IDs to clear the selection. Registries start with no proposed signers. `registry.info` exposes the selected signer IDs and their complete signer records as `trustSigners`, including public keys and preserved GPG exports. Connecting a registry in StartOS trusts the offered keys it does not already have for packages. Keys added later are imported untrusted when StartOS next fetches packages or OS updates from the registry, with a notification for each that offers to trust it. Choosing the registry for StartOS updates trusts its offered keys for StartOS updates.
+Run `start-registry info set-trust-signers --clear` to clear the selection. Registries start with no proposed signers. `registry.info` exposes the selected signer IDs and their complete signer records as `trustSigners`, including public keys and preserved GPG exports. Connecting a registry in StartOS trusts the offered keys it does not already have for packages. Keys added later are imported untrusted when StartOS next fetches packages or OS updates from the registry, with a notification for each that offers to trust it. Choosing the registry for StartOS updates trusts its offered keys for StartOS updates.
 
 ## Private packages
 
@@ -49,7 +49,8 @@ start-cli registry package add <FILE> --url <URL> --private --reader <KEY>...
 ```
 
 `s9pk publish --private` uploads ciphertext to S3. `s9pk encrypt` writes the ciphertext for hosting
-elsewhere, and `registry package add --private` indexes it. The keystream is derived from the
+elsewhere, and `registry package add --private` indexes it. Indexing an s9pk the version already
+lists adds its URLs and keeps its reader keys unless `--reader` or `--clear-readers` replaces them. The keystream is derived from the
 publisher's key and the archive, so both commands agree. Clients decrypt as they download and
 verify the archive's commitment. Readers authenticate through encrypted sessions or signed
 requests; revocations update active subscriptions. A subscriber using the public mirror must

@@ -50,6 +50,18 @@ pub fn const_true() -> bool {
     true
 }
 
+/// Reads a present field, `null` included, as `Some`; omission needs `#[serde(default)]`.
+pub fn deserialize_some<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+/// The update a CLI value and its `--clear-*` flag send; `None` keeps the stored value.
+pub fn clearable<T>(value: Option<T>, clear: bool) -> Option<Option<T>> {
+    if clear { Some(None) } else { value.map(Some) }
+}
+
 pub fn deserialize_from_str<
     'de,
     D: serde::de::Deserializer<'de>,

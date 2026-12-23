@@ -454,6 +454,16 @@ pub struct PackageMetadata {
 
 rpc_toolkit::reflect_ts!(PackageMetadata);
 
+/// How re-adding an s9pk the version already lists treats its stored keystream and readers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeAccess {
+    /// Both stay as stored.
+    Stored,
+    /// The keystream must match the stored one; the submitted readers replace the stored ones
+    /// only when `readers` is set.
+    Submitted { readers: bool },
+}
+
 #[derive(Debug, Deserialize, Serialize, HasModel, VisitFields)]
 #[serde(rename_all = "camelCase")]
 #[model = "Model<Self>"]
@@ -533,9 +543,8 @@ impl PackageVersionInfo {
         }
     }
     /// Rejects conflicting known migration ranges for artifacts of the same version.
-    /// A matching s9pk takes the other's URLs and access when replacing URLs, and keeps its own
-    /// access otherwise.
-    pub fn merge_with(&mut self, other: Self, replace_urls: bool) -> Result<(), Error> {
+    /// A matching s9pk gains the other's URLs and signatures.
+    pub fn merge_with(&mut self, other: Self, access: MergeAccess) -> Result<(), Error> {
         let migration_ranges_conflict = [
             (&self.can_migrate_from, &other.can_migrate_from),
             (&self.can_migrate_to, &other.can_migrate_to),
@@ -568,34 +577,44 @@ impl PackageVersionInfo {
                 ErrorKind::InvalidRequest,
             ));
         }
+        if let MergeAccess::Submitted { .. } = access {
+            let keystream_conflict = other.s9pks.iter().any(|(hw_req, asset)| {
+                self.s9pks.iter().any(|(h, s)| {
+                    h == hw_req && s.commitment == asset.commitment && s.private != asset.private
+                })
+            });
+            if keystream_conflict {
+                return Err(Error::new(
+                    color_eyre::eyre::eyre!("{}", t!("registry.package.index.keystream-mismatch")),
+                    ErrorKind::InvalidRequest,
+                ));
+            }
+        }
         self.can_migrate_from = self.can_migrate_from.take().or(other.can_migrate_from);
         self.can_migrate_to = self.can_migrate_to.take().or(other.can_migrate_to);
-        for (hw_req, asset) in other.s9pks {
+        for (hw_req, mut asset) in other.s9pks {
             if let Some((_, matching)) = self
                 .s9pks
                 .iter_mut()
                 .find(|(h, s)| s.commitment == asset.commitment && *h == hw_req)
             {
                 matching.merge_signatures(&asset.commitment, asset.signatures);
-                if replace_urls {
-                    matching.urls = asset.urls;
-                    matching.private = asset.private;
-                    matching.readers = asset.readers;
-                } else {
-                    for url in asset.urls {
-                        if matching.urls.contains(&url) {
-                            continue;
-                        }
+                for url in asset.urls {
+                    if !matching.urls.contains(&url) {
                         matching.urls.push(url);
                     }
                 }
-            } else {
-                if let Some((h, matching)) = self.s9pks.iter_mut().find(|(h, _)| *h == hw_req) {
-                    *matching = asset;
-                    *h = hw_req;
-                } else {
-                    self.s9pks.push((hw_req, asset));
+                if access == (MergeAccess::Submitted { readers: true }) {
+                    matching.readers = asset.readers;
                 }
+            } else if let Some((h, matching)) = self.s9pks.iter_mut().find(|(h, _)| *h == hw_req) {
+                if access != (MergeAccess::Submitted { readers: true }) && asset.private.is_some() {
+                    asset.readers = std::mem::take(&mut matching.readers);
+                }
+                *matching = asset;
+                *h = hw_req;
+            } else {
+                self.s9pks.push((hw_req, asset));
             }
         }
         self.s9pks.sort_by_key(|(h, _)| h.specificity_desc());
@@ -975,7 +994,8 @@ pub(crate) mod tests {
     fn merging_the_same_s9pk_adds_its_signatures() {
         let (developer, mut info) = version_info_signed_by(1);
         let (cosigner, cosigned) = version_info_signed_by(2);
-        info.merge_with(cosigned, true).unwrap();
+        info.merge_with(cosigned, MergeAccess::Submitted { readers: true })
+            .unwrap();
 
         assert_eq!(
             info.s9pks[0].1.signatures.keys().collect::<BTreeSet<_>>(),
@@ -984,23 +1004,49 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn re_adding_an_s9pk_replaces_its_access_and_mirroring_keeps_it() {
+    fn re_adding_an_s9pk_keeps_its_mirrors_and_omitted_readers() {
         let reader_id = Guid::new();
-        let (_, mut stored) = version_info_signed_by(1);
-        stored.s9pks[0].1 = from_value(private_asset(&[&reader_id])).unwrap();
-        let (_, public) = version_info_signed_by(1);
+        let private = |readers: &[&Guid]| {
+            let (_, mut info) = version_info_signed_by(1);
+            info.s9pks[0].1 = from_value(private_asset(readers)).unwrap();
+            info
+        };
+        let mut info = private(&[&reader_id]);
 
         let (_, mut mirrored) = version_info_signed_by(1);
         mirrored.s9pks[0].1.urls = vec!["https://mirror.example.com/test.s9pk".parse().unwrap()];
-        let mut info = from_value::<PackageVersionInfo>(to_value(&stored).unwrap()).unwrap();
-        info.merge_with(mirrored, false).unwrap();
+        info.merge_with(mirrored, MergeAccess::Stored).unwrap();
         assert!(info.s9pks[0].1.private.is_some());
-        assert_eq!(info.s9pks[0].1.readers, [reader_id].into());
+        assert_eq!(info.s9pks[0].1.readers, [reader_id.clone()].into());
         assert_eq!(info.s9pks[0].1.urls.len(), 2);
 
-        info.merge_with(public, true).unwrap();
-        assert!(info.s9pks[0].1.private.is_none());
+        info.merge_with(private(&[]), MergeAccess::Submitted { readers: false })
+            .unwrap();
+        assert_eq!(info.s9pks[0].1.readers, [reader_id.clone()].into());
+        assert_eq!(info.s9pks[0].1.urls.len(), 2);
+
+        let rebuilt = || {
+            let mut info = private(&[]);
+            info.s9pks[0].1.commitment.root_maxsize += 1;
+            info
+        };
+        info.merge_with(rebuilt(), MergeAccess::Submitted { readers: false })
+            .unwrap();
+        assert_eq!(info.s9pks.len(), 1);
+        assert_eq!(info.s9pks[0].1.readers, [reader_id].into());
+
+        info.merge_with(rebuilt(), MergeAccess::Submitted { readers: true })
+            .unwrap();
         assert!(info.s9pks[0].1.readers.is_empty());
+
+        let (_, mut public) = version_info_signed_by(1);
+        public.s9pks[0].1.commitment.root_maxsize += 1;
+        let before = to_value(&info).unwrap();
+        assert!(
+            info.merge_with(public, MergeAccess::Submitted { readers: true })
+                .is_err()
+        );
+        assert_eq!(to_value(&info).unwrap(), before);
     }
 
     pub(crate) fn signers_with(
@@ -1031,7 +1077,7 @@ pub(crate) mod tests {
 
         let (_, mut readded) = version_info_signed_by(1);
         readded.can_migrate_to = Some("^32".parse().unwrap());
-        info.merge_with(readded, false).unwrap();
+        info.merge_with(readded, MergeAccess::Stored).unwrap();
         assert_eq!(info.can_migrate_to, Some("^32".parse().unwrap()));
         assert_eq!(
             serde_json::to_value(&info).unwrap()["canMigrateTo"],
@@ -1039,7 +1085,8 @@ pub(crate) mod tests {
         );
 
         let (_, older_entry) = version_info_signed_by(1);
-        info.merge_with(older_entry, true).unwrap();
+        info.merge_with(older_entry, MergeAccess::Submitted { readers: true })
+            .unwrap();
         assert_eq!(info.can_migrate_to, Some("^32".parse().unwrap()));
     }
 
@@ -1059,7 +1106,10 @@ pub(crate) mod tests {
             replacement.can_migrate_from = Some(can_migrate_from);
             replacement.can_migrate_to = Some(can_migrate_to);
 
-            assert!(info.merge_with(replacement, true).is_err());
+            assert!(
+                info.merge_with(replacement, MergeAccess::Submitted { readers: true })
+                    .is_err()
+            );
             assert_eq!(info.s9pks[0].1.commitment, commitment);
             assert_eq!(info.can_migrate_from, Some(VersionRange::None));
             assert_eq!(info.can_migrate_to, Some(VersionRange::None));
@@ -1070,7 +1120,8 @@ pub(crate) mod tests {
     fn unregistered_signatures_are_dropped() {
         let (publisher, mut info) = version_info_signed_by(1);
         let (_, ci_signed) = version_info_signed_by(2);
-        info.merge_with(ci_signed, true).unwrap();
+        info.merge_with(ci_signed, MergeAccess::Submitted { readers: true })
+            .unwrap();
 
         info.retain_registered_signatures(&signers_with([publisher.clone()]));
 

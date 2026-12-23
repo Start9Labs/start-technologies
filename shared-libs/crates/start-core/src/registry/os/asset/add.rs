@@ -18,7 +18,7 @@ use crate::registry::asset::RegistryAsset;
 use crate::registry::context::RegistryContext;
 use crate::registry::os::SIG_CONTEXT;
 use crate::registry::os::asset::may_manage_assets;
-use crate::registry::os::index::OsVersionInfo;
+use crate::registry::os::index::{OsVersionBuild, OsVersionInfo};
 use crate::s9pk::merkle_archive::source::ArchiveSource;
 use crate::s9pk::merkle_archive::source::http::HttpSource;
 use crate::s9pk::merkle_archive::source::multi_cursor_file::MultiCursorFile;
@@ -90,6 +90,9 @@ pub struct AddAssetParams {
     #[serde(default)]
     pub signatures: SignatureMap,
     pub commitment: Blake3Commitment,
+    /// Requires matching image provenance at the time the asset is indexed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_build: Option<OsVersionBuild>,
 }
 
 rpc_toolkit::reflect_ts!(AddAssetParams);
@@ -105,6 +108,7 @@ async fn add_asset(
         signature,
         signatures,
         commitment,
+        expected_build,
     }: AddAssetParams,
     accessor: impl FnOnce(
         &mut Model<OsVersionInfo>,
@@ -123,37 +127,40 @@ async fn add_asset(
         .mutate(|db| {
             let signer_guid = db.as_index().as_signers().get_signer(&signer)?;
             if may_manage_assets(db, &version, &signer_guid)? {
-                accessor(
-                    db.as_index_mut()
-                        .as_os_mut()
-                        .as_versions_mut()
-                        .as_idx_mut(&version)
-                        .or_not_found(&version)?,
-                )
-                .upsert(&platform, || {
-                    Ok(RegistryAsset {
-                        published_at: Utc::now(),
-                        urls: vec![url.clone()],
-                        commitment: commitment.clone(),
-                        signatures: SignatureMap::new(),
-                        private: None,
-                        readers: Default::default(),
-                    })
-                })?
-                .mutate(|s| {
-                    if s.commitment != commitment {
-                        Err(Error::new(
-                            eyre!("{}", t!("registry.os.asset.commitment-mismatch")),
-                            ErrorKind::InvalidSignature,
-                        ))
-                    } else {
-                        s.merge_signatures(&commitment, signatures);
-                        if !s.urls.contains(&url) {
-                            s.urls.push(url);
+                let version = db
+                    .as_index_mut()
+                    .as_os_mut()
+                    .as_versions_mut()
+                    .as_idx_mut(&version)
+                    .or_not_found(&version)?;
+                if let Some(build) = expected_build {
+                    version.de()?.require_build(build.git_hash.as_ref())?;
+                }
+                accessor(version)
+                    .upsert(&platform, || {
+                        Ok(RegistryAsset {
+                            published_at: Utc::now(),
+                            urls: vec![url.clone()],
+                            commitment: commitment.clone(),
+                            signatures: SignatureMap::new(),
+                            private: None,
+                            readers: Default::default(),
+                        })
+                    })?
+                    .mutate(|s| {
+                        if s.commitment != commitment {
+                            Err(Error::new(
+                                eyre!("{}", t!("registry.os.asset.commitment-mismatch")),
+                                ErrorKind::InvalidSignature,
+                            ))
+                        } else {
+                            s.merge_signatures(&commitment, signatures);
+                            if !s.urls.contains(&url) {
+                                s.urls.push(url);
+                            }
+                            Ok(())
                         }
-                        Ok(())
-                    }
-                })?;
+                    })?;
                 Ok(())
             } else {
                 Err(Error::new(

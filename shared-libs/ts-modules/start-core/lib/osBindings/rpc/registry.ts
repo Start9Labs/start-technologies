@@ -226,7 +226,6 @@ export type UsersResponse = z.output<typeof schemas.UsersResponse>
 export type Version = z.output<typeof schemas.Version>
 export type VersionInput = z.input<typeof schemas.Version>
 export type AddAdminParamsInput = z.input<typeof schemas.AddAdminParams>
-export type AddAssetParamsInput = z.input<typeof schemas.AddAssetParams>
 export type AddCategoryParamsInput = z.input<typeof schemas.AddCategoryParams>
 export type AddMirrorParamsInput = z.input<typeof schemas.AddMirrorParams>
 export type AddPackageParamsInput = z.input<typeof schemas.AddPackageParams>
@@ -238,7 +237,6 @@ export type AddPackageToCategoryParamsInput = z.input<
 >
 export type AddReaderParamsInput = z.input<typeof schemas.AddReaderParams>
 export type AddSignerParamsInput = z.input<typeof schemas.AddSignerParams>
-export type AddVersionParamsInput = z.input<typeof schemas.AddVersionParams>
 export type ApplyWithPathParamsInput = z.input<
   typeof schemas.ApplyWithPathParams
 >
@@ -264,6 +262,11 @@ export type ListPackageSignersParamsInput = z.input<
   typeof schemas.ListPackageSignersParams
 >
 export type MetricsSummary = z.output<typeof schemas.MetricsSummary>
+
+/**
+ * Provenance required of an indexed image build.
+ */
+export type OsVersionBuildInput = z.input<typeof schemas.OsVersionBuild>
 export type OsVersionInfo = z.output<typeof schemas.OsVersionInfo>
 
 /**
@@ -317,6 +320,8 @@ export type SubscribeRes = z.output<typeof schemas.SubscribeRes>
 export type VersionSignerParamsInput = z.input<
   typeof schemas.VersionSignerParams
 >
+export type AddAssetParamsInput = z.input<typeof schemas.AddAssetParams>
+export type AddVersionParamsInput = z.input<typeof schemas.AddVersionParams>
 export type DependencyMetadata = z.output<typeof schemas.DependencyMetadata>
 export type DumpParamsInput = z.input<typeof schemas.DumpParams>
 export type OsVersionInfoMap = z.output<typeof schemas.OsVersionInfoMap>

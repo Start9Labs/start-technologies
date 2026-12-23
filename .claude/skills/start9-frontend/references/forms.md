@@ -35,6 +35,13 @@ protected readonly form = inject(NonNullableFormBuilder).group({
 </form>
 ```
 
+**A label goes inside the textfield only at size `m` or `l`.** A size-`s` textfield has no room
+for one, so Taiga draws an inner `label[tuiLabel]` above the box, over whatever sits there. Size
+`s` comes from `tuiTextfieldSize="s"`, from a `tuiForm="s"` (which passes its size to its
+textfields), or from an `s` set by `tuiTextfieldOptionsProvider`. There, the label wraps the
+textfield instead, and Taiga stacks the two:
+`<label tuiLabel>Fiscal year<tui-textfield>…</tui-textfield></label>`.
+
 Password reveal: `<tui-icon tuiPassword />` inside the textfield — **import `TuiIcon`
 alongside `TuiPassword`**, or `TuiPassword` matches the bare element name, `TuiIcons`
 never applies, and the page dies at runtime with `NG0201: No provider for TuiIcons`

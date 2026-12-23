@@ -332,7 +332,7 @@ pub fn device_api<C: Context>() -> ParentHandler<C> {
 pub struct SetDnsInjectionParams {
     subnet: Ipv4Net,
     ip: Ipv4Addr,
-    #[arg(long)]
+    #[arg(long, action = clap::ArgAction::Set)]
     enabled: bool,
 }
 
@@ -370,7 +370,7 @@ pub async fn set_dns_injection(
 pub struct SetAutoPortForwardParams {
     subnet: Ipv4Net,
     ip: Ipv4Addr,
-    #[arg(long)]
+    #[arg(long, action = clap::ArgAction::Set)]
     enabled: bool,
 }
 
@@ -467,7 +467,7 @@ pub fn dns_api<C: Context>() -> ParentHandler<C> {
             from_fn_async(add_dns_record)
                 .with_metadata("sync_db", Value::Bool(true))
                 .no_display()
-                .with_about("about.add-or-replace-a-dns-record")
+                .with_about("about.add-new-dns-record")
                 .with_call_remote::<CliContext>(),
         )
         .subcommand(
@@ -537,7 +537,17 @@ pub async fn add_dns_record(
         ttl.unwrap_or(300),
         IpAddr::V4(Ipv4Addr::UNSPECIFIED),
     )?;
-    ctx.dns_proxy.catalog(subnet)?.upsert(record);
+    if !ctx.dns_proxy.catalog(subnet)?.insert(record) {
+        return Err(Error::new(
+            eyre!(t!(
+                "tunnel.api.dns-record-exists",
+                name = name,
+                rtype = rtype.to_ascii_uppercase(),
+                value = value
+            )),
+            ErrorKind::InvalidRequest,
+        ));
+    }
     Ok(())
 }
 
@@ -778,8 +788,14 @@ pub async fn set_subnet_dns(
 #[group(skip)]
 #[serde(rename_all = "camelCase")]
 pub struct SetSubnetWanParams {
-    #[arg(long)]
+    #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(wire = "Option<Ipv4Addr>", type_attributes(visit::wire))]
     wan_ip: Option<Ipv4Addr>,
+    #[arg(long, help = "help.arg.clear-wan-ip")]
+    #[serde(skip)]
+    #[visit(ts(skip))]
+    clear: bool,
 }
 
 rpc_toolkit::reflect_ts!(SetSubnetWanParams);
@@ -789,7 +805,7 @@ rpc_toolkit::ts_export!(SetSubnetWanParams, namespaces = ["tunnel"]);
 /// Per-device overrides still take precedence.
 pub async fn set_subnet_wan(
     ctx: TunnelContext,
-    SetSubnetWanParams { wan_ip }: SetSubnetWanParams,
+    SetSubnetWanParams { wan_ip, .. }: SetSubnetWanParams,
     SubnetParams { subnet }: SubnetParams,
 ) -> Result<(), Error> {
     ctx.db
@@ -813,8 +829,14 @@ pub async fn set_subnet_wan(
 pub struct SetSubnetIpv6Params {
     /// The routed IPv6 prefix delegated to this subnet (e.g. a /64 from Hetzner,
     /// a /56 from Linode). `null` disables IPv6 on the subnet.
-    #[arg(long)]
+    #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(wire = "Option<Ipv6Net>", type_attributes(visit::wire))]
     prefix: Option<Ipv6Net>,
+    #[arg(long, help = "help.arg.clear-ipv6-prefix")]
+    #[serde(skip)]
+    #[visit(ts(skip))]
+    clear: bool,
 }
 
 rpc_toolkit::reflect_ts!(SetSubnetIpv6Params);
@@ -826,7 +848,7 @@ rpc_toolkit::ts_export!(SetSubnetIpv6Params, namespaces = ["tunnel"]);
 /// Validates that the server can actually route the prefix before persisting.
 pub async fn set_subnet_ipv6(
     ctx: TunnelContext,
-    SetSubnetIpv6Params { prefix }: SetSubnetIpv6Params,
+    SetSubnetIpv6Params { prefix, .. }: SetSubnetIpv6Params,
     SubnetParams { subnet }: SubnetParams,
 ) -> Result<(), Error> {
     let prefix = prefix
@@ -928,8 +950,14 @@ pub async fn set_subnet_ipv6(
 pub struct SetDeviceWanParams {
     subnet: Ipv4Net,
     ip: Ipv4Addr,
-    #[arg(long)]
+    #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(wire = "Option<Ipv4Addr>", type_attributes(visit::wire))]
     wan_ip: Option<Ipv4Addr>,
+    #[arg(long, help = "help.arg.clear-wan-ip")]
+    #[serde(skip)]
+    #[visit(ts(skip))]
+    clear: bool,
 }
 
 rpc_toolkit::reflect_ts!(SetDeviceWanParams);
@@ -939,7 +967,9 @@ rpc_toolkit::ts_export!(SetDeviceWanParams, namespaces = ["tunnel"]);
 /// `null` falls back to the subnet rule / masquerade.
 pub async fn set_device_wan(
     ctx: TunnelContext,
-    SetDeviceWanParams { subnet, ip, wan_ip }: SetDeviceWanParams,
+    SetDeviceWanParams {
+        subnet, ip, wan_ip, ..
+    }: SetDeviceWanParams,
 ) -> Result<(), Error> {
     ctx.db
         .mutate(|db| {
@@ -1313,10 +1343,13 @@ pub async fn add_forward(
         let disabled = peek.as_http_redirects().de()?.disabled;
         let public = crate::tunnel::redirect::public_ipv4s(&peek.as_gateways().de()?);
         if public.contains(&external_ip) && !disabled.contains(&external_ip) {
+            let command = format!("http-redirect set-enabled {external_ip} --enabled false");
             return Err(Error::new(
-                eyre!(
-                    "port 80 on {external_ip} is used by the HTTP→HTTPS redirect; disable it first (Settings → HTTP Redirect, or `http-redirect set-enabled {external_ip}`)"
-                ),
+                eyre!(t!(
+                    "tunnel.api.http-redirect-owns-port-80",
+                    ip = external_ip,
+                    command = command
+                )),
                 ErrorKind::InvalidRequest,
             ));
         }
@@ -1506,11 +1539,18 @@ async fn remove_forward_at(
 #[serde(rename_all = "camelCase")]
 pub struct UpdatePortForwardLabelParams {
     source: ForwardAddress,
+    #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(wire = "Option<String>", type_attributes(visit::wire))]
     label: Option<String>,
     /// Label a single SNI route on `source`; omit to label the DNAT forward.
     #[arg(long)]
     #[serde(default)]
     hostname: Option<String>,
+    #[arg(long, help = "help.arg.clear-label")]
+    #[serde(skip)]
+    #[visit(ts(skip))]
+    clear: bool,
 }
 
 rpc_toolkit::reflect_ts!(UpdatePortForwardLabelParams);
@@ -1522,6 +1562,7 @@ pub async fn update_forward_label(
         source,
         label,
         hostname,
+        ..
     }: UpdatePortForwardLabelParams,
 ) -> Result<(), Error> {
     let sources = ctx
@@ -1586,7 +1627,7 @@ async fn update_forward_label_at(
 #[serde(rename_all = "camelCase")]
 pub struct SetPortForwardEnabledParams {
     source: ForwardAddress,
-    #[arg(long)]
+    #[arg(long, action = clap::ArgAction::Set)]
     enabled: bool,
     /// Toggle a single SNI route on `source`; omit for a DNAT forward.
     #[arg(long)]
@@ -1807,6 +1848,7 @@ pub struct AddPinholeParams {
 rpc_toolkit::reflect_ts!(AddPinholeParams);
 rpc_toolkit::ts_export!(AddPinholeParams, namespaces = ["tunnel"]);
 
+/// An accepted creation finishes after its RPC caller disconnects.
 pub async fn add_pinhole(
     ctx: TunnelContext,
     AddPinholeParams {
@@ -1843,17 +1885,21 @@ pub async fn add_pinhole(
             ErrorKind::InvalidRequest,
         ));
     }
-    pinhole::add_pinhole(
-        &ctx,
-        gua,
-        external_port,
-        internal,
-        count,
-        label,
-        false,
-        Transport::default(),
-    )
+    tokio::spawn(async move {
+        pinhole::add_pinhole(
+            &ctx,
+            gua,
+            external_port,
+            internal,
+            count,
+            label,
+            false,
+            Transport::default(),
+        )
+        .await
+    })
     .await
+    .with_kind(ErrorKind::Unknown)?
 }
 
 #[derive(Deserialize, Serialize, Parser, VisitFields)]
@@ -1888,10 +1934,17 @@ pub async fn remove_pinhole(
 pub struct UpdatePinholeLabelParams {
     gua: Ipv6Addr,
     external_port: u16,
+    #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(wire = "Option<String>", type_attributes(visit::wire))]
     label: Option<String>,
     #[arg(skip)]
     #[serde(default)]
     transport: Transport,
+    #[arg(long, help = "help.arg.clear-label")]
+    #[serde(skip)]
+    #[visit(ts(skip))]
+    clear: bool,
 }
 
 rpc_toolkit::reflect_ts!(UpdatePinholeLabelParams);
@@ -1904,6 +1957,7 @@ pub async fn update_pinhole_label(
         external_port,
         label,
         transport,
+        ..
     }: UpdatePinholeLabelParams,
 ) -> Result<(), Error> {
     pinhole::set_pinhole_label(&ctx, gua, external_port, label, transport).await
@@ -1915,7 +1969,7 @@ pub async fn update_pinhole_label(
 pub struct SetPinholeEnabledParams {
     gua: Ipv6Addr,
     external_port: u16,
-    #[arg(long)]
+    #[arg(long, action = clap::ArgAction::Set)]
     enabled: bool,
     #[arg(skip)]
     #[serde(default)]
@@ -1943,7 +1997,7 @@ pub async fn set_pinhole_enabled(
 pub struct SetHttpRedirectEnabledParams {
     /// The public IPv4 whose default-on port-80 HTTP→HTTPS redirect to toggle.
     ip: Ipv4Addr,
-    #[arg(long)]
+    #[arg(long, action = clap::ArgAction::Set)]
     enabled: bool,
 }
 
@@ -2633,6 +2687,7 @@ mod tests {
                     source: label_source,
                     label: Some("edited".to_owned()),
                     hostname: Some(hostname.to_owned()),
+                    clear: false,
                 },
             )
             .await
@@ -2705,5 +2760,78 @@ mod tests {
                 if routes.get("app.example.com").is_some_and(|r| !r.enabled)
         ));
         assert!(ctx.sni.snapshot().is_empty());
+    }
+
+    #[test]
+    fn toggles_require_an_explicit_value() {
+        let parse = |args: &[&str]| {
+            SetHttpRedirectEnabledParams::try_parse_from(
+                ["set-enabled", "203.0.113.10"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--enabled"]).is_err());
+        assert!(!parse(&["--enabled", "false"]).unwrap().enabled);
+        assert!(parse(&["--enabled", "true"]).unwrap().enabled);
+    }
+
+    #[test]
+    fn single_value_setters_require_a_value_or_clear() {
+        let parse = |args: &[&str]| {
+            SetSubnetWanParams::try_parse_from(["set-wan"].into_iter().chain(args.iter().copied()))
+        };
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--wan-ip", "10.0.0.2", "--clear"]).is_err());
+        assert_eq!(parse(&["--clear"]).unwrap().wan_ip, None);
+        assert_eq!(
+            parse(&["--wan-ip", "10.0.0.2"]).unwrap().wan_ip,
+            Some(Ipv4Addr::new(10, 0, 0, 2))
+        );
+
+        let parse = |args: &[&str]| {
+            UpdatePinholeLabelParams::try_parse_from(
+                ["update-label", "2001:db8::2", "443"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["web", "--clear"]).is_err());
+        let cleared = parse(&["--clear"]).unwrap();
+        assert_eq!(cleared.label, None);
+        assert_eq!(
+            serde_json::to_value(cleared).unwrap()["label"],
+            serde_json::Value::Null
+        );
+    }
+
+    #[test]
+    fn single_value_setters_reject_a_missing_key_and_clear_on_null() {
+        let ipv6 = |params| serde_json::from_value::<SetSubnetIpv6Params>(params);
+        assert!(ipv6(serde_json::json!({})).is_err());
+        assert_eq!(
+            ipv6(serde_json::json!({ "prefix": null })).unwrap().prefix,
+            None
+        );
+
+        let wan = |params| serde_json::from_value::<SetDeviceWanParams>(params);
+        assert!(wan(serde_json::json!({ "subnet": "10.59.0.1/24", "ip": "10.59.0.2" })).is_err());
+        assert_eq!(
+            wan(serde_json::json!({ "subnet": "10.59.0.1/24", "ip": "10.59.0.2", "wanIp": null }))
+                .unwrap()
+                .wan_ip,
+            None
+        );
+
+        let label = |params| serde_json::from_value::<UpdatePinholeLabelParams>(params);
+        assert!(label(serde_json::json!({ "gua": "2001:db8::2", "externalPort": 443 })).is_err());
+        assert_eq!(
+            label(serde_json::json!({ "gua": "2001:db8::2", "externalPort": 443, "label": null }))
+                .unwrap()
+                .label,
+            None
+        );
     }
 }

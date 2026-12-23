@@ -455,7 +455,7 @@ refresh_registry_notes() {
         hash=$(jq -r --arg v "$VERSION" '.versions[$v].gitHash // empty' <<< "$_INDEX_JSON")
         security=$(release_security "${hash:-${NOTES_REF:-}}") || return
         if [ -n "$hash" ]; then metadata_args+=(--git-hash "$hash" --expected-git-hash "$hash"); fi
-        if [ "$security" = true ]; then metadata_args+=(--security); fi
+        metadata_args+=(--security "$security")
     fi
     echo "Setting ${VERSION} release notes on ${registry}..."
     start-cli --registry="$registry" registry os version add \

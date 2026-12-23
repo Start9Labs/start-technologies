@@ -4,13 +4,16 @@
 .SH NAME
 start\-cli\-tunnel\-subnet\-set\-ipv6 \- Set the subnet\*(Aqs routed IPv6 prefix
 .SH SYNOPSIS
-\fBstart\-cli tunnel subnet set\-ipv6\fR [\fB\-\-prefix\fR] [\fB\-h\fR|\fB\-\-help\fR]
+\fBstart\-cli tunnel subnet set\-ipv6\fR [\fB\-\-prefix\fR] [\fB\-\-clear\fR] [\fB\-h\fR|\fB\-\-help\fR]
 .SH DESCRIPTION
 Set the subnet\*(Aqs routed IPv6 prefix
 .SH OPTIONS
 .TP
 \fB\-\-prefix\fR \fI<PREFIX>\fR
 The routed IPv6 prefix delegated to this subnet (e.g. a /64 from Hetzner, a /56 from Linode). `null` disables IPv6 on the subnet
+.TP
+\fB\-\-clear\fR
+Remove the subnet\*(Aqs IPv6 prefix, disabling IPv6 on it
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

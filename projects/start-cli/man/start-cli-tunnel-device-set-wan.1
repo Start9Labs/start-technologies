@@ -4,13 +4,16 @@
 .SH NAME
 start\-cli\-tunnel\-device\-set\-wan \- Override the WAN IP for a single device
 .SH SYNOPSIS
-\fBstart\-cli tunnel device set\-wan\fR [\fB\-\-wan\-ip\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fISUBNET\fR> <\fIIP\fR>
+\fBstart\-cli tunnel device set\-wan\fR [\fB\-\-wan\-ip\fR] [\fB\-\-clear\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fISUBNET\fR> <\fIIP\fR>
 .SH DESCRIPTION
 Override the WAN IP for a single device
 .SH OPTIONS
 .TP
 \fB\-\-wan\-ip\fR \fI<WAN_IP>\fR
 
+.TP
+\fB\-\-clear\fR
+Remove the pinned WAN IP, falling back to the inherited one
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
