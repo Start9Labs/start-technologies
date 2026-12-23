@@ -222,7 +222,7 @@ Wie dieses VPN seinen eigenen VPN-Server erreicht: direkt über das Internet ode
 
 ### DNS-Server
 
-Optional. Ersetzt die DNS-Server aus der Konfigurationsdatei. Profile, die über dieses VPN geroutet werden, lösen Namen mit diesen Servern durch den Tunnel auf, sofern sie keine eigenen festlegen. Gibt es weder hier noch in der Konfiguration noch im benutzerdefinierten System-DNS Server, lösen diese Profile Namen durch den Tunnel mit 1.1.1.1 (Cloudflare) auf.`,
+Optional. Ersetzt die DNS-Server aus der Konfigurationsdatei. Profile, die über dieses VPN geroutet werden, lösen Namen mit diesen Servern durch den Tunnel auf, sofern sie keine eigenen festlegen. Gibt es weder hier noch in der Konfiguration noch im benutzerdefinierten System-DNS Server, lösen diese Profile Namen durch den Tunnel mit 1.1.1.1 (Cloudflare) auf.
 
 ### Routerzugriff
 

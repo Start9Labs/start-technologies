@@ -222,7 +222,7 @@ Jak ten VPN dociera do własnego serwera VPN: bezpośrednio przez internet albo 
 
 ### Serwery DNS
 
-Opcjonalne. Zastępuje serwery DNS z pliku konfiguracyjnego. Profile kierowane przez tę sieć VPN rozwiązują nazwy przez tunel za pomocą tych serwerów, chyba że ustawią własne. Jeśli nie ma ich tutaj, w konfiguracji ani we własnym systemowym DNS, te profile rozwiązują nazwy przez tunel za pomocą 1.1.1.1 (Cloudflare).`,
+Opcjonalne. Zastępuje serwery DNS z pliku konfiguracyjnego. Profile kierowane przez tę sieć VPN rozwiązują nazwy przez tunel za pomocą tych serwerów, chyba że ustawią własne. Jeśli nie ma ich tutaj, w konfiguracji ani we własnym systemowym DNS, te profile rozwiązują nazwy przez tunel za pomocą 1.1.1.1 (Cloudflare).
 
 ### Dostęp do routera
 

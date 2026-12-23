@@ -222,7 +222,7 @@ Cómo llega esta VPN a su propio servidor VPN: directamente por internet o a tra
 
 ### Servidores DNS
 
-Opcional. Reemplaza los servidores DNS del archivo de configuración. Los perfiles enrutados por esta VPN resuelven a través del túnel con estos servidores, salvo que definan los suyos. Si no hay ninguno aquí, en la configuración ni en el DNS personalizado del sistema, esos perfiles resuelven a través del túnel con 1.1.1.1 (Cloudflare).`,
+Opcional. Reemplaza los servidores DNS del archivo de configuración. Los perfiles enrutados por esta VPN resuelven a través del túnel con estos servidores, salvo que definan los suyos. Si no hay ninguno aquí, en la configuración ni en el DNS personalizado del sistema, esos perfiles resuelven a través del túnel con 1.1.1.1 (Cloudflare).
 
 ### Acceso al router
 

@@ -222,7 +222,7 @@ How this VPN reaches its own VPN server: directly over the Internet, or through 
 
 ### DNS Servers
 
-Optional. Replaces the DNS servers in the config file. Profiles routed through this VPN resolve through the tunnel with these servers unless they set their own. With none here, in the config, or in the system's custom DNS, those profiles resolve through the tunnel with 1.1.1.1 (Cloudflare).`,
+Optional. Replaces the DNS servers in the config file. Profiles routed through this VPN resolve through the tunnel with these servers unless they set their own. With none here, in the config, or in the system's custom DNS, those profiles resolve through the tunnel with 1.1.1.1 (Cloudflare).
 
 ### Router access
 

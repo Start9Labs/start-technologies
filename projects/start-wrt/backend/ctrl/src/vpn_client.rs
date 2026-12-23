@@ -1644,7 +1644,7 @@ fn append_admin_reply_routes(
                 IpAddr::V4(addr) => network.append(
                     &NetworkRule {
                         src: Some(format!("{addr}/32")),
-                        lookup,
+                        lookup: Some(lookup),
                         priority: Some(priority),
                         suppress_prefixlength,
                         ..Default::default()
@@ -1654,7 +1654,7 @@ fn append_admin_reply_routes(
                 IpAddr::V6(addr) => network.append(
                     &NetworkRule6 {
                         src: Some(format!("{addr}/128")),
-                        lookup,
+                        lookup: Some(lookup),
                         priority: Some(priority),
                         suppress_prefixlength,
                         ..Default::default()
@@ -3279,7 +3279,7 @@ mod tests {
             .find_map(|s| {
                 s.get::<NetworkRule>()
                     .ok()
-                    .filter(|r| r.lookup == ADMIN_TABLE_BASE)
+                    .filter(|r| r.lookup == Some(ADMIN_TABLE_BASE))
             })
             .unwrap();
         assert_eq!(rule.src.as_deref(), Some("10.59.246.2/32"));
@@ -3293,7 +3293,7 @@ mod tests {
             .find_map(|s| {
                 s.get::<NetworkRule6>()
                     .ok()
-                    .filter(|r| r.lookup == ADMIN_TABLE_BASE)
+                    .filter(|r| r.lookup == Some(ADMIN_TABLE_BASE))
             })
             .unwrap();
         assert_eq!(rule6.src.as_deref(), Some("fd59::2/128"));
@@ -3303,7 +3303,7 @@ mod tests {
             .find_map(|s| {
                 s.get::<NetworkRule>()
                     .ok()
-                    .filter(|r| r.lookup == MAIN_TABLE)
+                    .filter(|r| r.lookup == Some(MAIN_TABLE))
             })
             .expect("a LAN destination escapes the tunnel");
         assert_eq!(
@@ -3317,7 +3317,7 @@ mod tests {
             .find_map(|s| {
                 s.get::<NetworkRule6>()
                     .ok()
-                    .filter(|r| r.lookup == MAIN_TABLE)
+                    .filter(|r| r.lookup == Some(MAIN_TABLE))
             })
             .expect("a LAN destination escapes the tunnel over IPv6");
         assert_eq!(
@@ -6253,6 +6253,8 @@ config wireguard_wg_inner 'inner_peer0'
                     mtu: None,
                     server: None,
                     chain_id: None,
+                    admin_web: None,
+                    admin_ssh: None,
                 },
                 Some("wg_d"),
             )
@@ -6286,6 +6288,8 @@ config wireguard_wg_inner 'inner_peer0'
                     mtu: None,
                     server: None,
                     chain_id: None,
+                    admin_web: None,
+                    admin_ssh: None,
                 },
                 Some("wg_d"),
             )
