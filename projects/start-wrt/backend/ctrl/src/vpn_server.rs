@@ -702,6 +702,8 @@ const PEER_SUBNET_ROUTE_PREFIX: &str = "vsn_";
 const PEER_SUBNET_RULE_PREFIX: &str = "vsr_";
 const PEER_LOCAL6_RULE_PREFIX: &str = "vsl6_";
 const PEER_RULE6_PREFIX: &str = "vsr6_";
+const PEER_CROSS_ROUTE_PREFIX: &str = "vxr_";
+const PEER_SUBNET_CROSS_ROUTE_PREFIX: &str = "vxs_";
 
 pub(crate) fn peer_routing_interface<'name>(ty: &str, name: &'name str) -> Option<&'name str> {
     match ty {
@@ -752,18 +754,13 @@ pub(crate) fn sync_peer_policy_routes(
     }
     let table = u32::from(profile.vpn_slot());
 
-    // 3. Check if a VPN server exists for this profile
-    let vpn_exists = cfgs["startwrt"]
-        .sections
-        .iter()
-        .filter_map(|s| s.get::<UciVpnServer>().ok())
-        .any(|meta| meta.interface == wg_interface_name);
-
-    if !vpn_exists {
+    let Some(server) = vpn_servers(cfgs)
+        .into_iter()
+        .find(|meta| meta.interface == wg_interface_name)
+    else {
         return Ok(());
-    }
+    };
 
-    // 4. Add a /32 route for each legacy peer in the policy routing table
     for ip in legacy_peer_ips(cfgs, &wg_interface_name) {
         let route_name = format!("{PEER_ROUTE_PREFIX}{profile_interface}_{}", ip.octets()[3]);
         profiles::upsert_named(
@@ -778,43 +775,30 @@ pub(crate) fn sync_peer_policy_routes(
         )?;
     }
 
-    // 4b. The peer subnet: reachable from the table, and routed through it.
-    if let Some(subnet) = peer_subnet_of(cfgs, &wg_interface_name) {
-        cfgs["network"].append(
+    if let Some(subnet) = server.peer_network() {
+        profiles::upsert_named(
+            &mut cfgs["network"],
+            &vsn_name,
             &NetworkRoute {
                 interface: wg_interface_name.clone(),
-                target: format!("{subnet}/24"),
+                target: subnet.to_string(),
                 table: Some(table),
                 ..Default::default()
             },
-            Some(&vsn_name),
         )?;
-        cfgs["network"].append(
+        profiles::upsert_named(
+            &mut cfgs["network"],
+            &vsr_name,
             &NetworkRule {
-                src: Some(format!("{subnet}/24")),
+                src: Some(subnet.to_string()),
                 lookup: Some(table),
                 priority: Some(crate::profiles::VPN_ROUTING_PRIORITY),
                 ..Default::default()
             },
-            Some(&vsr_name),
         )?;
     }
 
-    // 5. IPv6 egress steering for the inbound server interface. Peer v6 ingresses
-    //    on wg_<X>, which the profile's prl6_/prr6_ rules (keyed on `in: br-lan.N`)
-    //    do NOT match — so without these it would fall to the main table and leak
-    //    out wan6 on a vpn-routed profile. Mirror prl6_/prr6_ for `in: wg_<X>`:
-    //      * vsl6_: lookup main, suppress_prefixlength=0 — local/cross-VLAN escape
-    //        so peer→sibling and peer→own-LAN v6 stay local (matching the connected
-    //        /64 routes in main and the peer /128s route_allowed_ips installs
-    //        there). Suppressing the default route keeps it from sending public v6
-    //        to wan6.
-    //      * vsr6_: the profile's VPN default or unreachable route.
-    //    Installed whenever an inbound server exists on a vpn-routed profile,
-    //    independent of v6 capability, so peer v6 can never leak (a v4-only tunnel
-    //    drops it on the kill-switch). v6 reachability needs no per-table peer
-    //    routes (unlike v4's vpr_): the escape rule + the /128-in-main beat any
-    //    /64, and no proxy_ndp is needed because the peer lives on a dedicated /64.
+    // Inbound IPv6 peers need fail-closed steering even with a v4-only outbound.
     profiles::upsert_named(
         &mut cfgs["network"],
         &vsl6_name,
@@ -853,60 +837,54 @@ pub(crate) fn sync_peer_policy_routes(
 /// rules (driven by `lan_access`) — these routes only correct the L3 path and
 /// grant no reachability the firewall does not already permit.
 pub(crate) fn sync_vpn_peer_cross_routes(cfgs: &mut Configs) -> Result<(), Error> {
-    cfgs["network"].sections.retain(|s| {
-        !s.name()
-            .as_deref()
-            .map_or(false, |n| n.starts_with("vxr_") || n.starts_with("vxs_"))
-    });
-
     let vpn_profiles = crate::profiles::vpn_routing_tables(&cfgs["startwrt"]);
-    if vpn_profiles.is_empty() {
-        return Ok(());
-    }
-
-    // 3. Each inbound VPN server: (profile_interface, wg_interface).
-    let servers: Vec<(String, String)> = cfgs["startwrt"]
-        .sections
-        .iter()
-        .filter_map(|s| s.get::<UciVpnServer>().ok())
-        .map(|meta| (meta.profile_interface, meta.interface))
-        .collect();
-
-    // 4. Add each server's routes into every OTHER vpn-routed profile's table.
-    for (server_iface, wg_iface) in &servers {
+    let servers = if vpn_profiles.is_empty() {
+        Vec::new()
+    } else {
+        vpn_servers(cfgs)
+    };
+    let mut routes = Vec::new();
+    for server in servers {
+        let server_iface = &server.profile_interface;
+        let wg_iface = &server.interface;
         let peer_ips = legacy_peer_ips(cfgs, wg_iface);
-        let subnet = peer_subnet_of(cfgs, wg_iface);
+        let subnet = server.peer_network();
         for (table_iface, table) in &vpn_profiles {
             if table_iface == server_iface {
                 continue;
             }
             if let Some(subnet) = subnet {
-                cfgs["network"].append(
-                    &NetworkRoute {
+                routes.push((
+                    format!("{PEER_SUBNET_CROSS_ROUTE_PREFIX}{server_iface}_{table_iface}"),
+                    NetworkRoute {
                         interface: wg_iface.clone(),
-                        target: format!("{subnet}/24"),
+                        target: subnet.to_string(),
                         table: Some(*table),
                         ..Default::default()
                     },
-                    Some(&format!("vxs_{server_iface}_{table_iface}")),
-                )?;
+                ));
             }
             for ip in &peer_ips {
-                let route_name = format!("vxr_{}_{}_{}", server_iface, table_iface, ip.octets()[3]);
-                cfgs["network"].append(
-                    &NetworkRoute {
+                routes.push((
+                    format!(
+                        "{PEER_CROSS_ROUTE_PREFIX}{server_iface}_{table_iface}_{}",
+                        ip.octets()[3],
+                    ),
+                    NetworkRoute {
                         interface: wg_iface.clone(),
-                        target: format!("{}/32", ip),
+                        target: format!("{ip}/32"),
                         table: Some(*table),
                         ..Default::default()
                     },
-                    Some(&route_name),
-                )?;
+                ));
             }
         }
     }
-
-    Ok(())
+    profiles::replace_cross_routes(
+        &mut cfgs["network"],
+        &[PEER_CROSS_ROUTE_PREFIX, PEER_SUBNET_CROSS_ROUTE_PREFIX],
+        routes,
+    )
 }
 
 /// IPv4 split-tunnel routes follow outbound LAN access. Legacy configs omit peer subnets.
@@ -4278,6 +4256,20 @@ config dhcp 'guest'
         let arena = Arena::new();
         let mut cfgs = parse_all(dir.path(), &arena, ALL_CONFIGS).await.unwrap();
         ensure_peer_subnet(&mut cfgs, "wg_guest", &[]).unwrap();
+        let foreign = NetworkRule {
+            src: Some("192.0.2.0/24".into()),
+            lookup: Some(254),
+            ..Default::default()
+        };
+        cfgs["network"].append(&foreign, Some("vxs_uplink")).unwrap();
+        let mut conflicting = cfgs.clone();
+        conflicting["network"]
+            .append(&foreign, Some("vxs_guest_lan"))
+            .unwrap();
+        let error = sync_vpn_peer_cross_routes(&mut conflicting).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Duplicate);
+        assert!(error.to_string().contains("vxs_guest_lan"));
+
         sync_peer_policy_routes(&mut cfgs, "guest").unwrap();
         sync_vpn_peer_cross_routes(&mut cfgs).unwrap();
 
@@ -4326,6 +4318,14 @@ config dhcp 'guest'
             .sections
             .iter()
             .any(|s| s.name().as_deref() == Some("vsr_guest")));
+        let foreign_rule = cfgs["network"]
+            .sections
+            .iter()
+            .find(|s| s.name().as_deref() == Some("vxs_uplink"))
+            .and_then(|s| s.get::<NetworkRule>().ok())
+            .expect("sibling route sync preserves unrelated section types");
+        assert_eq!(foreign_rule.src, foreign.src);
+        assert_eq!(foreign_rule.lookup, foreign.lookup);
     }
 
     #[tokio::test]
@@ -4974,26 +4974,27 @@ config zone
         let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
             .await
             .unwrap();
-        cfgs["network"]
-            .append(
-                &NetworkRoute {
-                    interface: "lan".into(),
-                    target: "192.0.2.0/24".into(),
-                    ..Default::default()
-                },
-                Some("vsl6_guest"),
-            )
-            .unwrap();
+        ensure_peer_subnet(&mut cfgs, "wg_guest", &[]).unwrap();
+        let uplink = NetworkInterface {
+            device: "eth2".into(),
+            proto: uciedit::openwrt::InterfaceProto::DHCP,
+            ..Default::default()
+        };
+        for name in ["vsn_guest", "vsr_guest", "vsl6_guest"] {
+            let mut cfgs = cfgs.clone();
+            cfgs["network"].append(&uplink, Some(name)).unwrap();
 
-        let error = sync_peer_policy_routes(&mut cfgs, "guest").unwrap_err();
+            let error = sync_peer_policy_routes(&mut cfgs, "guest").unwrap_err();
 
-        assert_eq!(error.kind, ErrorKind::Duplicate);
-        let mut named_sections = cfgs["network"]
-            .sections
-            .iter()
-            .filter(|s| s.name().as_deref() == Some("vsl6_guest"));
-        assert_eq!(named_sections.next().unwrap().ty(), NetworkRoute::TY);
-        assert!(named_sections.next().is_none());
+            assert_eq!(error.kind, ErrorKind::Duplicate);
+            assert!(error.to_string().contains(name));
+            let mut named_sections = cfgs["network"]
+                .sections
+                .iter()
+                .filter(|s| s.name().as_deref() == Some(name));
+            assert_eq!(named_sections.next().unwrap().ty(), NetworkInterface::TY);
+            assert!(named_sections.next().is_none());
+        }
     }
 
     #[tokio::test]
