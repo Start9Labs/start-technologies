@@ -24,6 +24,11 @@ const MENU = {
       icon: '@tui.hat-glasses',
       link: 'outbound',
     },
+    {
+      name: 'Outbound Traffic',
+      icon: '@tui.route',
+      link: 'outbound-traffic',
+    },
   ],
   Network: [
     {

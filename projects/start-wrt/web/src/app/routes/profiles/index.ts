@@ -18,6 +18,8 @@ import { TuiHeader } from '@taiga-ui/layout'
 import { filter, firstValueFrom } from 'rxjs'
 import { Placeholder } from 'src/app/components/placeholder'
 import { OutboundService } from 'src/app/routes/outbound/service'
+import { gatewayLabel, WAN } from 'src/app/utils/gateway'
+import { publishedPortsOf } from 'src/app/utils/published-ports-of'
 import {
   ApiService,
   ScheduleWindow,
@@ -75,16 +77,19 @@ import { ProfilesService } from './service'
             <td tuiTd>{{ item.fullname }}</td>
             <td tuiTd>{{ item.dnsDisplay | i18n }}</td>
             <td tuiTd>
-              @if (item.outbound === 'wan') {
-                {{ item.routingDisplay | i18n }}
+              @if (item.gateway === 'wan') {
+                {{ item.routingDisplay }}
               } @else {
                 <a
                   tuiLink
                   routerLink="/outbound/vpn"
-                  [queryParams]="{ id: item.outbound }"
+                  [queryParams]="{ id: item.gateway }"
                 >
                   {{ item.routingDisplay }}
                 </a>
+              }
+              @if (item.outbound === null) {
+                <small class="g-secondary">({{ 'System' | i18n }})</small>
               }
             </td>
             <td tuiTd>{{ item.lanAccessDisplay | i18n }}</td>
@@ -213,7 +218,7 @@ class Profiles {
     return profiles.map(p => ({
       ...p,
       dnsDisplay: this.getDnsDisplay(p),
-      routingDisplay: this.getRoutingDisplay(p.outbound, vpns || []),
+      routingDisplay: gatewayLabel(p.gateway, vpns || [], this.i18n),
       lanAccessDisplay: this.getLanAccessDisplay(p.lan_access, profiles.length),
       wanAccessDisplay: this.getWanAccessDisplay(p.wan_access),
     }))
@@ -228,17 +233,8 @@ class Profiles {
       case 'fallback':
         return 'Fallback (1.1.1.1)'
       default:
-        return 'System'
+        return 'WAN'
     }
-  }
-
-  private getRoutingDisplay(
-    outbound: string,
-    vpns: Array<{ id: string; label: string }>,
-  ): string {
-    return outbound === 'wan'
-      ? 'Direct'
-      : (vpns.find(v => v.id === outbound)?.label ?? 'Unknown')
   }
 
   private getWanAccessDisplay(access: SecurityProfile['wan_access']): string {
@@ -280,12 +276,8 @@ class Profiles {
     // A disabled VPN's tunnel never comes up, so routing a profile through it
     // would blackhole the profile — only offer the enabled ones (the backend
     // rejects the rest).
-    const outboundVpns = vpns
-      .filter(v => v.enabled)
-      .map(v => ({
-        interface: v.id,
-        label: v.label,
-      }))
+    const outboundVpns = vpns.filter(v => v.enabled)
+    const systemGateway = vpns.find(v => v.used_by_router)?.id ?? WAN
     const subnet = this.lanSubnet()
 
     // Check if editing a profile that has static IPs in its subnet, and collect
@@ -309,19 +301,12 @@ class Profiles {
             r => r.ipv4.split('.').slice(0, 3).join('.') === profileSubnet,
           ),
         )
-        const defaultName =
-          this.service.data()?.find(p => p.owns_lan)?.fullname ?? ''
-        const profileMacs = new Set(
-          devices
-            .filter(
-              d => (d.security_profile || defaultName) === profile.fullname,
-            )
-            .map(d => d.mac?.toUpperCase())
-            .filter((m): m is string => !!m),
+        publishedPortLabels = publishedPortsOf(
+          profile,
+          profiles,
+          devices,
+          ports,
         )
-        publishedPortLabels = ports
-          .filter(p => profileMacs.has(p.device_mac.toUpperCase()))
-          .map(p => p.label)
       } catch {
         // If we can't check, leave the form enabled — backend validates anyway
       }
@@ -343,6 +328,7 @@ class Profiles {
           existing: profile,
           otherProfiles,
           outboundVpns,
+          systemGateway,
           usedSubnets,
           subnetBase: {
             firstOctet: subnet.firstOctet,
@@ -354,18 +340,17 @@ class Profiles {
       })
       .subscribe(async result => {
         const { schedule_windows, ...profileFields } = result
+        const gateway = result.outbound ?? systemGateway
 
         // If this save newly routes the profile through a VPN (a change from its
-        // previous outbound) and devices on it have published ports, warn once
+        // previous gateway) and devices on it have published ports, warn once
         // that those ports stay exposed on the public WAN IP despite the VPN.
         if (
-          result.outbound !== 'wan' &&
-          result.outbound !== profile?.outbound &&
+          gateway !== WAN &&
+          gateway !== profile?.gateway &&
           publishedPortLabels.length
         ) {
-          const vpn =
-            outboundVpns.find(v => v.interface === result.outbound)?.label ??
-            result.outbound
+          const vpn = gatewayLabel(gateway, vpns, this.i18n)
           const ok = await confirmVpnExposedPort(this.dialogs, this.i18n, {
             profile: result.fullname ?? profile?.fullname ?? '',
             vpn,

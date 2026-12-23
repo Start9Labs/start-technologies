@@ -2619,6 +2619,11 @@ export const ProfileSetRequest: z.ZodIntersection<
        * "wan", an outbound VPN's interface, or null for the system gateway.
        */
       outbound: z.ZodDefault<z.ZodNullable<z.ZodString>>
+      /**
+       * "wan" or the outbound VPN that carries this profile's traffic. Ignored in
+       * requests.
+       */
+      gateway: z.ZodDefault<z.ZodString>
       lan_access: z.ZodUnion<
         readonly [
           z.ZodLiteral<'ALL'>,
@@ -2650,6 +2655,17 @@ export const ProfileSetRequest: z.ZodIntersection<
           .meta({
             description:
               '"wan", an outbound VPN\'s interface, or null for the system gateway.',
+          }),
+        /**
+         * "wan" or the outbound VPN that carries this profile's traffic. Ignored in
+         * requests.
+         */
+        gateway: z
+          .string()
+          .default(() => '')
+          .meta({
+            description:
+              '"wan" or the outbound VPN that carries this profile\'s traffic. Ignored in\nrequests.',
           }),
         lan_access: z.union([
           z.literal('ALL'),
@@ -4064,6 +4080,17 @@ export const Api = {
                       description:
                         '"wan", an outbound VPN\'s interface, or null for the system gateway.',
                     }),
+                  /**
+                   * "wan" or the outbound VPN that carries this profile's traffic. Ignored in
+                   * requests.
+                   */
+                  gateway: z
+                    .string()
+                    .default(() => '')
+                    .meta({
+                      description:
+                        '"wan" or the outbound VPN that carries this profile\'s traffic. Ignored in\nrequests.',
+                    }),
                   lan_access: z.union([
                     z.literal('ALL'),
                     z.literal('SAME_PROFILE'),
@@ -4131,6 +4158,17 @@ export const Api = {
                 .meta({
                   description:
                     '"wan", an outbound VPN\'s interface, or null for the system gateway.',
+                }),
+              /**
+               * "wan" or the outbound VPN that carries this profile's traffic. Ignored in
+               * requests.
+               */
+              gateway: z
+                .string()
+                .default(() => '')
+                .meta({
+                  description:
+                    '"wan" or the outbound VPN that carries this profile\'s traffic. Ignored in\nrequests.',
                 }),
               lan_access: z.union([
                 z.literal('ALL'),

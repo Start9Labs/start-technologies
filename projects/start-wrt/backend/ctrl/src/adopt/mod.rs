@@ -2695,6 +2695,7 @@ config interface 'wan6'
             },
             gateway_ip: Ipv4Addr::new(192, 168, 1, 1),
             outbound: None,
+            gateway: String::new(),
             lan_access: crate::profiles::LanAccess::All,
             wan_access: crate::profiles::WanAccess::Whitelist(vec!["198.51.100.2".into()]),
             dns_override: Vec::new(),
