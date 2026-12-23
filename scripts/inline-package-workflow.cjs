@@ -49,62 +49,74 @@ const inlinedWorkflowKeys = new Set([
   'jobs',
 ])
 
+function bindCall(call, workflow, prefix) {
+  const unsupported = [
+    ...Object.keys(workflow).filter(key => !inlinedWorkflowKeys.has(key)),
+    ...(call.secrets === 'inherit' ? ['secrets: inherit'] : []),
+  ]
+  if (unsupported.length) {
+    throw new Error(`Cannot inline ${call.uses}: ${unsupported.join(', ')}`)
+  }
+  const inputs = Object.fromEntries(
+    Object.entries(workflow.on.workflow_call?.inputs || {}).map(
+      ([name, specification]) => [
+        name,
+        call.with?.[name] ?? specification.default ?? '',
+      ],
+    ),
+  )
+  const secrets = call.secrets || {}
+  const jobIds = Object.fromEntries(
+    Object.keys(workflow.jobs).map(id => [id, `${prefix}_${id}`]),
+  )
+  return {
+    jobIds,
+    value: value => bindValues(value, inputs, secrets, jobIds),
+    expression: source => bindExpression(source, inputs, secrets, jobIds),
+  }
+}
+
+function jobNeeds(call, source, jobIds) {
+  const needs = [
+    ...[call.needs || []].flat(),
+    ...[source.needs || []].flat().map(id => jobIds[id]),
+  ]
+  return needs.length ? [...new Set(needs)] : undefined
+}
+
+function jobCondition(call, source, bind) {
+  const conditions = [
+    call.if,
+    source.if === undefined
+      ? undefined
+      : bind.expression(expressionBody(source.if) ?? source.if),
+  ].filter(value => value !== undefined)
+  if (!conditions.length) return undefined
+  return `\${{ ${conditions.map(value => `(${expressionBody(value) ?? value})`).join(' && ')} }}`
+}
+
 function inlinePackageWorkflow(caller, readWorkflow) {
   const result = { ...caller, jobs: {} }
 
   function expand(call, prefix) {
     const workflow = readWorkflow(call.uses)
-    const unsupported = [
-      ...Object.keys(workflow).filter(key => !inlinedWorkflowKeys.has(key)),
-      ...(call.secrets === 'inherit' ? ['secrets: inherit'] : []),
-    ]
-    if (unsupported.length) {
-      throw new Error(`Cannot inline ${call.uses}: ${unsupported.join(', ')}`)
-    }
-    const inputs = Object.fromEntries(
-      Object.entries(workflow.on.workflow_call?.inputs || {}).map(
-        ([name, specification]) => [
-          name,
-          call.with?.[name] ?? specification.default ?? '',
-        ],
-      ),
-    )
-    const secrets = call.secrets || {}
-    const jobIds = Object.fromEntries(
-      Object.keys(workflow.jobs).map(id => [id, `${prefix}_${id}`]),
-    )
-    const env = bindValues(workflow.env || {}, inputs, secrets, jobIds)
+    const bind = bindCall(call, workflow, prefix)
+    const env = bind.value(workflow.env || {})
     for (const [id, source] of Object.entries(workflow.jobs)) {
-      const job = bindValues(source, inputs, secrets, jobIds)
-      const needs = [
-        ...[call.needs || []].flat(),
-        ...[source.needs || []].flat().map(id => jobIds[id]),
-      ]
-      if (needs.length) job.needs = [...new Set(needs)]
-      const ownCondition =
-        source.if === undefined
-          ? undefined
-          : bindExpression(
-              expressionBody(source.if) ?? source.if,
-              inputs,
-              secrets,
-              jobIds,
-            )
-      const conditions = [call.if, ownCondition].filter(
-        value => value !== undefined,
-      )
-      if (conditions.length) {
-        job.if = `\${{ ${conditions.map(value => `(${expressionBody(value) ?? value})`).join(' && ')} }}`
-      }
+      const job = bind.value(source)
+      const needs = jobNeeds(call, source, bind.jobIds)
+      if (needs) job.needs = needs
+      const condition = jobCondition(call, source, bind)
+      if (condition) job.if = condition
       job.permissions ??= call.permissions
       if (job.permissions === undefined) delete job.permissions
       if (job.uses) {
-        expand(job, jobIds[id])
+        expand(job, bind.jobIds[id])
         continue
       }
       // A called workflow's env reaches its own jobs, not its nested calls.
       if (Object.keys(env).length) job.env = { ...env, ...job.env }
-      result.jobs[jobIds[id]] = job
+      result.jobs[bind.jobIds[id]] = job
     }
     return workflow
   }
