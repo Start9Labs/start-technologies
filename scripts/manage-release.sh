@@ -1824,6 +1824,11 @@ cmd_register() {
     done
 }
 
+# GnuPG signs with a key's newest signing subkey unless the spec ends in "!".
+start9_signature() {
+    gpg -u "${START9_GPG_KEY}!" --yes --detach-sign --armor -o "$2" "$1"
+}
+
 cmd_sign() {
     require_kind os cli deb wrt
     if [ -n "${REUSED_OS_RELEASE:-}" ]; then
@@ -1844,7 +1849,7 @@ cmd_sign() {
     rm -rf signatures
     mkdir signatures
     for file in "${files[@]}"; do
-        gpg -u $START9_GPG_KEY --yes --detach-sign --armor -o "signatures/${file}.start9.asc" "$file"
+        start9_signature "$file" "signatures/${file}.start9.asc"
         if [ -n "$GH_USER" ] && [ -n "$GH_GPG_KEY" ]; then
             gpg -u "$GH_GPG_KEY" --yes --detach-sign --armor -o "signatures/${file}.${GH_USER}.asc" "$file"
         fi
