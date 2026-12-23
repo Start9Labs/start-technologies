@@ -31,6 +31,8 @@ const NFT_PATH: &str = "/usr/share/startwrt/router-outbound.nft";
 /// Names the sections `rewrite_router_policy` owns. The prerm removes the
 /// firewall ones.
 const ROUTER_POLICY_PREFIX: &str = "router_outbound";
+/// The chain of `router-outbound.nft` that drops marked packets bound for the WAN.
+const DENY_CHAIN: &str = "startwrt_router_outbound_deny";
 /// The set `router-outbound.nft` exempts.
 const LOCAL_SET: &str = "router_outbound_local";
 /// After the main table (32766) and the default table (32767).
@@ -142,8 +144,9 @@ fn local_networks(cfgs: &Configs) -> Vec<(Ipv4Addr, u8)> {
         .filter_map(|section| section.get::<NetworkInterface>().ok())
         .filter(|iface| iface.proto == InterfaceProto::STATIC)
         .filter_map(|iface| {
+            let address = iface.ipv4().filter(|ip| !ip.is_loopback())?;
             let mask = u32::from(iface.ipv4_netmask()?);
-            let subnet = Ipv4Addr::from(u32::from(iface.ipv4()?) & mask);
+            let subnet = Ipv4Addr::from(u32::from(address) & mask);
             Some((subnet, mask.count_ones() as u8))
         })
         .collect()
@@ -399,16 +402,13 @@ async fn confirm_active(uci_root: &Path) -> Result<(), Error> {
     ))
 }
 
+/// A firewall reload empties the chain of an include it skips, and keeps the chain.
 async fn held_off_wan() -> bool {
-    crate::run_quiet_async(tokio::process::Command::new("nft").args([
-        "list",
-        "chain",
-        "inet",
-        "fw4",
-        "startwrt_router_outbound_deny",
-    ]))
-    .await
-    .is_ok_and(|status| status.success())
+    tokio::process::Command::new("nft")
+        .args(["list", "chain", "inet", "fw4", DENY_CHAIN])
+        .output()
+        .await
+        .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains(" drop"))
 }
 
 async fn rule_active(family: &str, wanted: &str) -> bool {

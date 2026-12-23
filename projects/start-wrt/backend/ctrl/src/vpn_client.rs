@@ -1428,6 +1428,10 @@ const CHAIN_MARK_SHIFT: u32 = 24;
 /// Chain id N routes through table CHAIN_TABLE_BASE + N, clear of profile
 /// VLAN tables (≤ 4094) and the SNI divert table (5344).
 const CHAIN_TABLE_BASE: u32 = 6000;
+/// Carried by the encrypted packets of a tunnel that connects over the WAN. They
+/// keep the socket of the packet inside, so `router-outbound.nft` would otherwise
+/// take them for the router's own connections and send them back into the tunnel.
+pub(crate) const WIREGUARD_MARK: &str = "0x200";
 /// Ahead of DNAT-return and profile rules; the mark selects only chain traffic.
 const CHAIN_RULE_PRIORITY: u32 = 90;
 const CHAIN_REJECT_PRIORITY: u32 = CHAIN_RULE_PRIORITY + 1;
@@ -2168,17 +2172,28 @@ pub(crate) fn rewrite_vpn_chain_routes(
         let via = (client.target != "Internet")
             .then(|| client_by_label(cfgs, &client.target))
             .flatten();
-        let fwmark = via
+        let chain = via
             .and_then(|target| target.chain_id)
             .map(|id| format!("{:#x}", chain_mark(id)));
+        let fwmark = chain.as_deref().unwrap_or(WIREGUARD_MARK);
         for section in &mut cfgs["network"].sections {
             if section.name().as_deref() != Some(client.interface.as_str()) {
                 continue;
             }
-            if set_interface_option(section, "fwmark", fwmark.as_deref()) {
+            if set_interface_option(section, "fwmark", Some(fwmark)) {
                 remarked.push(client.interface.clone());
             }
-            set_interface_option(section, "nohostroute", fwmark.is_some().then_some("1"));
+            set_interface_option(section, "nohostroute", chain.is_some().then_some("1"));
+        }
+    }
+    let servers = get_vpn_server_interfaces(cfgs);
+    for section in &mut cfgs["network"].sections {
+        let name = section.name().map(|name| name.to_string());
+        let Some(name) = name.filter(|name| servers.contains(name)) else {
+            continue;
+        };
+        if set_interface_option(section, "fwmark", Some(WIREGUARD_MARK)) {
+            remarked.push(name);
         }
     }
 
@@ -5491,7 +5506,7 @@ config wireguard_wg_inner 'inner_peer0'
             .await
             .unwrap();
         let remarked = rewrite_vpn_chain_routes(&mut cfgs, BOOT_ID).unwrap();
-        assert_eq!(remarked, ["wg_b", "wg_c"]);
+        assert_eq!(remarked, ["wg_a", "wg_b", "wg_c"]);
 
         let ids = ["wg_a", "wg_b", "wg_c"].map(|iface| chain_id(&cfgs, iface));
         assert_eq!(ids, [1, 2, 3]);
@@ -5606,7 +5621,10 @@ config wireguard_wg_inner 'inner_peer0'
             ]
         );
 
-        assert_eq!(interface_option(&cfgs, "wg_a", "fwmark"), None);
+        assert_eq!(
+            interface_option(&cfgs, "wg_a", "fwmark").as_deref(),
+            Some(WIREGUARD_MARK)
+        );
         assert_eq!(interface_option(&cfgs, "wg_a", "nohostroute"), None);
         assert_eq!(
             interface_option(&cfgs, "wg_b", "fwmark").as_deref(),
@@ -5687,7 +5705,10 @@ config wireguard_wg_inner 'inner_peer0'
         assert!(section(&cfgs, "vcm_wg_b").is_none());
         assert!(section(&cfgs, "vcm_block_backup").is_some());
         assert!(section(&cfgs, "vcm6_block_backup").is_some());
-        assert_eq!(interface_option(&cfgs, "wg_c", "fwmark"), None);
+        assert_eq!(
+            interface_option(&cfgs, "wg_c", "fwmark").as_deref(),
+            Some(WIREGUARD_MARK)
+        );
         assert_eq!(interface_option(&cfgs, "wg_c", "nohostroute"), None);
 
         dump_all(dir.path(), cfgs).await.unwrap();
