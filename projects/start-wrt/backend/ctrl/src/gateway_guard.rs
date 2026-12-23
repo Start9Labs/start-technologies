@@ -1,4 +1,4 @@
-//! Refuses client-initiated IPv4 traffic to other profile and VPN gateways on the router.
+//! Refuses client-initiated IPv4 traffic to other profile and enabled VPN gateways.
 //!
 //! Inbound VPN peers may use both their VPN gateway and their profile gateway.
 
@@ -6,7 +6,6 @@ use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 use std::path::Path;
 
-use ipnet::Ipv4Net;
 use uciedit::Configs;
 
 use crate::prelude::*;
@@ -30,7 +29,7 @@ fn ruleset(cfgs: &Configs) -> String {
         .chain(
             servers
                 .iter()
-                .flat_map(|s| addresses_of(cfgs, &s.interface)),
+                .flat_map(|s| vpn_gateways(cfgs, &s.interface)),
         )
         .collect();
 
@@ -67,16 +66,16 @@ fn ruleset(cfgs: &Configs) -> String {
     out
 }
 
-fn addresses_of(cfgs: &Configs, wg_interface: &str) -> Vec<Ipv4Addr> {
+/// A disabled server reserves addresses without serving a gateway.
+fn vpn_gateways(cfgs: &Configs, wg_interface: &str) -> Vec<Ipv4Addr> {
     cfgs["network"]
         .sections
         .iter()
         .find(|s| s.name().as_deref() == Some(wg_interface))
         .and_then(|s| s.get::<WgInterface>().ok())
-        .into_iter()
-        .flat_map(|wg| wg.addresses)
-        .filter_map(|address| Some(address.parse::<Ipv4Net>().ok()?.addr()))
-        .collect()
+        .filter(|wg| wg.is_wireguard() && wg.inbound_server_enabled())
+        .map(|wg| wg.ipv4_networks().map(|net| net.addr()).collect())
+        .unwrap_or_default()
 }
 
 /// Linux interface names that an nft string holds verbatim.
@@ -166,7 +165,8 @@ config interface 'guest'
 config interface 'wg_guest'
 \toption proto 'wireguard'
 \toption private_key 'unused'
-\tlist addresses '192.168.1.254/32'
+\toption listen_port '51820'
+\tlist addresses '192.168.1.254'
 \tlist addresses '192.168.255.1/24'
 \tlist addresses 'fd00:0:0:f065::1/128'
 ";
@@ -215,6 +215,30 @@ config interface 'wg_guest'
         assert!(sync(&uci_root, root).await.unwrap());
         let rendered = std::fs::read_to_string(root.join(PATH)).unwrap();
         assert_eq!(rendered, guard("192.168.1.2"));
+    }
+
+    #[tokio::test]
+    async fn a_disabled_vpn_does_not_claim_a_wan_address() {
+        let dir = router();
+        let root = dir.path();
+        let uci_root = root.join("etc/config");
+        assert!(sync(&uci_root, root).await.unwrap());
+        assert_eq!(
+            std::fs::read_to_string(root.join(PATH)).unwrap(),
+            guard("192.168.1.1")
+        );
+
+        std::fs::write(
+            uci_root.join("network"),
+            NETWORK
+                .replace("\toption listen_port '51820'\n", "")
+                .replace("192.168.50.2", "192.168.255.1"),
+        )
+        .unwrap();
+        assert!(sync(&uci_root, root).await.unwrap());
+        let rules = std::fs::read_to_string(root.join(PATH)).unwrap();
+        assert!(rules.contains("ip daddr { 192.168.0.1, 192.168.1.1 }"));
+        assert!(!rules.contains("192.168.255.1"));
     }
 
     #[tokio::test]

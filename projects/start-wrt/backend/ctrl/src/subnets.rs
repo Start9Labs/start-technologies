@@ -158,11 +158,7 @@ pub(crate) fn allocate_peer_subnet(cfgs: &Configs, live_wan: &[Ipv4Net]) -> Resu
             }
         }
         if let Ok(wg) = section.get::<WgInterface>() {
-            taken.extend(wg.addresses.iter().filter_map(|addr| {
-                addr.parse::<Ipv4Net>()
-                    .ok()
-                    .or_else(|| Ipv4Net::new(addr.parse().ok()?, 32).ok())
-            }));
+            taken.extend(wg.ipv4_networks());
         }
     }
     (0..=u8::MAX)

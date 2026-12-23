@@ -31,8 +31,8 @@ const ALWAYS: &[(&str, &str)] = &[
     ),
     (
         "firewall",
-        "devices and inbound VPN clients are refused at IPv4 profile or VPN gateways \
-         other than their own",
+        "devices and inbound VPN clients are refused at IPv4 profile gateways and enabled \
+         inbound VPN gateways other than their own",
     ),
     (
         "firewall",

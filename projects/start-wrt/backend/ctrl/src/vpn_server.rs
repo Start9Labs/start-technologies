@@ -53,6 +53,19 @@ impl WgInterface {
     pub fn disabled(&self) -> bool {
         self.disabled.as_deref() == Some("1")
     }
+
+    pub(crate) fn inbound_server_enabled(&self) -> bool {
+        self.listen_port.is_some()
+    }
+
+    /// Bare IPv4 addresses have a /32 prefix in netifd.
+    pub(crate) fn ipv4_networks(&self) -> impl Iterator<Item = Ipv4Net> + '_ {
+        self.addresses.iter().filter_map(|addr| {
+            addr.parse::<Ipv4Net>()
+                .ok()
+                .or_else(|| Ipv4Net::new(addr.parse().ok()?, 32).ok())
+        })
+    }
 }
 
 /// VPN server metadata stored in /etc/config/startwrt
@@ -1286,7 +1299,7 @@ pub async fn list(_ctx: ServerContext) -> Result<VpnServers, Error> {
             Some(VpnServer {
                 profile: vpn_meta.profile_interface.clone(),
                 label: vpn_meta.label.clone(),
-                enabled: wg_iface.listen_port.is_some(),
+                enabled: wg_iface.inbound_server_enabled(),
                 listen_port: vpn_meta.listen_port,
                 endpoint: vpn_meta.endpoint.clone(),
                 public_key,
