@@ -10,6 +10,7 @@
 //! router's configuration has been through. sysupgrade, the setup wizard's
 //! Update flash and config backups carry it with the rest of the configuration.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use openssl::pkey::PKey;
@@ -190,9 +191,8 @@ impl Migration {
             | Migration::StoreVpnClientMtus
             | Migration::RouteVpnChainsByParent
             | Migration::ScopeIpv6Names
-            | Migration::RemoveOrphanedProfileRouting
-            | Migration::KeepDisabledVpnServersDown => false,
-            Migration::AdminProfileOnLanVlan => true,
+            | Migration::RemoveOrphanedProfileRouting => false,
+            Migration::AdminProfileOnLanVlan | Migration::KeepDisabledVpnServersDown => true,
         }
     }
 
@@ -781,28 +781,38 @@ async fn remove_orphaned_profile_routing(root: &Path) -> Result<(), Error> {
 }
 
 async fn keep_disabled_vpn_servers_down(root: &Path) -> Result<(), Error> {
+    let live = root == Path::new("/");
+    let _lock = if live {
+        Some(crate::vpn_server::lock_inbound_vpn_changes().await?)
+    } else {
+        None
+    };
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt"]).await?;
-    let servers: Vec<String> = crate::vpn_server::vpn_servers(&cfgs)
+    let servers: BTreeSet<String> = crate::vpn_server::vpn_servers(&cfgs)
         .into_iter()
         .map(|server| server.interface)
         .collect();
     let mut changed = false;
     for section in &mut cfgs["network"].sections {
-        if !section
-            .name()
-            .is_some_and(|name| servers.contains(&name.to_string()))
-        {
+        let Some(name) = section.name() else {
+            continue;
+        };
+        if !servers.contains(name.as_ref()) {
             continue;
         }
         let Ok(mut wg) = section.get::<WgInterface>() else {
             continue;
         };
-        if wg.is_wireguard() && !wg.inbound_server_enabled() && !wg.stays_down() {
-            wg.set_inbound_server(None);
-            section.set(&wg)?;
-            changed = true;
+        if !wg.is_wireguard() || wg.inbound_server_enabled() || wg.stays_down() {
+            continue;
         }
+        if live {
+            crate::vpn_server::stop_inbound_vpn(name.as_ref()).await?;
+        }
+        wg.set_inbound_server(None);
+        section.set(&wg)?;
+        changed = true;
     }
     if changed {
         dump_all(uci_root(root), cfgs).await?;
@@ -1743,19 +1753,30 @@ config route 'vcrb_wg_child'
         let on = wg("wg_on", "\toption listen_port '51820'\n\n");
         let outbound = wg("wg_out", "\n");
         let off = wg("wg_off", "");
-        let dir = router(None, true);
-        write(&dir, "etc/config/network", &format!("{on}{outbound}{off}"));
-        write(
-            &dir,
-            "etc/config/startwrt",
-            &format!("{}{}", server("wg_on"), server("wg_off")),
-        );
-        for _ in 0..2 {
-            keep_disabled_vpn_servers_down(dir.path()).await.unwrap();
-            assert_eq!(
-                read(&dir, "etc/config/network"),
-                format!("{on}{outbound}{off}\toption auto '0'\n")
+        let pending = pending(Migration::KeepDisabledVpnServersDown);
+        for package in [false, true] {
+            let dir = router(Some(&pending), true);
+            let install = if package {
+                crate::adopt::stage_package(dir.path());
+                "config install 'install'\n\toption mode 'apk'\n\toption adopted '1'\n\n"
+            } else {
+                ""
+            };
+            write(&dir, "etc/config/network", &format!("{on}{outbound}{off}"));
+            write(
+                &dir,
+                "etc/config/startwrt",
+                &format!("{install}{}{}", server("wg_on"), server("wg_off")),
             );
+            for _ in 0..2 {
+                write(&dir, RECORD, &pending);
+                run(dir.path()).await.unwrap();
+                assert_eq!(record(&dir), current());
+                assert_eq!(
+                    read(&dir, "etc/config/network"),
+                    format!("{on}{outbound}{off}\toption auto '0'\n")
+                );
+            }
         }
     }
 

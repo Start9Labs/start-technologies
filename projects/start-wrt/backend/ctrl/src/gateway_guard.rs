@@ -17,7 +17,7 @@ const PATH: &str = "usr/share/nftables.d/table-pre/14-startwrt-gateway-guard.nft
 
 /// fw4 retains chains an include omits.
 /// Matches the router-local destination before DNAT, including for untracked traffic.
-fn ruleset(cfgs: &Configs) -> String {
+fn ruleset(cfgs: &Configs, device_present: impl Fn(&str) -> bool) -> String {
     let subnets = Subnets::of(cfgs);
     let servers: Vec<_> = vpn_servers(cfgs)
         .into_iter()
@@ -29,7 +29,7 @@ fn ruleset(cfgs: &Configs) -> String {
         .chain(
             servers
                 .iter()
-                .flat_map(|s| vpn_gateways(cfgs, &s.interface)),
+                .flat_map(|s| vpn_gateways(cfgs, &s.interface, &device_present)),
         )
         .collect();
 
@@ -66,14 +66,18 @@ fn ruleset(cfgs: &Configs) -> String {
     out
 }
 
-/// A server that stays down reserves addresses the router may hold elsewhere.
-fn vpn_gateways(cfgs: &Configs, wg_interface: &str) -> Vec<Ipv4Addr> {
+/// A disabled server's addresses stay guarded until its device is gone.
+fn vpn_gateways(
+    cfgs: &Configs,
+    wg_interface: &str,
+    device_present: impl Fn(&str) -> bool,
+) -> Vec<Ipv4Addr> {
     cfgs["network"]
         .sections
         .iter()
         .find(|s| s.name().as_deref() == Some(wg_interface))
         .and_then(|s| s.get::<WgInterface>().ok())
-        .filter(|wg| wg.is_wireguard() && !wg.stays_down())
+        .filter(|wg| wg.is_wireguard() && (!wg.stays_down() || device_present(wg_interface)))
         .map(|wg| wg.ipv4_networks().map(|net| net.addr()).collect())
         .unwrap_or_default()
 }
@@ -104,7 +108,11 @@ pub(crate) async fn sync(uci_root: &Path, root: &Path) -> Result<bool, Error> {
         uci_root,
         &root.join(PATH),
         &["network", "startwrt"],
-        ruleset,
+        |cfgs| {
+            ruleset(cfgs, |interface| {
+                root == Path::new("/") && crate::vpn_server::vpn_device_present(interface)
+            })
+        },
     )
     .await
 }
@@ -239,6 +247,15 @@ config interface 'wg_guest'
         let rules = std::fs::read_to_string(root.join(PATH)).unwrap();
         assert!(rules.contains("ip daddr { 192.168.0.1, 192.168.1.1 }"));
         assert!(!rules.contains("192.168.255.1"));
+
+        let arena = Arena::new();
+        let cfgs = parse_all(&uci_root, &arena, &["network", "startwrt"])
+            .await
+            .unwrap();
+        assert_eq!(
+            ruleset(&cfgs, |interface| interface == "wg_guest"),
+            guard("192.168.1.1")
+        );
     }
 
     /// netifd starts an interface with neither option, holding its addresses.
@@ -246,16 +263,18 @@ config interface 'wg_guest'
     async fn a_vpn_that_can_start_stays_guarded() {
         let dir = router();
         let uci_root = dir.path().join("etc/config");
-        std::fs::write(
-            uci_root.join("network"),
-            NETWORK.replace("\toption listen_port '51820'\n", ""),
-        )
-        .unwrap();
-        let arena = Arena::new();
-        let cfgs = parse_all(&uci_root, &arena, &["network", "startwrt"])
-            .await
+        for options in ["", "\toption listen_port '51820'\n\toption auto '0'\n"] {
+            std::fs::write(
+                uci_root.join("network"),
+                NETWORK.replace("\toption listen_port '51820'\n", options),
+            )
             .unwrap();
-        assert_eq!(ruleset(&cfgs), guard("192.168.1.1"));
+            let arena = Arena::new();
+            let cfgs = parse_all(&uci_root, &arena, &["network", "startwrt"])
+                .await
+                .unwrap();
+            assert_eq!(ruleset(&cfgs, |_| false), guard("192.168.1.1"));
+        }
     }
 
     #[tokio::test]
@@ -298,7 +317,7 @@ config interface 'wg_guest'
         let cfgs = parse_all(&uci_root, &arena, &["network", "startwrt"])
             .await
             .unwrap();
-        assert_eq!(ruleset(&cfgs), guard("192.168.1.1"));
+        assert_eq!(ruleset(&cfgs, |_| false), guard("192.168.1.1"));
     }
 
     #[tokio::test]
@@ -308,6 +327,6 @@ config interface 'wg_guest'
         let cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
             .await
             .unwrap();
-        assert!(ruleset(&cfgs).ends_with("policy accept;\n}\n"));
+        assert!(ruleset(&cfgs, |_| false).ends_with("policy accept;\n}\n"));
     }
 }

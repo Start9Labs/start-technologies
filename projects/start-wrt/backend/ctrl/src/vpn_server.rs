@@ -1,11 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
+use std::time::Duration;
 
 use clap::Parser;
 use ipnet::Ipv4Net;
+use nix::net::if_::if_nametoindex;
 use rpc_toolkit::{from_fn_async_local, HandlerExt, ParentHandler};
 use serde::{Deserialize, Serialize};
+use startos::util::FileLock;
 use uciedit::openwrt::{NetworkGlobals, NetworkInterface, NetworkRoute, NetworkRule, NetworkRule6};
 use uciedit::{
     dump_all, parse_all, Arena, Configs, Line, LineComment, Section, Token, TypedSection,
@@ -25,6 +28,7 @@ const VPN_SERVER_HOST_OCTET: u8 = 254;
 const PEER_SUBNET_ROUTER_HOST: u8 = 1;
 const PEER_HOST_FIRST: u8 = 2;
 const PEER_HOST_LAST: u8 = 254;
+const VPN_CHANGES_LOCK: &str = "/var/lock/startwrt-inbound-vpn.lock";
 
 /// WireGuard interface section in /etc/config/network
 #[derive(Debug, TypedSection)]
@@ -69,7 +73,7 @@ impl WgInterface {
     }
 
     pub(crate) fn stays_down(&self) -> bool {
-        self.auto.as_deref() == Some("0")
+        !self.inbound_server_enabled() && self.auto.as_deref() == Some("0")
     }
 
     /// Bare IPv4 addresses have a /32 prefix in netifd.
@@ -405,7 +409,34 @@ pub fn vpn_server<C: CtrlContext>() -> ParentHandler<C> {
         )
 }
 
-// === Implementation ===
+/// Holds the configured enablement stable through activation or teardown.
+pub(crate) async fn lock_inbound_vpn_changes() -> Result<FileLock, Error> {
+    Ok(FileLock::new(VPN_CHANGES_LOCK, true).await?)
+}
+
+pub(crate) fn vpn_device_present(interface: &str) -> bool {
+    if_nametoindex(interface).is_ok()
+}
+
+/// Returns only after the interface no longer holds gateway addresses.
+pub(crate) async fn stop_inbound_vpn(interface: &str) -> Result<(), Error> {
+    let status = crate::run_quiet_async(tokio::process::Command::new("ifdown").arg(interface))
+        .await
+        .with_ctx(|_| (ErrorKind::Network, format!("ifdown {interface}")))?;
+    if !status.success() {
+        return Err(Error::new(
+            eyre!("ifdown {interface} exited with {status}"),
+            ErrorKind::Network,
+        ));
+    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while vpn_device_present(interface) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .map_err(|_| Error::new(eyre!("{interface} did not go down"), ErrorKind::Network))
+}
 
 /// Restart a WireGuard interface to apply peer changes.
 /// This is more reliable than network reload for WireGuard peer updates.
@@ -1345,6 +1376,7 @@ pub async fn set(
         validate_private_key(key)?;
     }
 
+    let _lock = lock_inbound_vpn_changes().await?;
     let profile_interface = &profile;
     let wg_interface_name = format!("wg_{}", profile_interface);
 
@@ -1421,6 +1453,9 @@ pub async fn set(
         let device = profile_device(&cfgs, profile_interface);
         let proxy_arp = proxy_arp_wanted(&cfgs, profile_interface);
 
+        if !config.enabled {
+            stop_inbound_vpn(&wg_interface_name).await?;
+        }
         match dump_all("/etc/config", cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
                 retries -= 1;
@@ -1446,13 +1481,6 @@ pub async fn set(
                     // reload_system() alone won't bring up an interface that was
                     // previously taken down with ifdown.
                     restart_wireguard_interface(&wg_interface_name).await?;
-                } else {
-                    // Bring the WireGuard interface down to disconnect existing clients.
-                    // reload_system() alone won't tear down an active WireGuard tunnel.
-                    let _ = crate::run_quiet_async(
-                        tokio::process::Command::new("ifdown").arg(&wg_interface_name),
-                    )
-                    .await;
                 }
                 warn_guard(sync_vpn_peer_guard("/etc/config").await);
                 reload_system().await?;
@@ -1478,6 +1506,7 @@ pub async fn set(
 /// Delete VPN server configuration for a profile
 #[instrument(skip_all)]
 pub async fn delete(_ctx: ServerContext, args: DeleteArgs) -> Result<(), Error> {
+    let _lock = lock_inbound_vpn_changes().await?;
     let profile_interface = &args.profile;
     let wg_interface_name = format!("wg_{}", profile_interface);
 
@@ -1574,9 +1603,9 @@ pub async fn peer_add(
         .get_or_insert_with(|| Base64::new(generate_psk()).to_base64())
         .clone();
 
-    // Update peer with the public key (in case it was generated)
     peer.public_key = Some(peer_public_key.clone());
 
+    let _lock = lock_inbound_vpn_changes().await?;
     let mut retries = 4;
     loop {
         let arena = Arena::new();
@@ -1683,6 +1712,7 @@ pub async fn peer_add(
 /// Delete a peer from a VPN server
 #[instrument(skip_all)]
 pub async fn peer_delete(_ctx: ServerContext, args: PeerDeleteArgs) -> Result<(), Error> {
+    let _lock = lock_inbound_vpn_changes().await?;
     let profile_interface = &args.profile;
     let wg_interface_name = format!("wg_{}", profile_interface);
     let public_key = &args.public_key;
@@ -1820,6 +1850,7 @@ pub async fn peer_reissue(
     let private_key = private_key.to_base64();
     let preshared_key = Base64::new(generate_psk()).to_base64();
 
+    let _lock = lock_inbound_vpn_changes().await?;
     let mut retries = 4;
     loop {
         let arena = Arena::new();
