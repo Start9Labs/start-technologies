@@ -75,6 +75,25 @@ for (const [path, push, pullRequest = push, osImage = false] of [
   })
 }
 
+for (const [path, wrtApk] of [
+  ['projects/start-wrt/package/startwrt/Makefile', true],
+  ['projects/start-wrt/package/startwrt/files/commit-hook', true],
+  ['projects/start-wrt/backend/files/etc/init.d/startwrt', true],
+  ['projects/start-wrt/backend/hotplug/99-startwrt-smartdns', true],
+  ['projects/start-wrt/build/build-apk.sh', true],
+  ['projects/start-wrt/build/openwrt-sdk-version', true],
+  ['projects/start-wrt/build.mk', true],
+  ['.github/workflows/start-wrt.yaml', true],
+  ['projects/start-wrt/backend/ctrl/src/lib.rs', false],
+  ['projects/start-wrt/web/src/main.ts', false],
+  ['projects/start-wrt/package/startwrt/README.md', false],
+]) {
+  test(`${path} ${wrtApk ? 'builds' : 'skips'} the OpenWrt packages`, () => {
+    for (const event of ['push', 'pull_request'])
+      assert.equal(classify([path], event).wrtApk, wrtApk, event)
+  })
+}
+
 test('the script prints step outputs for the changed paths on stdin', () => {
   const script = join(REPO, '.github/scripts/changed-products.mjs')
   const run = (args, input) =>
@@ -94,6 +113,7 @@ test('the script prints step outputs for the changed paths on stdin', () => {
       'start-registry=true',
       'start-tunnel=false',
       'os-image=false',
+      'wrt-apk=false',
       'products=start-cli start-registry',
       '',
     ].join('\n'),
@@ -107,10 +127,13 @@ test('the script prints step outputs for the changed paths on stdin', () => {
   assert.match(all.stdout, /^os-image=true$/m)
   const wrt = run(['--workflow', 'start-wrt.yaml', '--event', 'push'], changed)
   assert.equal(wrt.status, 0, wrt.stderr)
-  assert.equal(wrt.stdout, 'start-wrt=false\nos-image=false\nproducts=\n')
+  assert.equal(
+    wrt.stdout,
+    'start-wrt=false\nos-image=false\nwrt-apk=false\nproducts=\n',
+  )
   assert.equal(
     run(['--workflow', 'start-wrt.yaml', '--all'], '').stdout,
-    'start-wrt=true\nos-image=false\nproducts=start-wrt\n',
+    'start-wrt=true\nos-image=false\nwrt-apk=true\nproducts=start-wrt\n',
   )
   for (const args of [
     ['--workflow', 'build-products.yaml', '--event', 'workflow_dispatch'],

@@ -3,6 +3,7 @@ pub mod invoke;
 pub mod prelude;
 
 pub mod activity;
+pub mod adopt;
 pub mod auth;
 pub mod backup;
 pub mod bins;
@@ -462,9 +463,24 @@ impl CallRemote<ServerContext> for CliContext {
     }
 }
 
+/// Refuses an operation while another run of it holds its lock.
+pub(crate) fn begin_exclusive(
+    lock: &Arc<tokio::sync::Mutex<()>>,
+    operation: &str,
+) -> Result<tokio::sync::OwnedMutexGuard<()>, Error> {
+    lock.clone().try_lock_owned().map_err(|_| {
+        Error::new(
+            eyre!("{operation} already in progress"),
+            ErrorKind::InvalidRequest,
+        )
+    })
+}
+
 #[derive(Clone)]
 pub struct ServerContext {
     pub(crate) setup_flash: Arc<tokio::sync::Mutex<()>>,
+    /// Held by an update request and its task; procd stops the daemon before a flash.
+    pub(crate) system_update: Arc<tokio::sync::Mutex<()>>,
     pub continuations: Arc<continuations::RpcContinuations>,
     pub auth: Arc<auth::AuthState>,
     pub server_identity: startos::sign::Signer,
@@ -480,12 +496,14 @@ impl ServerContext {
         let continuations = Arc::downgrade(&self.continuations);
         let server_identity = self.server_identity.clone();
         let setup_flash = self.setup_flash.clone();
+        let system_update = self.system_update.clone();
         startos::middleware::auth::signature::RequestReplayCheck::new(&self.auth, move |auth| {
             Some(Self {
                 continuations: continuations.upgrade()?,
                 auth,
                 server_identity: server_identity.clone(),
                 setup_flash: setup_flash.clone(),
+                system_update: system_update.clone(),
                 secure_session: None,
             })
         })
@@ -505,6 +523,7 @@ impl Default for ServerContext {
     fn default() -> Self {
         Self {
             setup_flash: Arc::new(tokio::sync::Mutex::new(())),
+            system_update: Arc::new(tokio::sync::Mutex::new(())),
             continuations: Arc::new(continuations::RpcContinuations::new()),
             auth: Arc::new(auth::AuthState::in_memory()),
             server_identity: startos::sign::AnySigningKey::generate().into(),
@@ -535,14 +554,7 @@ mod server_identity_tests {
     #[test]
     fn image_preserves_the_server_identity_during_sysupgrade() {
         let path = PathBuf::from(auth::AUTH_DB_PATH);
-        let stage = include_str!("../../../build/stage-files.sh");
-        let keep = stage
-            .split("<< 'KEEPEOF'")
-            .nth(1)
-            .unwrap()
-            .split("KEEPEOF")
-            .next()
-            .unwrap();
+        let keep = include_str!("../../files/lib/upgrade/keep.d/startwrt");
         assert!(keep.lines().any(|line| line == path.to_str().unwrap()));
     }
 
@@ -592,6 +604,7 @@ pub fn main_api<C: CtrlContext + Clone>() -> ParentHandler<C> {
         .subcommand("backup", backup::backup::<C>())
         .subcommand("diagnostics", diagnostics::diagnostics::<C>())
         .subcommand("config", config_check::config::<C>())
+        .subcommand("adopt", adopt::adopt::<C>())
 }
 
 /// Spawn a command with stdio redirected to /dev/null and wait for the

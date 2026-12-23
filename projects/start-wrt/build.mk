@@ -5,7 +5,8 @@ STARTWRT_DIR := projects/start-wrt
 STARTWRT_RUST_ARCH := riscv64gc
 STARTWRT_ARCH := riscv64
 
-STARTWRT_BIN := target/$(STARTWRT_RUST_ARCH)-unknown-linux-musl/$(PROFILE)/startwrt
+startwrt_musl_bin = target/$(1)-unknown-linux-musl/$(PROFILE)/startwrt
+STARTWRT_BIN := $(call startwrt_musl_bin,$(STARTWRT_RUST_ARCH))
 STARTWRT_WEB_DIST := $(STARTWRT_DIR)/web/dist/startwrt/browser/immutable-assets.txt
 STARTWRT_WEB_CONFIG := $(STARTWRT_DIR)/web/config.json
 STARTWRT_BINDINGS_DIR := $(STARTWRT_DIR)/web/src/app/services/api
@@ -25,6 +26,10 @@ STARTWRT_RUST_SRC := $(call ls-files, $(STARTWRT_DIR)/backend)
 # shared-crate edit leaves `make start-wrt`/`start-wrt-update` with a stale binary.
 STARTWRT_SHARED_RUST_SRC := $(CORE_SRC)
 STARTWRT_WEB_SRC := $(call ls-files, $(STARTWRT_DIR)/web)
+# What the startwrt and startwrt-image packages install, besides the binary.
+STARTWRT_PACKAGE_SRC := $(call ls-files, $(STARTWRT_DIR)/package) $(call ls-files, $(STARTWRT_DIR)/backend/files) \
+	$(call ls-files, $(STARTWRT_DIR)/backend/hotplug) $(call ls-files, $(STARTWRT_DIR)/backend/nftables) \
+	$(call ls-files, $(STARTWRT_DIR)/backend/firstboot_config)
 
 STARTWRT_OPENWRT := $(STARTWRT_DIR)/openwrt
 STARTWRT_IMAGE_DIR := $(STARTWRT_OPENWRT)/bin/targets/spacemit
@@ -82,6 +87,63 @@ start-wrt-rpc-bindings-check: node_modules/.package-lock.json
 		exit 1; \
 	fi
 
+# apk installs a package labelled with the architecture in the router's /etc/apk/arch.
+STARTWRT_APK_ARCHES := aarch64_cortex-a53 aarch64_cortex-a72 aarch64_cortex-a76 aarch64_generic x86_64
+# The Rust architecture of the binary a label's package carries.
+startwrt_apk_rust_arch = $(patsubst aarch64_%,aarch64,$(1))
+STARTWRT_APK_RUST_ARCHES := $(sort $(foreach arch,$(STARTWRT_APK_ARCHES),$(call startwrt_apk_rust_arch,$(arch))))
+STARTWRT_APK_BINS := $(foreach arch,$(STARTWRT_APK_RUST_ARCHES),$(call startwrt_musl_bin,$(arch)))
+
+.PHONY: $(addprefix start-wrt-,$(STARTWRT_APK_RUST_ARCHES))
+$(addprefix start-wrt-,$(STARTWRT_APK_RUST_ARCHES)): start-wrt-%: $(call startwrt_musl_bin,%)
+
+$(STARTWRT_APK_BINS): $(call startwrt_musl_bin,%): $(STARTWRT_RUST_SRC) $(STARTWRT_SHARED_RUST_SRC) Cargo.toml Cargo.lock \
+		$(STARTWRT_WEB_DIST) $(addprefix $(STARTWRT_DIR)/build/,build-rust.sh builder-alias.sh)
+	ARCH=$* RUST_ARCH=$* PROFILE=$(PROFILE) ./$(STARTWRT_DIR)/build/build-rust.sh
+	@touch $@
+
+# The SDK workspace in $(STARTWRT_DIR)/sdk/ is disposable, like openwrt/.
+STARTWRT_APK_PREFIX := results/startwrt-$(STARTWRT_VERSION)-$(STARTWRT_SHORT_HASH)_
+STARTWRT_APKS := $(STARTWRT_APK_ARCHES:%=$(STARTWRT_APK_PREFIX)%.apk)
+
+# The package labelled $(1), carrying the binary $(2).
+define startwrt_apk
+$(STARTWRT_APK_PREFIX)$(1).apk: $(2) $(STARTWRT_PACKAGE_SRC) $(addprefix $(STARTWRT_DIR)/build/,build-apk.sh openwrt-sdk-version)
+	STARTWRT_PREBUILT=$(2) STARTWRT_VERSION=$(STARTWRT_VERSION) \
+		STARTWRT_PKGARCHES=$(1) OUT_PREFIX=$(STARTWRT_APK_PREFIX) \
+		./$(STARTWRT_DIR)/build/build-apk.sh
+endef
+
+.PHONY: start-wrt-apk
+start-wrt-apk: $(STARTWRT_APKS)
+$(foreach arch,$(STARTWRT_APK_ARCHES),$(eval $(call startwrt_apk,$(arch),$(call startwrt_musl_bin,$(call startwrt_apk_rust_arch,$(arch))))))
+
+# The K1 firmware's architecture; its package is for deploys alone, never published.
+STARTWRT_K1_APK_ARCH := riscv64_generic
+STARTWRT_K1_APK := $(STARTWRT_APK_PREFIX)$(STARTWRT_K1_APK_ARCH).apk
+$(eval $(call startwrt_apk,$(STARTWRT_K1_APK_ARCH),$(STARTWRT_BIN)))
+
+STARTWRT_APK_REMOTE = $(if $(filter file,$(origin STARTWRT_REMOTE)),$(error start-wrt-update-apk needs STARTWRT_REMOTE=root@<router>),$(STARTWRT_REMOTE))
+STARTWRT_APK_DEPLOY_ARCHES := $(STARTWRT_APK_ARCHES) $(STARTWRT_K1_APK_ARCH)
+STARTWRT_APK_DEPLOYS := $(addprefix .start-wrt-update-apk/,$(STARTWRT_APK_DEPLOY_ARCHES))
+
+.PHONY: start-wrt-update-apk $(STARTWRT_APK_DEPLOYS)
+start-wrt-update-apk:
+	@arch=$$(ssh "$(STARTWRT_APK_REMOTE)" cat /etc/apk/arch) || { \
+		echo "ERROR: $(STARTWRT_APK_REMOTE) is unreachable or does not run an apk-based OpenWrt" >&2; exit 1; }; \
+	case " $(STARTWRT_APK_DEPLOY_ARCHES) " in *" $$arch "*) ;; *) \
+		echo "ERROR: no StartWRT package is built for $(STARTWRT_APK_REMOTE) ($$arch)" >&2; exit 1 ;; esac; \
+	$(MAKE) --no-print-directory ".start-wrt-update-apk/$$arch"
+
+# Recursive recipes run even in a dry run.
+$(STARTWRT_APK_DEPLOYS): .start-wrt-update-apk/%: $(STARTWRT_APK_PREFIX)%.apk
+	@if [ "$*" = "$(STARTWRT_K1_APK_ARCH)" ] && \
+		! ssh "$(STARTWRT_APK_REMOTE)" 'test -f /rom/lib/apk/packages/startwrt-image.list'; then \
+		echo "ERROR: RISC-V apk deploys require a package-built K1 image; upgrade the K1 firmware first" >&2; exit 1; \
+	fi
+	scp -O "$<" "$(STARTWRT_APK_REMOTE):/tmp/startwrt.apk"
+	ssh "$(STARTWRT_APK_REMOTE)" 'apk add --allow-untrusted --force-reinstall /tmp/startwrt.apk; status=$$?; rm -f /tmp/startwrt.apk; exit $$status'
+
 $(STARTWRT_WEB_DIST): $(STARTWRT_WEB_SRC) $(STARTWRT_BINDINGS) $(WEB_SHARED_SRC) $(IMMUTABLE_ASSETS_GENERATOR) .angular/.updated $(STARTWRT_WEB_CONFIG)
 	npm --prefix . run build:wrt
 	touch $(STARTWRT_WEB_DIST)
@@ -93,10 +155,9 @@ $(STARTWRT_WEB_DIST): $(STARTWRT_WEB_SRC) $(STARTWRT_BINDINGS) $(WEB_SHARED_SRC)
 $(STARTWRT_WEB_CONFIG): $(STARTWRT_GIT_HASH_FILE) $(STARTWRT_DIR)/web/config-sample.json $(STARTWRT_DIR)/web/update-config.sh
 	./$(STARTWRT_DIR)/web/update-config.sh
 
-# Run start-wrt's Rust unit tests (startwrt-core + uciedit), package-scoped and
-# containerized — mirrors start-core-test. See build/run-tests.sh.
 .PHONY: start-wrt-test
 start-wrt-test: $(STARTWRT_RUST_SRC) $(ENVIRONMENT_FILE)
+	bash $(STARTWRT_DIR)/build/test-update-apk.sh
 	./$(STARTWRT_DIR)/build/run-tests.sh
 
 # Setup rebuilds pinned sources while preserving generated build state.
@@ -107,22 +168,17 @@ $(STARTWRT_OPENWRT)/.config: $(STARTWRT_DIR)/build/openwrt.diffconfig $(STARTWRT
 		$(call ls-files, $(STARTWRT_DIR)/openwrt-patches) $(call ls-files, $(STARTWRT_DIR)/openwrt-overlay)
 	./$(STARTWRT_DIR)/build/openwrt-setup.sh
 
-# Stage the binary + UCI configs + init scripts into openwrt/files/.
-.PHONY: start-wrt-stage
-start-wrt-stage: $(STARTWRT_OPENWRT)/files/.staged
-$(STARTWRT_OPENWRT)/files/.staged: $(STARTWRT_BIN) $(call ls-files, $(STARTWRT_DIR)/backend/firstboot_config) \
-		$(call ls-files, $(STARTWRT_DIR)/backend/hotplug) $(call ls-files, $(STARTWRT_DIR)/backend/nftables) \
-		$(STARTWRT_DIR)/build/stage-files.sh
-	ARCH=$(STARTWRT_ARCH) RUST_ARCH=$(STARTWRT_RUST_ARCH) PROFILE=$(PROFILE) ./$(STARTWRT_DIR)/build/stage-files.sh
-	touch $(STARTWRT_OPENWRT)/files/.staged
-
-# Full flashable image. Delegates the OpenWrt build to make -C openwrt; this is
-# the multi-hour step. Resource fencing (memory-aware -j, cgroup) from the old
-# standalone Makefile can be ported here if host stability requires it.
+# Full flashable image, the multi-hour step. The tree builds startwrt-image, and
+# with it startwrt, from package/startwrt and the riscv64 binary.
 .PHONY: start-wrt-image
 start-wrt-image: $(STARTWRT_IMAGES)
-$(STARTWRT_IMAGES) &: $(STARTWRT_OPENWRT)/.config $(STARTWRT_OPENWRT)/files/.staged
-	$(MAKE) -C $(STARTWRT_OPENWRT) V=s -j$(shell nproc)
+$(STARTWRT_IMAGES) &: $(STARTWRT_OPENWRT)/.config $(STARTWRT_BIN) $(STARTWRT_PACKAGE_SRC)
+	rsync -a --delete $(STARTWRT_DIR)/package/startwrt/ $(STARTWRT_OPENWRT)/package/startwrt/
+	$(MAKE) -C $(STARTWRT_OPENWRT) defconfig
+	$(MAKE) -C $(STARTWRT_OPENWRT) package/startwrt/clean
+	$(MAKE) -C $(STARTWRT_OPENWRT) V=s -j$(shell nproc) \
+		STARTWRT_SRC=$(CURDIR)/$(STARTWRT_DIR) STARTWRT_PREBUILT=$(CURDIR)/$(STARTWRT_BIN) \
+		STARTWRT_VERSION=$(STARTWRT_VERSION)
 	mkdir -p results
 	gzip -9nc $(STARTWRT_IMAGE_DIR)/$(STARTWRT_SDCARD_SRC) > results/$(STARTWRT_SDCARD_NAME)
 	cp $(STARTWRT_IMAGE_DIR)/$(STARTWRT_SYSUPGRADE_SRC) results/$(STARTWRT_SYSUPGRADE_NAME)
@@ -148,8 +204,9 @@ start-wrt-update: $(STARTWRT_BIN)
 .PHONY: start-wrt-clean
 start-wrt-clean:
 	rm -f results/$(STARTWRT_SDCARD_NAME) results/$(STARTWRT_SYSUPGRADE_NAME)
+	rm -f $(STARTWRT_APKS) $(STARTWRT_K1_APK)
+	rm -rf $(STARTWRT_DIR)/sdk
 	rm -rf $(STARTWRT_DIR)/web/dist
-	rm -rf $(STARTWRT_OPENWRT)/files
 	rm -rf $(STARTWRT_OPENWRT)/build_dir $(STARTWRT_OPENWRT)/staging_dir $(STARTWRT_OPENWRT)/tmp $(STARTWRT_OPENWRT)/bin
 	rm -f $(STARTWRT_OPENWRT)/.config
 

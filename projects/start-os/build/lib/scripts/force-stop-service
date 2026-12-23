@@ -1,0 +1,283 @@
+#!/bin/bash
+# TECH DEBT: an ugly hack for 0.4.2.x hosts restarting into 0.4.3. Remove it, and
+# its arming block in `upgrade`, once 0.4.3 has shipped.
+#
+# Finishes a 0.4.2.x restart hung on a wedged service runtime, on request or once
+# the restart has been pending for auto_after_seconds.
+# Runs on 0.4.2.x hosts: it may use only their RPCs, mounts and tools.
+
+set -uo pipefail
+
+request_key=forceStop
+auto_after_seconds=1800
+
+call() {
+    local cookie request reply
+    cookie=$(<"$1") 2>/dev/null || return 1
+    [ -n "$cookie" ] || return 1
+    request=$(jq -cn --arg method "$2" --argjson params "$3" '{method: $method, params: $params}') || return 1
+    reply=$(printf 'Authorization: Bearer %s\n' "$cookie" |
+        curl -q -sf --noproxy '*' --max-time 10 http://localhost/rpc/v1 \
+            -H @- -H 'Content-Type: application/json' -d "$request") || return 1
+    jq -ce 'objects | select(has("result") and (has("error") | not))' <<<"$reply"
+}
+
+rpc() {
+    call /run/startos/rpc.authcookie "$@"
+}
+
+dump() {
+    rpc db.dump "$(jq -cn --arg pointer "$1" '{pointer: $pointer}')"
+}
+
+startd_invocation() {
+    systemctl show -p InvocationID --value startd.service | grep -Ex '[a-f0-9]{32}'
+}
+
+restart_state() {
+    dump /public/serverInfo/statusInfo |
+        jq -er '.result.value | select(.shuttingDown != true) | .restarting | booleans | tostring'
+}
+
+finish_restart() {
+    [ -n "$1" ] && [ "$(startd_invocation)" = "$1" ] &&
+        call /run/startos/diagnostic.authcookie diagnostic.error '{}' >/dev/null &&
+        [ "$(startd_invocation)" = "$1" ] &&
+        call /run/startos/diagnostic.authcookie diagnostic.restart '{}' >/dev/null
+}
+
+service_containers() {
+    awk '
+        $4 ~ /^(\/package-data)?\/logs\/[a-z0-9]+(-[a-z0-9]+)*$/ &&
+        $5 ~ /^\/var\/lib\/lxc\/[A-Z2-7]{32}\/rootfs\/var\/log\/journal\/[a-f0-9]{32}$/ {
+            n = split($4, source, "/"); split($5, mount, "/"); print source[n], mount[5]
+        }
+    ' /proc/1/mountinfo | sort -u
+}
+
+stop_container() {
+    lxc-attach -n "$1" --clear-env -- /bin/bash -s 9>&- <<'LXC'
+set -u
+
+children() {
+    local status p
+    for status in /proc/[0-9]*/status; do
+        if awk -v pid="$1" '$1 == "PPid:" && $2 == pid {found = 1} END {exit !found}' "$status" 2>/dev/null; then
+            p=${status%/status}
+            printf '%s\n' "${p##*/}"
+        fi
+    done
+}
+
+live_state() {
+    awk '$1 == "State:" && $2 !~ /^[XZ]$/ {print $2; exit}' "/proc/$1/status" 2>/dev/null
+}
+
+live() {
+    [ -n "$(live_state "$1")" ]
+}
+
+signal_command() {
+    kill "-$1" "$2" 2>/dev/null || ! live "$2"
+}
+
+pause() {
+    local state
+    kill -STOP "$1" 2>/dev/null || return 1
+    while state=$(live_state "$1") && [ -n "$state" ]; do
+        [ "$state" = T ] && return 0
+        sleep 0.1
+    done
+    return 1
+}
+
+main=$(systemctl show -p MainPID --value container-runtime.service) || exit 1
+[[ "$main" =~ ^[1-9][0-9]*$ ]] || exit 1
+runtime=
+for p in $(children "$main"); do
+    mapfile -d '' -t argv 2>/dev/null <"/proc/$p/cmdline" || continue
+    if [ "${argv[0]-}" = /usr/bin/node ] && [ "${argv[3]-}" = /usr/lib/startos/init/index.js ]; then
+        [ -z "$runtime" ] || exit 1
+        runtime=$p
+    fi
+done
+[ -n "$runtime" ] || exit 1
+
+declare -A held_wrappers=()
+runtime_paused=false
+resume() {
+    local p
+    for p in "${!held_wrappers[@]}"; do kill -CONT "$p" 2>/dev/null || true; done
+    if "$runtime_paused"; then kill -CONT "$runtime" 2>/dev/null || true; fi
+}
+trap resume EXIT
+trap 'exit 130' INT TERM HUP
+
+# The runtime drains captured output; held wrappers prevent relaunch on exit.
+while :; do
+    runtime_paused=true
+    pause "$runtime" || exit 1
+    commands=()
+    for p in $(children "$runtime"); do
+        [ -z "${held_wrappers[$p]+held}" ] || continue
+        mapfile -d '' -t argv 2>/dev/null <"/proc/$p/cmdline" || continue
+        exe=${argv[0]-}
+        [ "${exe##*/}" = start-container ] && [ "${argv[1]-}" = subcontainer ] || continue
+        case "${argv[2]-}" in
+            exec) ;;
+            # SDK 4.1's commandless launch has only the subcontainer path.
+            launch) [ "${#argv[@]}" -gt 4 ] || continue ;;
+            *) continue ;;
+        esac
+        held_wrappers[$p]=1
+        if ! pause "$p"; then
+            live "$p" && exit 1
+            unset "held_wrappers[$p]"
+            continue
+        fi
+        mapfile -t child < <(children "$p")
+        [ "${#child[@]}" -le 1 ] || exit 1
+        if [ "${#child[@]}" -eq 1 ] && live "${child[0]}"; then
+            commands+=("${child[0]}")
+        fi
+    done
+
+    if [ "${#commands[@]}" -eq 0 ]; then
+        # A held wrapper may not have spawned its command.
+        for p in "${!held_wrappers[@]}"; do
+            signal_command KILL "$p" || exit 1
+        done
+        kill -KILL "$runtime" || exit 1
+        trap - EXIT
+        exit 0
+    fi
+
+    kill -CONT "$runtime" || exit 1
+    runtime_paused=false
+    for p in "${commands[@]}"; do
+        signal_command TERM "$p" || exit 1
+    done
+    for p in "${commands[@]}"; do
+        while live "$p"; do sleep 2; done
+    done
+done
+LXC
+}
+
+is_target() {
+    [ "$1" = '*' ] || [[ "$1" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]
+}
+
+cancel_quiescing_update() {
+    if dump "/public/packageData/$1" | jq -e '.result.value | .stateInfo.state == "updating" and .statusInfo.desired.main == "updating"' >/dev/null; then
+        rpc package.cancel-install "$(jq -cn --arg id "$1" '{id: $id}')" >/dev/null ||
+            echo "Could not cancel the interrupted update of $1" >&2
+    fi
+}
+
+force_stop() (
+    exec 9>/run/startos/force-stop.lock || exit 1
+    flock 9 || exit 1
+    # Exit 2 leaves automatic recovery eligible after an unconfirmed restart.
+    if [ -z "$2" ] || [ "$(startd_invocation)" != "$2" ] ||
+        [ "$(restart_state)" != true ] || [ "$(startd_invocation)" != "$2" ]; then
+        echo 'No restart confirmed for this startd invocation' >&2
+        exit 2
+    fi
+    candidates=()
+    while read -r id guid; do
+        [ "$1" = '*' ] || [ "$id" = "$1" ] || continue
+        [ "$(lxc-info -n "$guid" -sH)" = RUNNING ] || continue
+        candidates+=("$id:$guid")
+    done < <(service_containers)
+    if [ "${#candidates[@]}" -eq 0 ] || { [ "$1" != '*' ] && [ "${#candidates[@]}" -ne 1 ]; }; then
+        echo "No unambiguous live container for $1" >&2
+        exit 1
+    fi
+    stopped=1
+    for candidate in "${candidates[@]}"; do
+        [ "$(startd_invocation)" = "$2" ] || exit 2
+        id=${candidate%:*}
+        guid=${candidate#*:}
+        echo "Waiting for commands in $id ($guid) to exit"
+        if stop_container "$guid"; then
+            [ "$(startd_invocation)" = "$2" ] || exit 2
+            stopped=0
+            cancel_quiescing_update "$id"
+        else
+            echo "Could not stop the runtime in $id ($guid)" >&2
+        fi
+    done
+    exit "$stopped"
+)
+
+watch_requests() {
+    local request params target invocation= current now status ready=false pending=false auto_at=unconfirmed
+    # The UI mailbox accepts requests made after staging the image.
+    rpc db.put.ui "$(jq -cn --arg pointer "/$request_key" '{pointer: $pointer, value: null}')" >/dev/null || return 1
+    while true; do
+        current=$(startd_invocation)
+        if [ -n "$current" ]; then
+            if [ "$current" != "$invocation" ]; then
+                invocation=$current
+                pending=false
+                auto_at=unconfirmed
+            fi
+            if "$pending" && finish_restart "$invocation"; then return 0; fi
+            # A persisted restart flag can outlive its startd invocation.
+            case "$(restart_state)" in
+                false) auto_at=idle; pending=false ;;
+                true)
+                    if [ "$auto_at" != unconfirmed ] && [ "$auto_at" != attempted ]; then
+                        read -r now _ < /proc/uptime || return 1
+                        now=${now%%.*}
+                        if [ "$auto_at" = idle ]; then auto_at=$((now + auto_after_seconds)); fi
+                        if [ "$now" -ge "$auto_at" ]; then
+                            echo "Restart pending for ${auto_after_seconds}s; attempting automatic recovery"
+                            status=0
+                            force_stop '*' "$invocation" || status=$?
+                            [ "$status" -eq 2 ] || auto_at=attempted
+                            [ "$status" -ne 0 ] || pending=true
+                        fi
+                    fi
+                    ;;
+            esac
+        fi
+        if ! "$ready"; then
+            if [ -n "${NOTIFY_SOCKET:-}" ]; then systemd-notify --ready || return 1; fi
+            ready=true
+        fi
+        if [ -n "$current" ] && request=$(dump "/public/ui/$request_key" | jq -ce '.result.value | strings'); then
+            params=$(jq -cn --arg key "$request_key" --argjson request "$request" \
+                '{expr: "if .public.ui[\($key | tojson)] == \($request | tojson) then .public.ui[\($key | tojson)] = null else error(\"request changed\") end"}') || return 1
+            if rpc db.apply "$params" >/dev/null; then
+                target=${request:1:${#request}-2}
+                if is_target "$target" && force_stop "$target" "$invocation"; then pending=true; fi
+            fi
+        fi
+        sleep 10
+    done
+}
+
+if [ "$UID" -ne 0 ]; then
+    exec sudo bash "$0" "$@"
+fi
+
+case "${1:-}" in
+    --watch) watch_requests ;;
+    *)
+        target=${1:-}
+        [ "$target" = --all ] && target='*'
+        if ! is_target "$target"; then
+            echo "usage: $0 <package-id> | --all | --watch" >&2
+            exit 1
+        fi
+        invocation=$(startd_invocation) || exit 1
+        force_stop "$target" "$invocation" || exit 1
+        until finish_restart "$invocation"; do
+            current=$(startd_invocation) || current=
+            [ -z "$current" ] || [ "$current" = "$invocation" ] || exit 1
+            sleep 2
+        done
+        ;;
+esac
