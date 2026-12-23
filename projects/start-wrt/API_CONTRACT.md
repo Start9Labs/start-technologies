@@ -1701,11 +1701,15 @@ struct SystemOutbound {
 // Request: SystemOutbound
 // Response: null
 // Errors: NotFound for an unknown gateway, VpnDisabled for a disabled VPN.
+//   InvalidValue for a VPN while the router's dnsmasq has a forwarder of the
+//   user's own that would bypass it. Network when the settings were saved but the
+//   firewall or routes did not take effect.
 // Backend: stores `startwrt.system_outbound`, reapplies every profile that
 // follows it, and rewrites the router's policy rules (`router_outbound_*`) and
-// DNS forwarding. An nftables chain marks the connections the router's own
-// programs open; the rules send marked packets to the VPN's routing table and
-// refuse them while the VPN is down. Time sync, the lookups of its servers, a
+// DNS forwarding. A `dns` change alone restarts neither the network nor any
+// profile. An nftables include marks the connections the router's own programs
+// open and keeps them off the WAN; the rules send marked packets to the VPN's
+// routing table and refuse them while the VPN is down. Time sync, the lookups of its servers, a
 // VPN's own packets, and the lookup of the server of a VPN that connects over
 // the WAN always use the WAN.
 ```

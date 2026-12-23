@@ -570,6 +570,18 @@ fn owns_router_upstream(server: &str) -> bool {
         })
 }
 
+/// The `server` entries of the router's own instance that StartWRT did not write.
+/// A `serversfile` counts as one.
+pub(crate) fn stock_dns_forwarders(cfgs: &Configs) -> Vec<String> {
+    let Some(section) = cfgs["dhcp"].sections.iter().find(|s| is_main_dnsmasq(s)) else {
+        return Vec::new();
+    };
+    let mut forwarders = section.words("server");
+    forwarders.retain(|server| !owns_router_upstream(server));
+    forwarders.extend(section.words("serversfile"));
+    forwarders
+}
+
 fn remove_wan_resolver(cfgs: &mut Configs) -> bool {
     let before = cfgs["dhcp"].sections.len();
     cfgs["dhcp"]
@@ -591,7 +603,10 @@ fn router_upstreams(cfgs: &Configs) -> (Vec<String>, Option<WanResolver>) {
     let mut upstreams = match dns::outbound_dns(cfgs, &system.gateway, &system.dns) {
         dns::ProfileDns::Isp => return (Vec::new(), None),
         dns::ProfileDns::System => {
-            return (vec![dns::loopback_upstream(dns::SMARTDNS_SYSTEM_PORT)], None);
+            return (
+                vec![dns::loopback_upstream(dns::SMARTDNS_SYSTEM_PORT)],
+                None,
+            );
         }
         dns::ProfileDns::Group { .. } => vec![dns::loopback_upstream(dns::SMARTDNS_ROUTER_PORT)],
         dns::ProfileDns::Vpn { servers, via } => dns::vpn_upstreams(&servers, &via),
@@ -1487,9 +1502,10 @@ async fn reload_system_inner(restart_network: bool) -> Result<(), Error> {
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/odhcpd").arg("restart"))
             .await;
     dns::restart_smartdns().await;
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("restart"))
-            .await;
+    // A restart drops the ruleset first, and with it every VPN kill switch.
+    if let Err(e) = crate::published_ports::reload_firewall_wait().await {
+        tracing::error!("Failed to reload the firewall: {e}");
+    }
     crate::devices::reload_dnsmasq_now().await;
     // Re-apply WAN schedules — firewall restart rebuilds the nftables ruleset
     reapply_schedules_after_reload().await;
@@ -1535,9 +1551,10 @@ async fn reload_system_and_wifi_inner(restart_network: bool) -> Result<(), Error
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/odhcpd").arg("restart"))
             .await;
     dns::restart_smartdns().await;
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("restart"))
-            .await;
+    // A restart drops the ruleset first, and with it every VPN kill switch.
+    if let Err(e) = crate::published_ports::reload_firewall_wait().await {
+        tracing::error!("Failed to reload the firewall: {e}");
+    }
     crate::devices::reload_dnsmasq_now().await;
     // Re-apply WAN schedules — firewall restart rebuilds the nftables ruleset
     reapply_schedules_after_reload().await;

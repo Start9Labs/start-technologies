@@ -80,6 +80,7 @@ define Package/startwrt/install
 	grep '^/' $(STARTWRT_SRC)/backend/files/lib/upgrade/keep.d/startwrt > $(1)/lib/upgrade/keep.d/startwrt
 	chmod 0644 $(1)/lib/upgrade/keep.d/startwrt
 	$(INSTALL_DATA) ./files/packages.sh $(1)/usr/share/startwrt/packages.sh
+	$(INSTALL_DATA) $(STARTWRT_SRC)/backend/files/usr/share/startwrt/router-outbound.nft $(1)/usr/share/startwrt/router-outbound.nft
 	$(INSTALL_DIR) $(1)/lib/apk/commit_hooks.d
 	$(INSTALL_BIN) ./files/commit-hook $(1)/lib/apk/commit_hooks.d/startwrt
 endef
@@ -300,6 +301,8 @@ if [ -n "$$adopted" ]; then
 	uci -q -X show firewall | sed -nE \
 		"s/^firewall\.([^.=]+)\.name='startwrt_remote_[^']*'$$/\1/p; s/^firewall\.(sched_[^.=]*)\.name='WAN-Schedule-[^']*'$$/\1/p" |
 		sort -u | while read -r section; do uci -q delete firewall.$$section; done
+	uci -q delete firewall.router_outbound
+	uci -q delete firewall.router_outbound_local
 	uci -q commit firewall
 	blackout=
 	grep -q '# start-wrt-wifi-blackout' /etc/crontabs/root 2>/dev/null && blackout=1
