@@ -264,25 +264,24 @@ struct VersionInfo {
 
 Initiate an update to a version `system.newer-versions` lists. A firmware image downloads
 the asset from the registry, verifies BLAKE3 hash + Ed25519 signatures, then runs
-`sysupgrade`. A package install (§ 19) fetches every feed's index into an apk cache of its
-own and fails unless apk chooses the target there, both from Start9's feed alone and from
-every feed. It then runs `apk upgrade startwrt` against that cache, which the upgrade never
-refreshes, downloading every package before it changes anything, and logs to
-`/run/startwrt/upgrade.log`. The update installs the target or leaves the running version
-installed; it writes neither apk's world nor its shared cache. Its pre-install script stops the
-daemon, and apk carries on;
-the daemon the upgrade starts records the outcome in Activity. An error reaches the
-caller only when apk exits before the daemon stops. A dropped response does not establish
-the outcome; the web client confirms success from the running version.
+`sysupgrade`. A package install (§ 19) fetches the configured feed indexes into a private apk
+cache. Start9’s confirmed package must be the sole replacement candidate in those indexes.
+`apk upgrade startwrt` uses the cached indexes and predownloads uncached remote packages
+before applying changes. It leaves package constraints in apk’s world unchanged and logs to
+`/run/startwrt/upgrade.log`. The package’s pre-install script stops the daemon, and the updater
+keeps its lock until apk finishes and the updater removes the cache. The daemon the upgrade
+starts records the outcome in Activity. An error reaches the caller only when apk exits
+before the daemon stops. A dropped response does not establish the outcome; the web client
+confirms success from the running version.
 A typed response stream (the web UI) receives `FullProgress` items and a null final
 result, or the update's error; `progress` is then null. Other callers receive a GUID
 for WebSocket progress streaming. Canceling observation does not cancel an accepted
 update, and revoking the requesting key ends observation. `startwrt-cli system update`
 checks the destination router's install mode and directs package installs to Settings
-or `apk update && apk upgrade startwrt` on that router. While a
-`system.update` request is checking for, downloading, verifying or applying an
-update, another `system.update` is refused (`InvalidRequest`) until the first
-returns without an update or its update fails. A mirror that cannot be reached
+or `apk update && apk upgrade startwrt` on that router. While a `system.update` request is
+checking, downloading, verifying, applying or cleaning up its update, another
+`system.update` is refused (`InvalidRequest`), including across the package daemon restart.
+A mirror that cannot be reached
 within 30 seconds, or does not answer within 60, is skipped for the asset's next
 URL; a download that stops sending for 60 seconds fails.
 

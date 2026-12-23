@@ -14,7 +14,6 @@ use startos::sign::commitment::blake3::Blake3Commitment;
 use startos::util::io::create_file;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
-use tokio::sync::OwnedMutexGuard;
 
 use crate::continuations::{Guid, RpcContinuation, WebSocketPolicy};
 use crate::prelude::*;
@@ -119,9 +118,8 @@ async fn start_package_update(
         ..
     }: HandlerArgs<ServerContext, UpdateSystemParams, Empty, FullProgress>,
 ) -> Result<UpdateSystemRes, Error> {
-    let in_flight = crate::begin_exclusive(&ctx.system_update, "update")?;
     let apk = package::Apk::system();
-    package::update(&ctx, in_flight, apk, target_version, signer, rpc_stream).await
+    package::update(&ctx, apk, target_version, signer, rpc_stream).await
 }
 
 async fn start_image_update(
@@ -183,6 +181,7 @@ async fn start_image_update(
     let client = firmware_client(DOWNLOAD_IDLE_TIMEOUT)?;
     let version = target_ver.clone();
     let update = async move {
+        let _in_flight = in_flight;
         do_update(
             &client,
             asset,
@@ -193,10 +192,7 @@ async fn start_image_update(
         )
         .await
     };
-    begin(
-        &ctx, in_flight, signer, rpc_stream, target_ver, tracker, update,
-    )
-    .await
+    begin(&ctx, signer, rpc_stream, target_ver, tracker, update).await
 }
 
 /// Ends the progress stream of a request that found no update to install.
@@ -213,7 +209,6 @@ fn no_update(rpc_stream: Option<RpcStream<FullProgress>>) -> UpdateSystemRes {
 /// Runs an accepted update in the background and reports its progress through its end.
 async fn begin(
     ctx: &ServerContext,
-    in_flight: OwnedMutexGuard<()>,
     signer: Option<InternedString>,
     rpc_stream: Option<RpcStream<FullProgress>>,
     target_ver: String,
@@ -224,7 +219,6 @@ async fn begin(
     let target_ver_for_task = target_ver.clone();
     let tracker_for_task = tracker.clone();
     let done = tokio::spawn(async move {
-        let _in_flight = in_flight;
         let tracker = tracker_for_task;
         let target_ver = target_ver_for_task;
         let result = update.await;
