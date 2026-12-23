@@ -623,8 +623,9 @@ struct WanDnsSetRequest {
 // configuration, and reload network, SmartDNS, firewall and dnsmasq. With
 // Custom DoH, until the first successful time sync, the daemon asks the DoH
 // servers itself for peers of the running sysntpd service that ordinary DNS
-// could not resolve, then sets the clock with `ntpd -q`. It checks each DoH
-// server's CA chain and IP address but not its certificate's dates.
+// could not resolve, then sets the clock with `ntpd -q` and restarts sysntpd.
+// It checks each DoH server's CA chain and IP address but not its certificate's
+// dates.
 ```
 
 ### `wan.ddns-get`

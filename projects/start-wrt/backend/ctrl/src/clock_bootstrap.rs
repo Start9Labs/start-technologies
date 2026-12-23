@@ -29,6 +29,7 @@ use crate::profiles::WAN_SOCKET_MARK;
 use crate::tunnel_dns::RoutedRuntime;
 
 const NTPD: &str = "/usr/sbin/ntpd";
+const SYSNTPD_INIT: &str = "/etc/init.d/sysntpd";
 const NTP_PORT: u16 = 123;
 const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
@@ -55,6 +56,8 @@ trait Net {
     async fn resolves(&self, name: &str) -> bool;
     async fn resolve_undated(&self, servers: &[IpAddr], names: &[&str]) -> Vec<IpAddr>;
     async fn set_clock(&self, peers: &[IpAddr]) -> bool;
+    /// A running ntpd schedules by the old clock, and may sleep for years.
+    async fn restart_sysntpd(&self);
 }
 
 /// Whether the bootstrap completed a time sync.
@@ -84,7 +87,17 @@ async fn bootstrap(uci_root: &Path, net: &impl Net) -> Result<bool, Error> {
     {
         return Ok(false);
     }
-    Ok(net.set_clock(&peers).await)
+    if !net.set_clock(&peers).await {
+        return Ok(false);
+    }
+    if net
+        .active_peers()
+        .await
+        .is_ok_and(|peers| !peers.is_empty())
+    {
+        net.restart_sysntpd().await;
+    }
+    Ok(true)
 }
 
 async fn doh_servers(uci_root: &Path) -> Result<Vec<IpAddr>, Error> {
@@ -190,6 +203,15 @@ impl Net for SystemNet {
                 false
             }
             Err(_) => false,
+        }
+    }
+
+    async fn restart_sysntpd(&self) {
+        let mut restart = tokio::process::Command::new(SYSNTPD_INIT);
+        match crate::run_quiet_async(restart.arg("restart")).await {
+            Ok(status) if status.success() => {}
+            Ok(status) => tracing::warn!("Could not restart sysntpd ({status})"),
+            Err(e) => tracing::warn!("Could not restart sysntpd: {e}"),
         }
     }
 }
@@ -338,6 +360,8 @@ mod tests {
         clock_valid: Cell<bool>,
         sync_during_ordinary_lookup: bool,
         stop_during_fallback: bool,
+        stop_during_sync: bool,
+        sync_fails: bool,
         calls: RefCell<Vec<String>>,
     }
 
@@ -380,7 +404,14 @@ mod tests {
 
         async fn set_clock(&self, peers: &[IpAddr]) -> bool {
             self.calls.borrow_mut().push(format!("set_clock {peers:?}"));
-            true
+            if self.stop_during_sync {
+                self.active.borrow_mut().clear();
+            }
+            !self.sync_fails
+        }
+
+        async fn restart_sysntpd(&self) {
+            self.calls.borrow_mut().push("restart_sysntpd".into());
         }
     }
 
@@ -420,6 +451,7 @@ mod tests {
                     format!("resolves {PUBLIC}"),
                     format!("doh [1.1.1.1] {asked:?}"),
                     format!("set_clock [{ADDRESS}]"),
+                    "restart_sysntpd".to_string(),
                 ]
             );
         }
@@ -472,6 +504,29 @@ mod tests {
                 .borrow()
                 .iter()
                 .any(|call| call.starts_with("set_clock")));
+        }
+    }
+
+    #[tokio::test]
+    async fn sysntpd_restarts_only_after_a_sync_and_only_if_still_running() {
+        for (net, set) in [
+            (
+                FakeNet {
+                    stop_during_sync: true,
+                    ..FakeNet::with_peers()
+                },
+                true,
+            ),
+            (
+                FakeNet {
+                    sync_fails: true,
+                    ..FakeNet::with_peers()
+                },
+                false,
+            ),
+        ] {
+            assert_eq!(bootstrap_with(DOH, &net).await, set);
+            assert!(!net.calls.borrow().contains(&"restart_sysntpd".to_string()));
         }
     }
 
