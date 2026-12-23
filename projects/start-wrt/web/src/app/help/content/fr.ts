@@ -183,6 +183,19 @@ IPv6 permet à vos appareils d’être directement joignables depuis Internet sa
 La longueur du préfixe détermine la taille de l’espace d’adressage IPv6 de votre LAN. Choisissez une valeur de /48 à /64, sans préfixe plus court que celui délégué par votre FAI. Le résumé indique cette taille sous **Préfixe délégué** (**Aucun** en l’absence de délégation).
 
 Par exemple, avec une délégation /56, vous pouvez utiliser /56, /60 ou /64 pour votre LAN ; avec une délégation /64, utilisez /64. Un préfixe /64 est recommandé pour la plupart des réseaux domestiques.`,
+  '/outbound-traffic': `## Trafic sortant
+
+Définit comment le routeur accède à Internet pour son propre trafic, comme la recherche et le téléchargement de mises à jour. Les profils réglés sur « Utiliser la passerelle système » suivent la même passerelle.
+
+### Passerelle
+
+« WAN » est votre connexion Internet habituelle. Sélectionnez un VPN pour y faire passer ce trafic, à la fois les requêtes DNS et les connexions. Si le VPN tombe, le trafic s’arrête au lieu de passer par le WAN.
+
+La synchronisation de l’heure et la connexion du VPN à son propre serveur passent toujours par le WAN, car le VPN a besoin des deux avant de pouvoir se connecter.
+
+### DNS
+
+« Utiliser le DNS de la passerelle » résout via les serveurs DNS de la passerelle sélectionnée. « Statique » utilise jusqu’à trois serveurs de votre choix pour les requêtes du routeur. Les profils n’utilisent jamais ces serveurs statiques.`,
   '/outbound': `## VPN sortants
 
 Les VPN sortants acheminent votre trafic Internet par des tunnels chiffrés vers des serveurs distants, renforçant la confidentialité et la sécurité.
@@ -203,7 +216,7 @@ Acheminez un VPN par un autre pour davantage de confidentialité. Votre trafic p
 Téléversez un fichier de configuration WireGuard fourni par votre fournisseur de VPN (Mullvad, ProtonVPN, IVPN, etc.) pour créer un nouveau client VPN.`,
   '/outbound/vpn': `## VPN sortants
 
-<details><summary>Étiquette</summary> Un nom convivial pour identifier cette connexion VPN. Utilisez un nom descriptif comme « Mullvad Suède » ou « VPN du travail ». </details> <details><summary>Se connecte via</summary> Comment ce VPN atteint son propre serveur VPN :<ul><li><b>Internet :</b> Directement par internet.</li><li><b>Un autre VPN :</b> Par le tunnel de l’autre VPN, pour plus de confidentialité. Votre trafic est chiffré plusieurs fois et passe par plusieurs serveurs, puis ressort vers internet depuis le serveur de ce VPN.</li></ul><b>Remarque :</b> Le chaînage de VPN augmente la latence et peut réduire les débits. </details> <details><summary>Serveurs DNS</summary> Résolveurs joints via le tunnel par les profils acheminés par ce VPN qui n’ont pas de serveurs DNS propres. Laissez vide pour utiliser les serveurs DNS personnalisés du système via le tunnel — ou, si le système utilise le DNS de votre fournisseur d’accès, les serveurs de celui-ci hors du tunnel. </details> <details><summary>Chemin de connexion</summary> Affiche les tunnels chiffrés que traverse votre trafic jusqu’à Internet. Chaque tunnel commence au routeur et se termine à son serveur VPN. Lorsque ce VPN se connecte via un autre, son tunnel passe à l’intérieur de l’autre : le serveur de cet autre VPN ouvre le tunnel extérieur et transmet le tunnel intérieur au serveur de ce VPN, d’où votre trafic sort vers Internet.</details>`,
+<details><summary>Étiquette</summary> Un nom convivial pour identifier cette connexion VPN. Utilisez un nom descriptif comme « Mullvad Suède » ou « VPN du travail ». </details> <details><summary>Se connecte via</summary> Comment ce VPN atteint son propre serveur VPN :<ul><li><b>Internet :</b> Directement par internet.</li><li><b>Un autre VPN :</b> Par le tunnel de l’autre VPN, pour plus de confidentialité. Votre trafic est chiffré plusieurs fois et passe par plusieurs serveurs, puis ressort vers internet depuis le serveur de ce VPN.</li></ul><b>Remarque :</b> Le chaînage de VPN augmente la latence et peut réduire les débits. </details> <details><summary>Serveurs DNS</summary> Résolveurs joints via le tunnel par les profils acheminés par ce VPN qui n’ont pas de serveurs DNS propres. Laissez vide pour utiliser les serveurs DNS personnalisés du système via le tunnel — ou, si le système utilise le DNS de votre fournisseur d’accès, 1.1.1.1 (Cloudflare) via le tunnel. </details> <details><summary>Chemin de connexion</summary> Affiche les tunnels chiffrés que traverse votre trafic jusqu’à Internet. Chaque tunnel commence au routeur et se termine à son serveur VPN. Lorsque ce VPN se connecte via un autre, son tunnel passe à l’intérieur de l’autre : le serveur de cet autre VPN ouvre le tunnel extérieur et transmet le tunnel intérieur au serveur de ce VPN, d’où votre trafic sort vers Internet.</details>`,
   '/outbound/dialog': `## VPN sortants
 
 Les clients VPN établissent une connexion sortante vers un serveur VPN, permettant aux appareils d’envoyer et de recevoir des données comme s’ils étaient directement connectés au réseau privé. Masque votre adresse IP, contourne les restrictions géographiques et protège les données sensibles sur les réseaux Wi-Fi publics.
@@ -233,11 +246,11 @@ Un nom descriptif pour le profil de sécurité, tel que « Invité » ou « Appa
 
 ### DNS
 
-Les serveurs DNS utilisés par les appareils de ce profil — ceux du système (« Système »), les serveurs personnalisés du profil (« Personnalisé »), ou, lors de l’acheminement par un VPN, ceux du VPN (« VPN »). « Secours (1.1.1.1) » signifie qu’un profil acheminé par un VPN n’a aucun serveur DNS propre, ni du VPN, ni du système, et résout donc via le tunnel avec 1.1.1.1 (Cloudflare).
+Les serveurs DNS utilisés par les appareils de ce profil — ceux du WAN (« WAN »), ceux du profil (« Statique »), ou ceux du VPN (« VPN ») lorsqu’un VPN est sa passerelle. « Secours (1.1.1.1) » signifie que ni le profil, ni son VPN, ni le WAN ne définissent de serveurs, et qu’un profil derrière un VPN résout donc via le tunnel avec 1.1.1.1 (Cloudflare).
 
 ### Sortant
 
-La manière dont le trafic de ce profil atteint Internet — directement (« Direct »), ou par l’un de vos clients VPN (indiqué par son nom).
+La passerelle qui achemine le trafic de ce profil vers Internet — le WAN, ou l’un de vos clients VPN (indiqué par son nom). « (Système) » signifie que le profil suit la passerelle système, définie sous Trafic sortant.
 
 ### Accès LAN
 
@@ -266,9 +279,9 @@ Contrôle avec quels autres profils ce profil peut communiquer sur le réseau lo
 
 Lorsque l’accès LAN est réglé sur « Liste blanche », activer cette option accorde également l’accès à tous les profils créés à l’avenir — utile pour les profils d’administration qui doivent atteindre tous les segments du réseau.
 
-### Acheminement sortant
+### Passerelle
 
-Choisissez comment le trafic de ce profil atteint Internet. Sélectionnez « Direct » pour un accès Internet normal, ou « VPN » pour acheminer tout le trafic du profil par l’un de vos clients VPN.
+Ce qui achemine le trafic Internet de ce profil. « Utiliser la passerelle système » suit la page Trafic sortant. Sélectionnez « WAN » ou un VPN pour donner à ce profil sa propre passerelle. Si un VPN sélectionné tombe, le trafic s’arrête au lieu de passer par le WAN.
 
 ### Accès WAN
 
@@ -282,7 +295,7 @@ Cette section est désactivée lorsque l’accès WAN est réglé sur « Aucun �
 
 ### DNS
 
-Choisissez si ce profil utilise les serveurs DNS du système ou les siens. Sélectionnez « Personnalisé » pour spécifier jusqu’à trois serveurs DNS, chacun avec un chiffrement DoH (DNS over HTTPS) facultatif pour des résolutions sécurisées.`,
+« Utiliser le DNS de la passerelle » résout via les serveurs DNS de la passerelle de ce profil. Sélectionnez « Statique » pour spécifier jusqu’à trois serveurs DNS, chacun avec un chiffrement DoH (DNS over HTTPS) facultatif pour des résolutions sécurisées.`,
   '/profiles/blackout': `## Profils – Plages d’extinction
 
 Une plage d’extinction bloque l’accès WAN (Internet) pour tous les appareils de ce profil pendant la période spécifiée. Les règles d’accès WAN normales du profil s’appliquent en dehors des plages d’extinction.

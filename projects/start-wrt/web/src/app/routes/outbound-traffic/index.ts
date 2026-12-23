@@ -80,7 +80,7 @@ import { OutboundTrafficService } from './service'
           </p>
         </hgroup>
       </header>
-      <div [dnsFields]="labels"></div>
+      <div [dnsFields]="labels" [mode]="mode()"></div>
       @if (service.data() && vpns.data()) {
         <footer appFooter></footer>
       }
@@ -126,7 +126,7 @@ export default class OutboundTraffic {
     this.form.controls.gateway.valueChanges,
     { initialValue: WAN },
   )
-  private readonly mode = toSignal(this.form.controls.mode.valueChanges, {
+  protected readonly mode = toSignal(this.form.controls.mode.valueChanges, {
     initialValue: this.form.controls.mode.value,
   })
 

@@ -92,6 +92,9 @@ vpn-server              # Inbound WireGuard VPN
   ├─ list / set / delete
   └─ peer-add / peer-delete / peer-rename / peer-set-dns-injection
 
+outbound                # Gateway and DNS of the router's own traffic
+  └─ get / set
+
 vpn-client              # Outbound WireGuard VPN
   ├─ list / create / update / delete
   └─ set-enabled
@@ -172,7 +175,15 @@ Recognises a trunk (a port tagged in a profile VLAN and untagged in none; VLANs 
 ### vpn_server.rs / vpn_client.rs — VPN Management
 
 - **vpn_server**: Inbound WireGuard servers. Each server interface bound to a profile. Manages peer key generation, allowed IPs, and warns before deleting servers that would break peer connectivity.
-- **vpn_client**: Outbound WireGuard clients. Supports VPN chaining (client A routes through client B). Detects cycles and warns before deleting clients that are in use by profiles or other VPN clients.
+- **vpn_client**: Outbound WireGuard clients. Supports VPN chaining (client A routes through client B). Detects cycles, and refuses to disable or delete a client that another VPN client, a profile or the router uses.
+
+### outbound.rs — The System Gateway
+
+The gateway of the router's own connections, which profiles without one of their own follow. `UciProfile::gateway` is the one place a profile's gateway is resolved; nothing else reads the stored `outbound`.
+
+`14-startwrt-router-outbound.nft` marks connections opened by userspace sockets on the router. Policy rules send marked packets to the VPN's chain table, which refuses them while the tunnel is down. WireGuard's own packets come from the kernel and stay unmarked. dnsmasq and SmartDNS are exempt by group: each query for a VPN is bound to its interface, and the others belong to the WAN. Time sync is exempt by port.
+
+The router's dnsmasq forwards to the system gateway's DNS. `wan_resolved_names` lists the names that resolve over the WAN instead, through SmartDNS's `system` group or, with ISP DNS, the `dns_wan_resolver` dnsmasq instance on `127.0.0.1#5298`.
 
 ### auth.rs — Authentication
 
@@ -323,7 +334,7 @@ Shared, OpenWrt-native typed sections live in `uciedit/src/openwrt.rs`; feature-
 - Profile errors: `MissingProfile`, `CorruptedProfile`, `LanOwnerExists`, `CannotDeleteLanOwner`
 - Infrastructure errors: `MissingLanBridge`, `MissingWanInterface`, `MissingLanInterface`, `MissingFirewallZone`
 - WiFi errors: `CorruptedWifi`, `UnnamedWirelessInterface`, `UnnamedWirelessDevice`
-- VPN errors: `VpnHasDependents`, `VpnChainCycle`, `VpnPeersWouldBreak`, `VpnDisabled`
+- VPN errors: `VpnHasDependents`, `VpnChainCycle`, `VpnPeersWouldBreak`, `VpnDisabled`, `VpnInUse`
 - Validation: `InvalidValue`, `WanPortWithProfile`, `InvalidTrunkPort`, `DhcpStaticHostsInSubnet`, `SubnetCollision`, `MissingDeviceAddress`, `PublishedPortsUseIpv6`
 - UCI errors: `UciEdit` (any `uciedit` parse, I/O, or write-conflict failure, and failed `uci` CLI calls)
 

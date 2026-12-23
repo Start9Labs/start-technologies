@@ -55,11 +55,11 @@ The Wi-Fi password is printed on the sticker on the bottom of the router and sto
 
 ## Why doesn't one of my profiles have IPv6 Internet access?
 
-If your ISP delegates only a single IPv6 prefix (for example, a `/64`), that prefix is assigned to your primary LAN. Non-admin [Security Profiles](security-profiles.md) routed **Direct** to the Internet then receive only a local-only ULA address and have no global IPv6 connectivity — IPv4 still works normally. To give such a profile global IPv6, route it through an IPv6-capable [Outbound VPN](outbound-vpn.md), or ask your ISP for a larger prefix delegation (such as a `/56` or `/48`).
+If your ISP delegates only a single IPv6 prefix (for example, a `/64`), that prefix is assigned to your primary LAN. Non-admin [Security Profiles](security-profiles.md) that use the WAN then receive only a local-only ULA address and have no global IPv6 connectivity — IPv4 still works normally. To give such a profile global IPv6, route it through an IPv6-capable [Outbound VPN](outbound-vpn.md), or ask your ISP for a larger prefix delegation (such as a `/56` or `/48`).
 
 ## Does StartWRT phone home or collect telemetry?
 
-No. StartWRT has no telemetry, no analytics, and no phone-home behavior. For full transparency, these are the outbound connections the router itself initiates:
+No. StartWRT has no telemetry, no analytics, and no phone-home behavior. For full transparency, these are the outbound connections the router itself initiates. Except for time synchronization, they use the gateway you choose under [Outbound Traffic](outbound-traffic.md):
 
 - **Time synchronization (NTP)** — Enabled by default. The router keeps its clock accurate by querying the `openwrt.pool.ntp.org` servers.
 - **Update checks** — Whenever you load the web interface while logged in, it checks for newer firmware releases so it can notify you. _Installing_ an update always requires your explicit action — StartWRT never updates automatically, and you can also update entirely offline by reflashing from a microSD card. See [Updating](updating.md).

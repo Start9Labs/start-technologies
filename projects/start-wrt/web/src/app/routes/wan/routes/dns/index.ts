@@ -34,7 +34,7 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
       (reset.prevent)="form.reset(service.data())"
       (ngSubmit)="onSave()"
     >
-      <div [dnsFields]="labels"></div>
+      <div [dnsFields]="labels" [mode]="mode()"></div>
       @if (service.data()) {
         <footer appFooter></footer>
       }

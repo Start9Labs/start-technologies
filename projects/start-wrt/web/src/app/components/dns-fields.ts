@@ -1,5 +1,4 @@
-import { Component, inject, input } from '@angular/core'
-import { toSignal } from '@angular/core/rxjs-interop'
+import { Component, input } from '@angular/core'
 import {
   ControlContainer,
   FormGroupDirective,
@@ -15,7 +14,6 @@ import {
 } from '@taiga-ui/core'
 import { TuiSwitch } from '@taiga-ui/kit'
 import { TuiElasticContainer, TuiForm } from '@taiga-ui/layout'
-import { defer, map, startWith } from 'rxjs'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 import { DNS_MODES, DnsMode } from 'src/app/utils/dns-form'
 
@@ -33,7 +31,7 @@ import { DNS_MODES, DnsMode } from 'src/app/utils/dns-form'
       }
     </section>
     <tui-elastic-container>
-      @if (custom()) {
+      @if (mode() === 'custom') {
         @for (label of ['Primary', 'Secondary', 'Tertiary']; track label) {
           <section tuiAnimated>
             <tui-textfield>
@@ -74,15 +72,9 @@ import { DNS_MODES, DnsMode } from 'src/app/utils/dns-form'
   hostDirectives: [TuiForm],
 })
 export class DnsFields {
-  private readonly parent = inject(FormGroupDirective)
-
   /** Label of each mode. */
   public readonly dnsFields = input.required<Record<DnsMode, string>>()
+  public readonly mode = input.required<DnsMode>()
 
   protected readonly modes = DNS_MODES
-  protected readonly custom = toSignal(
-    defer(() =>
-      this.parent.form.valueChanges.pipe(startWith(this.parent.form.value)),
-    ).pipe(map(({ mode }) => mode === 'custom')),
-  )
 }

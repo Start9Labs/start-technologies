@@ -1489,8 +1489,11 @@ struct OutboundVpn {
     /// "Internet" or another VPN's label (for chaining)
     target: String,
     enabled: bool,
-    /// Which security profiles route through this VPN
+    /// The profiles whose traffic this VPN carries, those that follow the
+    /// system gateway included
     used_by: Vec<String>,
+    /// Whether this VPN is the system gateway (`outbound.get`)
+    used_by_router: bool,
     /// True when the WG config supplied at least one IPv6 `Address`. Non-admin
     /// profiles pointed at an outbound VPN with `supports_ipv6 == false` get
     /// IPv6 disabled (RA/DHCPv6) to avoid leaking around the tunnel. The admin
@@ -1656,8 +1659,8 @@ struct OutboundVpnDeleteRequest {
 }
 // Response: null
 // Backend: removes UCI interface+peer sections and reloads network. Fails with
-// VpnHasDependents while another VPN chains through it; profiles routed through
-// it revert to `wan`.
+// VpnHasDependents while another VPN chains through it, and with VpnInUse (1029)
+// while it carries the router's or a profile's traffic.
 ```
 
 ### `vpn-client.set-enabled`
@@ -1671,8 +1674,44 @@ struct OutboundVpnSetEnabledRequest {
 // Response: null
 // Backend: sets/clears UCI disabled flag, brings the WG interface up/down, and
 // reloads network. Disabling fails with VpnHasDependents while another VPN
-// chains through it, and reverts profiles routed through it to `wan`.
+// chains through it, and with VpnInUse while it carries the router's or a
+// profile's traffic.
 ```
+
+### `outbound.get`
+
+```rust
+// Request: {}
+
+#[derive(Serialize, Deserialize)]
+struct SystemOutbound {
+    /// "wan" or an outbound VPN's interface. Carries the router's own
+    /// connections and those of every profile whose `outbound` is null.
+    gateway: String,
+    /// Servers for the router's own lookups, reached through `gateway`. Empty
+    /// uses the gateway's DNS. Profiles never use them.
+    dns: Vec<DnsServer>,
+}
+// Response: SystemOutbound
+```
+
+### `outbound.set`
+
+```rust
+// Request: SystemOutbound
+// Response: null
+// Errors: NotFound for an unknown gateway, VpnDisabled for a disabled VPN.
+// Backend: stores `startwrt.system_outbound`, reapplies every profile that
+// follows it, and rewrites the router's policy rules (`router_outbound_*`) and
+// DNS forwarding. An nftables chain marks the connections the router's own
+// programs open; the rules send marked packets to the VPN's routing table and
+// refuse them while the VPN is down. Time sync, the lookups of its servers, a
+// VPN's own packets, and the lookup of the server of a VPN that connects over
+// the WAN always use the WAN.
+```
+
+A profile stores a pinned WAN as `outbound 'direct'`. An absent `outbound`, or the
+`wan` that releases before 1.6.0 stored, follows the system gateway.
 
 ---
 
@@ -2070,8 +2109,10 @@ struct Profile<ProfileId> {
     interface: String,
     vlan_tag: u16,
     gateway_ip: String,
-    /// "wan" for default WAN, or outbound VPN interface name
-    outbound: String,
+    /// "wan", an outbound VPN's interface, or null for the system gateway
+    outbound: Option<String>,
+    /// "wan" or the outbound VPN that carries the profile's traffic
+    gateway: String,
     lan_access: LanAccess<ProfileId>,
     wan_access: WanAccess,
     access_to_new_profiles: bool,
@@ -2100,7 +2141,11 @@ struct Profile<ProfileIdOpt> {
     interface: Option<String>,
     vlan_tag: Option<u16>,
     gateway_ip: String,
-    outbound: String,
+    /// "wan", an outbound VPN's interface, or null for the system gateway
+    outbound: Option<String>,
+    /// Ignored
+    #[serde(default)]
+    gateway: String,
     lan_access: LanAccess<ProfileIdOpt>,
     wan_access: WanAccess,
     access_to_new_profiles: bool,
@@ -2114,7 +2159,7 @@ struct Profile<ProfileIdOpt> {
 // Response: ProfileId
 // Errors: `ReservedVlanTag` (1028) for a vlan_tag of 0 or 4095 and above,
 //   `DuplicateVlanTag` for one another profile holds, Admin's included.
-// Validation: the Subnet rules below. outbound must be "wan" or an outbound VPN that vpn-client.list reports as
+// Validation: the Subnet rules below. outbound must be null, "wan", or an outbound VPN that vpn-client.list reports as
 //   enabled: an unknown interface (or one that is a VPN server rather than a
 //   client) is ErrorKind::NotFound, a disabled one ErrorKind::VpnDisabled.
 //   A disabled VPN's tunnel never comes up, so routing a profile through it
@@ -2798,6 +2843,8 @@ The daemon (`backend/ctrl/src/bins/daemon.rs`) also serves:
 | `published-ports.reconcile`         | Published Ports | Internal, hotplug           |
 | `published-ports.wan-changed`       | Published Ports | Internal, hotplug           |
 | `published-ports.sync-hairpin`      | Published Ports | Internal, WAN-schedule cron |
+| `outbound.get`                      | Outbound        |                             |
+| `outbound.set`                      | Outbound        |                             |
 | `vpn-client.list`                   | Outbound VPN    |                             |
 | `vpn-client.create`                 | Outbound VPN    |                             |
 | `vpn-client.update`                 | Outbound VPN    |                             |

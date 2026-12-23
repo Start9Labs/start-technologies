@@ -229,7 +229,7 @@ class Profiles {
       case 'vpn':
         return 'VPN'
       case 'custom':
-        return 'Custom'
+        return 'Static'
       case 'fallback':
         return 'Fallback (1.1.1.1)'
       default:

@@ -25,6 +25,7 @@ StartWRT is a router operating system designed specifically for home-based self-
 - [Dynamic DNS](ddns.md)
 - [Published Ports](published-ports.md)
 - [Outbound VPNs](outbound-vpn.md)
+- [Outbound Traffic](outbound-traffic.md)
 
 ## Network
 
