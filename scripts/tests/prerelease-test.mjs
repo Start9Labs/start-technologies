@@ -166,7 +166,7 @@ if (args[1] === 'upload') {
     const name = file.split('/').pop()
     if (name === 'release-notes.json') data.notes = readFileSync(file, 'utf8')
     if (name === 'signatures.tar.gz') data.signatures = readFileSync(file, 'utf8')
-    if (!data.assets.some(asset => asset.name === name)) data.assets.push({name})
+    if (!data.assets.some(asset => asset.name === name)) data.assets.push({name, state: 'uploaded'})
   }
 }
 writeFileSync(path, JSON.stringify(data))
@@ -407,6 +407,8 @@ for (const unavailable of [
   'different commit',
   'draft',
   'missing signatures',
+  'unfinished signatures',
+  'unfinished notes',
   'forced',
 ]) {
   test(`stable release uses the normal asset flow for ${unavailable}`, t => {
@@ -422,10 +424,19 @@ for (const unavailable of [
       const name = `start-os_v${VERSION}-rc.1.json`
       const prerelease = data(name)
       if (unavailable === 'draft') prerelease.isDraft = true
-      else
+      else if (unavailable === 'missing signatures')
         prerelease.assets = prerelease.assets.filter(
           asset => asset.name !== 'signatures.tar.gz',
         )
+      else if (unavailable === 'unfinished signatures') {
+        prerelease.assets.find(a => a.name === 'signatures.tar.gz').state =
+          'starter'
+        delete prerelease.signatures
+      } else {
+        prerelease.assets.find(a => a.name === 'release-notes.json').state =
+          'starter'
+        delete prerelease.notes
+      }
       write(name, JSON.stringify(prerelease))
     }
     const result = release(true, '', 'cmd_release')

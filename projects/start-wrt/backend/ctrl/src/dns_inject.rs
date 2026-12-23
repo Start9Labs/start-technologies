@@ -3065,9 +3065,7 @@ mod tests {
 # file included by default, option dhcpbogushostname 0  to disable
 
 dhcp-name-match=set:dhcp_bogus_hostname,localhost
-dhcp-name-match=set:dhcp_bogus_hostname,localhost.*
 dhcp-name-match=set:dhcp_bogus_hostname,wpad
-dhcp-name-match=set:dhcp_bogus_hostname,wpad.*
 ";
 
     #[test]
