@@ -496,7 +496,7 @@ Restore previously created backups to recover individual services, volumes or yo
 
 ### Restoring Individual Services or Volumes
 
-Services must be uninstalled before they can be restored. A volume is restored as a new local copy.
+Services must be uninstalled before they can be restored. A volume is restored as a new local copy. If a backup to the same target is running, wait for it to finish: a network share refuses the restore until then, and on a drive a volume being backed up is restored afterwards.
 
 1. In **System → Backups**, select **Restore**.
 
