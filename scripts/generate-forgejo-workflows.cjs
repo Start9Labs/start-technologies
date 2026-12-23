@@ -121,6 +121,7 @@ async function generate(root) {
   }
   for (const [file, document] of [...outputs]) {
     if (!file.startsWith(`${template}/.forgejo/workflows/`)) continue
+    // Gitea copies keep Start9's actions at @master; packages refresh them.
     const workflow = inlinePackageWorkflow(document, reference => {
       const prefix = `https://github.com/${upstream}`
       const source = reference.slice(prefix.length, -'@master'.length)

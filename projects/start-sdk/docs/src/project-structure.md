@@ -307,22 +307,32 @@ from there. Ensure the Forgejo instance's upload limit permits the remaining ass
 ### Gitea Actions
 
 Gitea users can opt into self-contained versions of the five package workflows.
-They live in the guide's `projects/start-sdk/docs/gitea-workflows/`, outside the
-package template, so scaffolding does not enable Gitea CI. The supported baseline
-is Gitea 28.1.0 with Gitea Runner 5.1.1 (formerly act_runner).
+They live in this monorepo's `projects/start-sdk/docs/gitea-workflows/`, outside
+the package template, so scaffolding does not enable Gitea CI. The supported
+baseline is Gitea 28.1.0 with Gitea Runner 5.1.1 (formerly act_runner).
 
-From a package directly inside a packaging workspace, copy them before enabling
+Gitea restricts reusable-workflow imports to its own instance, so these files
+embed the shared jobs, including the nested tag-and-release pipeline. Their steps
+still call Start9's actions at `@master`, as the GitHub and Forgejo workflows do,
+and those actions change without regard to older copies. Copy the files from
+`master`: the workspace's guide checkout tracks `live-docs`, whose copies trail
+`master` until the next SDK release. From a package directly inside a packaging
+workspace, before enabling
 [Actions on the Gitea repository](https://docs.gitea.com/usage/actions/overview):
 
 ```bash
+git -C ../start-technologies fetch https://github.com/Start9Labs/start-technologies.git master
 mkdir -p .gitea/workflows
-cp ../start-technologies/projects/start-sdk/docs/gitea-workflows/*.yml .gitea/workflows/
+git -C ../start-technologies archive FETCH_HEAD:projects/start-sdk/docs/gitea-workflows \
+  | tar -x -f - -C .gitea/workflows
 ```
 
 Commit these files and adjust the base-branch lists for the package, just as for
 the GitHub workflows. Gitea prefers `.gitea/workflows/` over `.github/workflows/`
 and ignores `.forgejo/workflows/` by default; the other workflow directories can
-remain in the repo.
+remain in the repo. Keep the copies up to date with `master`: refresh them the
+same way whenever the shared package CI changes or a Gitea run fails in a Start9
+action, then reapply the branch lists.
 
 Use the isolated `ubuntu-latest` runner environment described in the Forgejo
 section above. The embedded jobs read the registry variables and the `DEV_KEY`,
@@ -336,13 +346,6 @@ requests. Artifact upload/download, in-place release asset replacement, and
 Forgejo, as do private repositories' encrypted packages and the 2 GiB per-file
 release-asset ceiling. The Gitea instance's upload limits must also permit the
 release assets and packages.
-
-Gitea restricts reusable-workflow imports to its own instance. These generated
-files therefore embed all shared jobs, including the nested tag-and-release
-pipeline, while step-level actions still use full remote URLs. After syncing the
-guide, copy the files again to pick up shared workflow fixes and reapply any
-package-specific branch filters. Unlike the GitHub/Forgejo callers' `@master`
-imports, the embedded jobs update only when the package's copies are refreshed.
 
 ### AGENTS.md and CLAUDE.md
 
