@@ -843,7 +843,8 @@ pub(crate) fn sync_vpn_peer_cross_routes(cfgs: &mut Configs) -> Result<(), Error
     } else {
         vpn_servers(cfgs)
     };
-    let mut routes = Vec::new();
+    let mut subnet_routes = Vec::new();
+    let mut legacy_routes = Vec::new();
     for server in servers {
         let server_iface = &server.profile_interface;
         let wg_iface = &server.interface;
@@ -854,7 +855,7 @@ pub(crate) fn sync_vpn_peer_cross_routes(cfgs: &mut Configs) -> Result<(), Error
                 continue;
             }
             if let Some(subnet) = subnet {
-                routes.push((
+                subnet_routes.push((
                     format!("{PEER_SUBNET_CROSS_ROUTE_PREFIX}{server_iface}_{table_iface}"),
                     NetworkRoute {
                         interface: wg_iface.clone(),
@@ -865,7 +866,7 @@ pub(crate) fn sync_vpn_peer_cross_routes(cfgs: &mut Configs) -> Result<(), Error
                 ));
             }
             for ip in &peer_ips {
-                routes.push((
+                legacy_routes.push((
                     format!(
                         "{PEER_CROSS_ROUTE_PREFIX}{server_iface}_{table_iface}_{}",
                         ip.octets()[3],
@@ -880,11 +881,9 @@ pub(crate) fn sync_vpn_peer_cross_routes(cfgs: &mut Configs) -> Result<(), Error
             }
         }
     }
-    profiles::replace_cross_routes(
-        &mut cfgs["network"],
-        &[PEER_CROSS_ROUTE_PREFIX, PEER_SUBNET_CROSS_ROUTE_PREFIX],
-        routes,
-    )
+    let network = &mut cfgs["network"];
+    profiles::reconcile_owned(network, PEER_SUBNET_CROSS_ROUTE_PREFIX, &subnet_routes)?;
+    profiles::reconcile_owned(network, PEER_CROSS_ROUTE_PREFIX, &legacy_routes)
 }
 
 /// IPv4 split-tunnel routes follow outbound LAN access. Legacy configs omit peer subnets.
@@ -4261,7 +4260,9 @@ config dhcp 'guest'
             lookup: Some(254),
             ..Default::default()
         };
-        cfgs["network"].append(&foreign, Some("vxs_uplink")).unwrap();
+        cfgs["network"]
+            .append(&foreign, Some("vxs_uplink"))
+            .unwrap();
         let mut conflicting = cfgs.clone();
         conflicting["network"]
             .append(&foreign, Some("vxs_guest_lan"))

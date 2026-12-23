@@ -731,7 +731,7 @@ pub(crate) fn upsert_named<'a, T: TypedSection<'a>>(
 /// Makes the sections of type `T` named with `prefix` exactly `desired`, in
 /// that order. A kept section stays in place and keeps the options `T` does
 /// not model; a new one joins them, or goes last when there are none.
-fn reconcile_owned<'a, T: TypedSection<'a>>(
+pub(crate) fn reconcile_owned<'a, T: TypedSection<'a>>(
     config: &mut uciedit::Config<'a>,
     prefix: &str,
     desired: &[(String, T)],
@@ -2951,41 +2951,6 @@ fn ensure_dnat_return6_rule(cfgs: &mut Configs) -> Result<(), Error> {
 
 const CROSS_SUBNET_ROUTE_PREFIX: &str = "pxr_";
 
-/// Replaces routes with the managed prefixes. Rejects collisions before replacing them.
-pub(crate) fn replace_cross_routes(
-    network: &mut uciedit::Config<'_>,
-    prefixes: &[&str],
-    routes: Vec<(String, NetworkRoute)>,
-) -> Result<(), Error> {
-    let owned = |section: &Section<'_>| {
-        section.ty() == NetworkRoute::TY
-            && section
-                .name()
-                .is_some_and(|name| prefixes.iter().any(|prefix| name.starts_with(*prefix)))
-    };
-    {
-        let mut names: HashSet<_> = network
-            .sections
-            .iter()
-            .filter(|section| !owned(section))
-            .filter_map(Section::name)
-            .collect();
-        for (name, _) in &routes {
-            if !names.insert(std::borrow::Cow::Borrowed(name.as_str())) {
-                return Err(Error::new(
-                    eyre!("UCI section {name:?} already exists"),
-                    ErrorKind::Duplicate,
-                ));
-            }
-        }
-    }
-    network.sections.retain(|section| !owned(section));
-    for (name, route) in routes {
-        network.append(&route, Some(&name))?;
-    }
-    Ok(())
-}
-
 /// Routes traffic to sibling LANs before the selected outbound VPN default.
 pub(crate) fn sync_cross_subnet_routes(cfgs: &mut Configs) -> Result<(), Error> {
     let vpn_profiles = vpn_routing_tables(&cfgs["startwrt"]);
@@ -3025,7 +2990,7 @@ pub(crate) fn sync_cross_subnet_routes(cfgs: &mut Configs) -> Result<(), Error> 
             ));
         }
     }
-    replace_cross_routes(&mut cfgs["network"], &[CROSS_SUBNET_ROUTE_PREFIX], routes)
+    reconcile_owned(&mut cfgs["network"], CROSS_SUBNET_ROUTE_PREFIX, &routes)
 }
 
 /// The firewall zone name for a profile's outbound:
