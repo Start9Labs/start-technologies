@@ -69,7 +69,7 @@ impl Sys {
             .map(str::to_owned)
     }
 
-    fn members(&self, bridge: &str) -> Vec<String> {
+    pub(crate) fn members(&self, bridge: &str) -> Vec<String> {
         std::fs::read_dir(self.net(bridge).join("brif"))
             .into_iter()
             .flatten()

@@ -716,10 +716,13 @@ fn router_service_rules(
     ]
 }
 
-/// Gives each profile's zone its input policy and router service rules.
+pub(crate) struct RouterAccessRestrictions {
+    pub(crate) changed: bool,
+    pub(crate) non_admin_input: Vec<(String, FirewallTarget)>,
+}
+
 /// A zone input other than `ACCEPT` is a later choice and stays.
-/// Call it through [`crate::admin_access`], which owns when this applies.
-pub(crate) fn restrict_router_access(cfgs: &mut Configs) -> Result<bool, Error> {
+pub(crate) fn restrict_router_access(cfgs: &mut Configs) -> Result<RouterAccessRestrictions, Error> {
     let mut profiles = Vec::new();
     for section in &cfgs["startwrt"].sections {
         if let Some(profile) = section.get_typed::<UciProfile>()? {
@@ -727,6 +730,7 @@ pub(crate) fn restrict_router_access(cfgs: &mut Configs) -> Result<bool, Error> 
         }
     }
     let mut changed = false;
+    let mut non_admin_input = Vec::new();
     for profile in profiles {
         let Some(index) = cfgs["firewall"].sections.iter().position(|s| {
             s.get::<FirewallZone>()
@@ -736,10 +740,13 @@ pub(crate) fn restrict_router_access(cfgs: &mut Configs) -> Result<bool, Error> 
         };
         let mut zone = cfgs["firewall"].sections[index].get::<FirewallZone>()?;
         let input = zone_input(profile.interface == crate::lan::LAN_INTERFACE);
-        if zone.input == FirewallTarget::ACCEPT && input != FirewallTarget::ACCEPT {
-            zone.input = input;
-            cfgs["firewall"].sections[index].set(&zone)?;
-            changed = true;
+        if input != FirewallTarget::ACCEPT {
+            if zone.input == FirewallTarget::ACCEPT {
+                zone.input = input;
+                cfgs["firewall"].sections[index].set(&zone)?;
+                changed = true;
+            }
+            non_admin_input.push((zone.name.clone(), zone.input.clone()));
         }
         for (name, rule) in router_service_rules(&profile.interface, &profile.fullname, &zone.name)
         {
@@ -754,7 +761,10 @@ pub(crate) fn restrict_router_access(cfgs: &mut Configs) -> Result<bool, Error> 
             }
         }
     }
-    Ok(changed)
+    Ok(RouterAccessRestrictions {
+        changed,
+        non_admin_input,
+    })
 }
 
 /// Stock forwarding must use this name once the profile owns WAN access.
@@ -8982,7 +8992,7 @@ config profile lab
             .await
             .unwrap();
 
-        assert!(restrict_router_access(&mut cfgs).unwrap());
+        assert!(restrict_router_access(&mut cfgs).unwrap().changed);
 
         assert_eq!(zone_input_of(&cfgs, "vlan_guest"), FirewallTarget::REJECT);
         assert_eq!(zone_input_of(&cfgs, "lan"), FirewallTarget::ACCEPT);
@@ -8998,7 +9008,7 @@ config profile lab
                 rule_named(&cfgs, &format!("profile_{interface}_port_control")).unwrap();
             assert_eq!(port_control.src, zone);
         }
-        assert!(!restrict_router_access(&mut cfgs).unwrap());
+        assert!(!restrict_router_access(&mut cfgs).unwrap().changed);
     }
 
     #[tokio::test]
@@ -10289,7 +10299,7 @@ config rule 'sched_guest'
         assert_eq!(cfgs["firewall"].dump_str(), named_only);
 
         // The later migration brings the router service rules up to date.
-        assert!(restrict_router_access(&mut cfgs).unwrap());
+        assert!(restrict_router_access(&mut cfgs).unwrap().changed);
         let migrated = cfgs["firewall"].dump_str();
 
         set_config(
