@@ -36,6 +36,8 @@ const NFT_PATH: &str = "/usr/share/startwrt/router-outbound.nft";
 const ROUTER_POLICY_PREFIX: &str = "router_outbound";
 /// The chain of `router-outbound.nft` that drops marked packets bound for the WAN.
 const DENY_CHAIN: &str = "startwrt_router_outbound_deny";
+/// Prefixes the name of the rule that `live_protection` reads the gateway from.
+const GATEWAY_RULE: &str = "StartWRT-Router-Gateway-";
 /// The set `router-outbound.nft` exempts.
 const LOCAL_SET: &str = "router_outbound_local";
 /// After the main table (32766) and the default table (32767).
@@ -133,9 +135,6 @@ struct NftInclude {
 #[uci(ty = "ipset")]
 struct Ipset {
     name: String,
-    /// The gateway this firewall was written for. `live_protection` reads it back.
-    #[uci(default)]
-    comment: Option<String>,
     family: String,
     #[uci(rename = "match")]
     matches: Vec<String>,
@@ -183,6 +182,19 @@ pub(crate) fn remove_router_policy(cfgs: &mut Configs) -> (bool, bool) {
     (remove("network"), remove("firewall"))
 }
 
+/// Drops the router's marked packets in the WAN zone, and names the gateway that the
+/// ruleset was written for. nftables replaces rules on every load, unlike a set's
+/// comment.
+#[derive(TypedSection)]
+#[uci(ty = "rule")]
+struct GatewayRule {
+    name: String,
+    dest: String,
+    proto: Vec<String>,
+    mark: String,
+    target: String,
+}
+
 /// Keeps the router's own connections off the WAN, whatever routes exist.
 fn append_protection(cfgs: &mut Configs, gateway: &str) -> Result<(), Error> {
     let entry = local_networks(cfgs)
@@ -192,7 +204,6 @@ fn append_protection(cfgs: &mut Configs, gateway: &str) -> Result<(), Error> {
     cfgs["firewall"].append(
         &Ipset {
             name: LOCAL_SET.into(),
-            comment: Some(gateway.into()),
             family: "ipv4".into(),
             matches: vec!["dest_net".into()],
             entry,
@@ -206,6 +217,16 @@ fn append_protection(cfgs: &mut Configs, gateway: &str) -> Result<(), Error> {
             position: "table-pre".into(),
         },
         Some(ROUTER_POLICY_PREFIX),
+    )?;
+    cfgs["firewall"].append(
+        &GatewayRule {
+            name: format!("{GATEWAY_RULE}{gateway}"),
+            dest: DEFAULT_WAN_ZONE.into(),
+            proto: vec!["all".into()],
+            mark: ROUTER_MARK.into(),
+            target: "DROP".into(),
+        },
+        Some(&format!("{ROUTER_POLICY_PREFIX}_gateway")),
     )?;
     Ok(())
 }
@@ -447,23 +468,24 @@ fn inactive_policy() -> Error {
 /// The VPN whose firewall is live. A reload empties the chain of an include it
 /// skips, and keeps the chain.
 async fn live_protection() -> Option<String> {
-    let list = async |kind, name| {
+    let list = async |chain| {
         let output = tokio::process::Command::new("nft")
-            .args(["list", kind, "inet", "fw4", name])
+            .args(["list", "chain", "inet", "fw4", chain])
             .output()
             .await
             .ok()?;
         Some(String::from_utf8_lossy(&output.stdout).into_owned())
     };
-    if !list("chain", DENY_CHAIN).await?.contains(" drop") {
+    if !list(DENY_CHAIN).await?.contains(" drop") {
         return None;
     }
-    protected_gateway(&list("set", LOCAL_SET).await?)
+    protected_gateway(&list("output_wan").await?)
 }
 
-fn protected_gateway(set: &str) -> Option<String> {
-    set.lines()
-        .find_map(|line| line.trim().strip_prefix("comment \"")?.strip_suffix('"'))
+fn protected_gateway(output_wan: &str) -> Option<String> {
+    output_wan
+        .lines()
+        .find_map(|line| line.split_once(GATEWAY_RULE)?.1.strip_suffix('"'))
         .map(str::to_owned)
 }
 
@@ -1132,11 +1154,13 @@ config timeserver 'ntp'
     }
 
     #[test]
-    fn the_live_set_names_the_gateway_it_was_written_for() {
-        let set = "table inet fw4 {\n\tset router_outbound_local {\n\t\ttype ipv4_addr\n\
-                   \t\tcomment \"wg_test\"\n\t\telements = { 192.168.0.0/24 }\n\t}\n}\n";
-        assert_eq!(protected_gateway(set).as_deref(), Some("wg_test"));
-        assert_eq!(protected_gateway("table inet fw4 {\n}\n"), None);
+    fn the_live_ruleset_names_the_gateway_it_was_written_for() {
+        let chain = "\tchain output_wan {\n\
+                     \t\tmeta mark & 0x00000100 == 0x00000100 counter packets 0 bytes 0 drop \
+                     comment \"!fw4: StartWRT-Router-Gateway-wg_test\"\n\
+                     \t\tjump accept_to_wan\n\t}\n";
+        assert_eq!(protected_gateway(chain).as_deref(), Some("wg_test"));
+        assert_eq!(protected_gateway("\tchain output_wan {\n\t}\n"), None);
     }
 
     #[tokio::test]
