@@ -34,7 +34,7 @@ S3_BUCKET="s3://startos-images"
 S3_CDN="https://startos-images.nyc3.cdn.digitaloceanspaces.com"
 # The origin behind S3_CDN, read when deciding what is already published.
 S3_ORIGIN="https://startos-images.nyc3.digitaloceanspaces.com"
-START9_GPG_KEY="2D63C217"
+START9_GPG_KEY="5456DBFF1B9DF905041FA7765259ADFC2D63C217"
 SDK_NPM_PACKAGE="@start9labs/start-sdk"
 CHANGELOG_SUMMARY="<summary>Full changelog</summary>"
 IMAGE_DOWNLOADS_HEADING="## Image Downloads"
@@ -1220,10 +1220,10 @@ cmd_pre_check() {
         errors=1
     fi
     if [ "$KIND" != npm ] && [ -z "${REUSED_OS_RELEASE:-}" ]; then
-        if gpg --list-secret-keys "$START9_GPG_KEY" >/dev/null 2>&1; then
-            echo "  ✓ Start9 signing key ${START9_GPG_KEY} present"
+        if start9_signature - /dev/null <<< 'Start9 release signing pre-check'; then
+            echo "  ✓ Start9 signing key ${START9_GPG_KEY} can sign release assets"
         else
-            >&2 echo "  ✗ Start9 GPG secret key ${START9_GPG_KEY} not in keyring (needed to sign)"
+            >&2 echo "  ✗ Start9 signing key ${START9_GPG_KEY} cannot sign release assets"
             errors=1
         fi
         if command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1; then
@@ -1930,6 +1930,11 @@ cmd_register() {
     done
 }
 
+# Release assets keep their signer when the key gains a subkey.
+start9_signature() {
+    gpg --no-options --local-user "${START9_GPG_KEY}!" --yes --detach-sign --armor -o "$2" -- "$1"
+}
+
 cmd_sign() {
     require_kind os cli deb wrt
     if [ -n "${REUSED_OS_RELEASE:-}" ]; then
@@ -1950,13 +1955,13 @@ cmd_sign() {
     rm -rf signatures
     mkdir signatures
     for file in "${files[@]}"; do
-        gpg -u $START9_GPG_KEY --yes --detach-sign --armor -o "signatures/${file}.start9.asc" "$file"
+        start9_signature "$file" "signatures/${file}.start9.asc"
         if [ -n "$GH_USER" ] && [ -n "$GH_GPG_KEY" ]; then
             gpg -u "$GH_GPG_KEY" --yes --detach-sign --armor -o "signatures/${file}.${GH_USER}.asc" "$file"
         fi
     done
 
-    gpg --export -a $START9_GPG_KEY > signatures/start9.key.asc
+    gpg --export -a "$START9_GPG_KEY" > signatures/start9.key.asc
     if [ -n "$GH_USER" ] && [ -n "$GH_GPG_KEY" ]; then
         gpg --export -a "$GH_GPG_KEY" > "signatures/${GH_USER}.key.asc"
     else
