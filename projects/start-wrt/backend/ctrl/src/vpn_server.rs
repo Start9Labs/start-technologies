@@ -412,11 +412,8 @@ fn wg_server_v6_groups(cfgs: &Configs, profile_interface: &str) -> Option<[u16; 
     if !crate::profiles::is_ipv6_enabled(cfgs) {
         return None;
     }
-    let outbound = profile
-        .outbound
-        .clone()
-        .unwrap_or_else(|| "wan".to_string());
-    if !crate::profiles::outbound_supports_ipv6(cfgs, &outbound) {
+    let gateway = profile.gateway(&cfgs["startwrt"]);
+    if !crate::profiles::outbound_supports_ipv6(cfgs, &gateway) {
         return None;
     }
 
@@ -585,7 +582,7 @@ pub(crate) fn sync_peer_policy_routes(
     let Some(profile) = crate::profiles::uci_profile(&cfgs["startwrt"], profile_interface) else {
         return Ok(());
     };
-    if profile.outbound.as_deref().unwrap_or("wan") == "wan" {
+    if profile.gateway(&cfgs["startwrt"]) == crate::profiles::DEFAULT_WAN_ZONE {
         return Ok(());
     }
     let table = u32::from(profile.vpn_slot());

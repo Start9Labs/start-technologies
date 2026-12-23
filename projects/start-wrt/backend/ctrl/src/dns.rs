@@ -20,7 +20,12 @@ pub struct DnsServer {
 }
 rpc_toolkit::reflect_ts!(DnsServer);
 
+/// The WAN's own servers. Profile groups follow it, by VLAN tag.
 pub const SMARTDNS_SYSTEM_PORT: u16 = 5300;
+/// Servers for the router's own lookups alone.
+pub(crate) const SMARTDNS_ROUTER_PORT: u16 = 5299;
+/// The dnsmasq instance that asks the ISP's resolvers for the router.
+pub(crate) const WAN_RESOLVER_PORT: u16 = 5298;
 pub(crate) const SMARTDNS_UPSTREAM_PREFIX: &str = "127.0.0.1#";
 pub(crate) const SYSTEM_DNS_SECTION: &str = "system_dns";
 pub const SMARTDNS_CONF_PATH: &str = "/etc/smartdns/smartdns.conf";
@@ -53,13 +58,14 @@ pub fn smartdns_port_for_vlan(vlan_tag: u16) -> u16 {
     SMARTDNS_SYSTEM_PORT + vlan_tag
 }
 
-/// The dnsmasq `server` entry that forwards to the system SmartDNS group.
-pub fn system_dnsmasq_upstream() -> String {
-    smartdns_upstream(SMARTDNS_SYSTEM_PORT)
+/// The dnsmasq `server` entry of a resolver on loopback.
+pub(crate) fn loopback_upstream(port: u16) -> String {
+    format!("{SMARTDNS_UPSTREAM_PREFIX}{port}")
 }
 
-pub(crate) fn smartdns_upstream(port: u16) -> String {
-    format!("{SMARTDNS_UPSTREAM_PREFIX}{port}")
+/// The dnsmasq `server` entries that ask `servers` through a VPN's tunnel.
+pub(crate) fn vpn_upstreams(servers: &[String], via: &str) -> Vec<String> {
+    servers.iter().map(|ip| format!("{ip}@{via}")).collect()
 }
 
 /// A SmartDNS server group with its bind address and upstream servers.
@@ -71,14 +77,14 @@ pub struct SmartDnsGroup {
     pub interface: Option<String>,
 }
 
-/// Where a profile's DNS queries are resolved.
+/// Where the DNS queries of a profile, or of the router, are resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProfileDns {
     /// The WAN's DHCP-supplied resolvers, through the main dnsmasq.
     Isp,
     /// The system SmartDNS group.
     System,
-    /// A per-profile SmartDNS group, bound to the VPN interface when `via` is set.
+    /// A SmartDNS group of its own, bound to the VPN interface when `via` is set.
     Group {
         servers: Vec<DnsServer>,
         source: &'static str,
@@ -104,9 +110,9 @@ impl ProfileDns {
     }
 }
 
-/// Resolves a profile's DNS route. A VPN-routed profile never resolves through
-/// SmartDNS's WAN-bound system group.
-pub fn profile_dns(cfgs: &Configs, outbound: &str, dns_override: &[DnsServer]) -> ProfileDns {
+/// Resolves the DNS route of a profile, or of the router. One routed through a VPN
+/// never resolves through SmartDNS's WAN-bound system group.
+pub fn outbound_dns(cfgs: &Configs, outbound: &str, dns_override: &[DnsServer]) -> ProfileDns {
     let via = (outbound != DEFAULT_WAN_ZONE).then(|| outbound.to_string());
     if !dns_override.is_empty() {
         return ProfileDns::Group {
@@ -153,7 +159,7 @@ pub fn fallback_dns_servers() -> Vec<DnsServer> {
 
 /// Addresses asked in plain DNS through a VPN's tunnel.
 pub fn tunnel_dns_servers(cfgs: &Configs, vpn_interface: &str) -> Vec<IpAddr> {
-    match profile_dns(cfgs, vpn_interface, &[]) {
+    match outbound_dns(cfgs, vpn_interface, &[]) {
         ProfileDns::Group { servers, .. } => servers
             .iter()
             .filter_map(|server| server.address.parse().ok())
@@ -260,13 +266,26 @@ pub fn collect_smartdns_groups(cfgs: &Configs) -> Vec<SmartDnsGroup> {
         });
     }
 
-    for section in &cfgs["startwrt"].sections {
+    let startwrt = &cfgs["startwrt"];
+    let router = crate::outbound::system(startwrt);
+    if let ProfileDns::Group { servers, via, .. } = outbound_dns(cfgs, &router.gateway, &router.dns)
+    {
+        groups.push(SmartDnsGroup {
+            name: "router".into(),
+            port: SMARTDNS_ROUTER_PORT,
+            servers,
+            interface: via,
+        });
+    }
+
+    for section in &startwrt.sections {
         let Ok(profile) = section.get::<UciProfile>() else {
             continue;
         };
-        let outbound = profile.outbound.as_deref().unwrap_or(DEFAULT_WAN_ZONE);
+        let gateway = profile.gateway(startwrt);
         let dns_override = parse_dns_server_list(&profile.dns_override);
-        if let ProfileDns::Group { servers, via, .. } = profile_dns(cfgs, outbound, &dns_override) {
+        if let ProfileDns::Group { servers, via, .. } = outbound_dns(cfgs, &gateway, &dns_override)
+        {
             groups.push(SmartDnsGroup {
                 name: format!("profile_{}", profile.interface),
                 port: smartdns_port_for_vlan(profile.vlan_tag),

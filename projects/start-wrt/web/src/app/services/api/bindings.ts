@@ -360,6 +360,16 @@ export type RemoveKeyParamsInput = z.input<typeof schemas.RemoveKeyParams>
 export type ScheduleWindowsInput = z.input<typeof schemas.ScheduleWindows>
 export type SetArgsInput = z.input<typeof schemas.SetArgs>
 export type SetupStatusRes = z.output<typeof schemas.SetupStatusRes>
+
+/**
+ * The router's outbound settings.
+ */
+export type SystemOutbound = z.output<typeof schemas.SystemOutbound>
+
+/**
+ * The router's outbound settings.
+ */
+export type SystemOutboundInput = z.input<typeof schemas.SystemOutbound>
 export type UciFile = z.output<typeof schemas.UciFile>
 export type UciFileInput = z.input<typeof schemas.UciFile>
 

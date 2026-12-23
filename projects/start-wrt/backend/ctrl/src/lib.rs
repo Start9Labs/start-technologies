@@ -33,6 +33,7 @@ pub mod lan_guard;
 pub mod logs;
 pub mod luci_proxy;
 pub mod migrate;
+pub mod outbound;
 pub mod peer;
 pub mod permissions;
 pub mod port_control;
@@ -596,6 +597,7 @@ pub fn main_api<C: CtrlContext + Clone>() -> ParentHandler<C> {
         .subcommand("system", system::system::<C>())
         .subcommand("devices", devices::devices::<C>())
         .subcommand("dns", dns_inject::dns::<C>())
+        .subcommand("outbound", outbound::outbound::<C>())
         .subcommand("wan", wan::wan::<C>())
         .subcommand("lan", lan::lan::<C>())
         .subcommand("published-ports", published_ports::published_ports::<C>())

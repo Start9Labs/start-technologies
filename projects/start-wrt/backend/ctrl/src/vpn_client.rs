@@ -53,7 +53,10 @@ pub struct OutboundVpn {
     pub label: String,
     pub target: String,
     pub enabled: bool,
+    /// The profiles whose traffic this VPN carries.
     pub used_by: Vec<String>,
+    /// Whether this VPN is the system gateway.
+    pub used_by_router: bool,
     /// True when the VPN's WireGuard interface has at least one IPv6 address;
     /// false means profiles routed through this VPN will have IPv6 disabled
     /// (per `outbound_supports_ipv6` in profiles.rs).
@@ -237,7 +240,7 @@ fn wg_interface(cfgs: &Configs, name: &str) -> Option<WgInterface> {
         .filter(|wg| wg.is_wireguard())
 }
 
-/// Reject a profile outbound that isn't a usable outbound VPN client.
+/// Reject a gateway that isn't a usable outbound VPN client.
 ///
 /// `"wan"` (direct) always passes. Anything else must be an interface `list`
 /// reports as `enabled`, so the RPC/CLI can't select an outbound the UI never
@@ -278,7 +281,7 @@ pub(crate) fn guard_outbound_available(cfgs: &Configs, outbound: &str) -> Result
     if wg.disabled() {
         return Err(Error::new(
             eyre!(
-                "outbound VPN '{}' is disabled — enable it before routing a profile through it",
+                "outbound VPN '{}' is disabled — enable it before routing traffic through it",
                 meta.label
             ),
             ErrorKind::VpnDisabled,
@@ -288,30 +291,54 @@ pub(crate) fn guard_outbound_available(cfgs: &Configs, outbound: &str) -> Result
     Ok(())
 }
 
-/// Compute which profiles use a given WireGuard interface as their outbound route.
-/// Reads UciProfile sections directly from startwrt config.
-fn get_used_by_profiles(cfgs: &Configs, wg_interface_name: &str) -> Vec<String> {
-    #[derive(Debug, TypedSection)]
-    #[uci(ty = "profile")]
-    struct UciProfileOutbound {
-        pub fullname: String,
-        #[uci(default)]
-        pub outbound: Option<String>,
-    }
-
-    cfgs["startwrt"]
+/// The names of the profiles whose traffic a VPN carries, through a gateway of
+/// their own or the system gateway.
+fn get_used_by_profiles(cfgs: &Configs, interface: &str) -> Vec<String> {
+    let startwrt = &cfgs["startwrt"];
+    startwrt
         .sections
         .iter()
-        .filter_map(|s| s.get::<UciProfileOutbound>().ok())
-        .filter(|p| p.outbound.as_deref() == Some(wg_interface_name))
-        .map(|p| p.fullname.clone())
+        .filter_map(|s| s.get::<crate::profiles::UciProfile>().ok())
+        .filter(|p| p.gateway(startwrt) == interface)
+        .map(|p| p.fullname)
         .collect()
+}
+
+fn carries_router(cfgs: &Configs, interface: &str) -> bool {
+    crate::outbound::system(&cfgs["startwrt"]).gateway == interface
+}
+
+/// A VPN goes away only once nothing uses it. Traffic assigned to a VPN never
+/// moves to the WAN unless its owner selects the WAN.
+fn guard_unused(cfgs: &Configs, client: &UciVpnClient) -> Result<(), Error> {
+    let dependents = get_vpn_dependents(cfgs, &client.label);
+    if !dependents.is_empty() {
+        return Err(Error::new(
+            eyre!("VPN '{}' has dependents: {:?}", client.label, dependents),
+            ErrorKind::VpnHasDependents,
+        ));
+    }
+    let mut users = get_used_by_profiles(cfgs, &client.interface);
+    if carries_router(cfgs, &client.interface) {
+        users.insert(0, "the router".into());
+    }
+    if !users.is_empty() {
+        return Err(Error::new(
+            eyre!(
+                "VPN '{}' is in use by {}. Select another gateway for them first",
+                client.label,
+                users.join(", ")
+            ),
+            ErrorKind::VpnInUse,
+        ));
+    }
+    Ok(())
 }
 
 /// Linux enforces IFNAMSIZ = 16 (15 chars + NUL). The "wg_" prefix takes 3,
 /// leaving 12 for the sanitized label.
 const MAX_INTERFACE_NAME_LEN: usize = 15;
-const INTERFACE_PREFIX: &str = "wg_";
+pub(crate) const INTERFACE_PREFIX: &str = "wg_";
 const MAX_LABEL_SANITIZED_LEN: usize = MAX_INTERFACE_NAME_LEN - INTERFACE_PREFIX.len(); // 12
 
 /// Sanitize a label into a valid UCI / Linux interface name.
@@ -805,6 +832,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<OutboundVpn>, Error> {
                 target: meta.target.clone(),
                 enabled,
                 used_by,
+                used_by_router: carries_router(&cfgs, &meta.interface),
                 supports_ipv6,
                 mtu: meta.mtu,
                 default_mtu: default_mtu(&cfgs, &meta.interface),
@@ -942,7 +970,12 @@ pub async fn create(
     let mut retries = 4;
     loop {
         let arena = Arena::new();
-        let mut cfgs = parse_all("/etc/config", &arena, &["network", "startwrt"]).await?;
+        let mut cfgs = parse_all(
+            "/etc/config",
+            &arena,
+            crate::profiles::DNS_FORWARDING_CONFIGS,
+        )
+        .await?;
 
         // Check for interface name conflict
         let name_conflict = cfgs["network"]
@@ -1007,6 +1040,7 @@ pub async fn create(
         apply_vpn_mtus(&mut cfgs, &arena);
 
         rewrite_vpn_chain_routes(&mut cfgs, &boot_id)?;
+        crate::profiles::rewrite_all_dns_forwarding(&mut cfgs)?;
 
         match dump_all("/etc/config", cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
@@ -1057,7 +1091,7 @@ pub async fn update(
         let mut cfgs = parse_all(
             "/etc/config",
             &arena,
-            &["network", "startwrt", "firewall", "dhcp"],
+            crate::profiles::DNS_FORWARDING_CONFIGS,
         )
         .await?;
 
@@ -1093,9 +1127,7 @@ pub async fn update(
             Some(dns) => set_client_dns(&mut cfgs, &req.id, dns)?,
             None => false,
         };
-        if dns_changed {
-            crate::profiles::rewrite_all_dns_forwarding(&mut cfgs)?;
-        }
+        crate::profiles::rewrite_all_dns_forwarding(&mut cfgs)?;
 
         match dump_all("/etc/config", cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
@@ -1195,7 +1227,7 @@ fn update_client_metadata(
 
 /// Delete an outbound VPN client
 #[instrument(skip_all)]
-pub async fn delete(ctx: ServerContext, args: OutboundVpnDeleteRequest) -> Result<(), Error> {
+pub async fn delete(_ctx: ServerContext, args: OutboundVpnDeleteRequest) -> Result<(), Error> {
     let interface_name = &args.id;
     let boot_id = crate::boot::id().await?;
 
@@ -1205,7 +1237,7 @@ pub async fn delete(ctx: ServerContext, args: OutboundVpnDeleteRequest) -> Resul
         let mut cfgs = parse_all(
             "/etc/config",
             &arena,
-            &["network", "startwrt", "firewall", "dhcp"],
+            crate::profiles::DNS_FORWARDING_CONFIGS,
         )
         .await?;
 
@@ -1216,34 +1248,7 @@ pub async fn delete(ctx: ServerContext, args: OutboundVpnDeleteRequest) -> Resul
             )
         })?;
         let this_label = &client.label;
-        let dependents = get_vpn_dependents(&cfgs, this_label);
-        if !dependents.is_empty() {
-            return Err(Error::new(
-                eyre!("VPN '{}' has dependents: {:?}", this_label, dependents),
-                ErrorKind::VpnHasDependents,
-            ));
-        }
-
-        // Find profiles that reference this VPN and reset them to WAN
-        let affected_profiles = reset_profiles_using_vpn(&mut cfgs, interface_name);
-
-        // Re-apply each affected profile's FULL config (firewall + dhcp + dns +
-        // routing) now that its outbound is "wan". This rebuilds the firewall
-        // forwarding as `<zone> → wan` (the dedicated vpn_<wg> zone + its
-        // forwarding are torn down by cleanup_orphaned_vpn_zones below). Running
-        // only rewrite_routing/rewrite_dns here would leave the profile with no
-        // `→ wan` forwarding, blocking all of its WAN traffic.
-        for (profile_interface, _vlan_tag, _gateway_ip) in &affected_profiles {
-            crate::profiles::reapply_profile_config(
-                &ctx,
-                &mut cfgs,
-                crate::profiles::ProfileIdOpt {
-                    fullname: None,
-                    interface: Some(profile_interface.clone()),
-                    vlan_tag: None,
-                },
-            )?;
-        }
+        guard_unused(&cfgs, &client)?;
 
         // Remove the WireGuard interface
         cfgs["network"].sections.retain(|section| {
@@ -1265,18 +1270,13 @@ pub async fn delete(ctx: ServerContext, args: OutboundVpnDeleteRequest) -> Resul
 
         retire_vpn_client(&mut cfgs, &client, &boot_id)?;
 
-        // Rebuild cross-subnet routes (affected profiles switched to WAN)
-        crate::profiles::sync_cross_subnet_routes(&mut cfgs)?;
-        // Recompute the /32 peer overrides alongside the /24 cross routes so
-        // tables left by removed/reset profiles don't retain stale vxr_ entries.
-        crate::vpn_server::sync_vpn_peer_cross_routes(&mut cfgs)?;
-
         // Remove any orphaned VPN interfaces from the WAN firewall zone.
         // This is more robust than removing just the deleted VPN — it also
         // cleans up any previously orphaned entries.
         crate::profiles::cleanup_orphaned_vpn_zones(&mut cfgs);
 
         rewrite_vpn_chain_routes(&mut cfgs, &boot_id)?;
+        crate::profiles::rewrite_all_dns_forwarding(&mut cfgs)?;
 
         match dump_all("/etc/config", cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
@@ -1294,7 +1294,6 @@ pub async fn delete(ctx: ServerContext, args: OutboundVpnDeleteRequest) -> Resul
                 return Err(err.into());
             }
             Ok(()) => {
-                crate::dns::heal_smartdns_conf("/etc/config").await?;
                 // network reload will see the WG interface is gone from config
                 // and tear it down atomically — no separate ifdown needed.
                 reload_system().await?;
@@ -1311,56 +1310,10 @@ pub async fn delete(ctx: ServerContext, args: OutboundVpnDeleteRequest) -> Resul
     }
 }
 
-/// Reset profiles that use the given VPN interface back to "wan".
-/// Returns `(interface, vlan_tag, gateway_ip)` tuples for each modified profile.
-fn reset_profiles_using_vpn(
-    cfgs: &mut Configs,
-    vpn_interface: &str,
-) -> Vec<(String, u16, std::net::Ipv4Addr)> {
-    #[derive(Debug, TypedSection)]
-    #[uci(ty = "profile")]
-    struct UciProfileReset {
-        pub fullname: String,
-        pub interface: String,
-        pub vlan_tag: u16,
-        #[uci(default)]
-        pub outbound: Option<String>,
-    }
-
-    // Pre-read gateway IPs from network config
-    let gateway_ips: std::collections::HashMap<String, std::net::Ipv4Addr> = cfgs["network"]
-        .sections
-        .iter()
-        .filter_map(|s| {
-            let name = s.name()?.to_string();
-            let ni = s.get::<uciedit::openwrt::NetworkInterface>().ok()?;
-            let ip = ni.ipv4()?;
-            Some((name, ip))
-        })
-        .collect();
-
-    let mut affected = Vec::new();
-    for section in &mut cfgs["startwrt"].sections {
-        let Ok(mut profile) = section.get::<UciProfileReset>() else {
-            continue;
-        };
-        if profile.outbound.as_deref() == Some(vpn_interface) {
-            let gateway_ip = gateway_ips
-                .get(&profile.interface)
-                .copied()
-                .unwrap_or(std::net::Ipv4Addr::UNSPECIFIED);
-            affected.push((profile.interface.clone(), profile.vlan_tag, gateway_ip));
-            profile.outbound = Some("wan".to_string());
-            let _ = section.set(&profile);
-        }
-    }
-    affected
-}
-
 /// Enable or disable an outbound VPN client
 #[instrument(skip_all)]
 pub async fn set_enabled(
-    ctx: ServerContext,
+    _ctx: ServerContext,
     DeserializeStdin(req): DeserializeStdin<OutboundVpnSetEnabledRequest>,
 ) -> Result<(), Error> {
     let interface_name = &req.id;
@@ -1376,51 +1329,16 @@ pub async fn set_enabled(
         )
         .await?;
 
-        // Verify the VPN client exists in metadata and get its label
-        let this_meta = cfgs["startwrt"]
-            .sections
-            .iter()
-            .filter_map(|s| s.get::<UciVpnClient>().ok())
-            .find(|meta| meta.interface == *interface_name);
-        let Some(this_meta) = this_meta else {
-            return Err(Error::new(
+        let client = client_by_interface(&cfgs, interface_name).ok_or_else(|| {
+            Error::new(
                 eyre!("VPN client {} not found", interface_name),
                 ErrorKind::NotFound,
-            ));
-        };
-        let vpn_label = this_meta.label.clone();
-
-        // Block disabling if other VPNs chain through this one
+            )
+        })?;
         if !req.enabled {
-            let dependents = get_vpn_dependents(&cfgs, &this_meta.label);
-            if !dependents.is_empty() {
-                return Err(Error::new(
-                    eyre!("VPN '{}' has dependents: {:?}", this_meta.label, dependents),
-                    ErrorKind::VpnHasDependents,
-                ));
-            }
+            guard_unused(&cfgs, &client)?;
         }
-
-        // When disabling, reset any profiles that route through this VPN back to
-        // WAN and re-apply their full config so the firewall forwarding is
-        // rebuilt as `<zone> → wan` (see reapply_profile_config). The disabled
-        // VPN's now-unused vpn_<wg> zone + stale forwarding are then removed by
-        // cleanup_orphaned_vpn_zones.
-        if !req.enabled {
-            let affected_profiles = reset_profiles_using_vpn(&mut cfgs, interface_name);
-            for (profile_interface, _vlan_tag, _gateway_ip) in &affected_profiles {
-                crate::profiles::reapply_profile_config(
-                    &ctx,
-                    &mut cfgs,
-                    crate::profiles::ProfileIdOpt {
-                        fullname: None,
-                        interface: Some(profile_interface.clone()),
-                        vlan_tag: None,
-                    },
-                )?;
-            }
-            crate::profiles::cleanup_orphaned_vpn_zones(&mut cfgs);
-        }
+        let vpn_label = client.label;
 
         // Find and update the WireGuard interface disabled state
         let mut found = false;
@@ -1447,12 +1365,6 @@ pub async fn set_enabled(
                 ErrorKind::NotFound,
             ));
         }
-
-        // Rebuild cross-subnet routes (profile routing may have changed)
-        crate::profiles::sync_cross_subnet_routes(&mut cfgs)?;
-        // Recompute the /32 peer overrides alongside the /24 cross routes so
-        // tables left by removed/reset profiles don't retain stale vxr_ entries.
-        crate::vpn_server::sync_vpn_peer_cross_routes(&mut cfgs)?;
 
         rewrite_vpn_chain_routes(&mut cfgs, &boot_id)?;
 
@@ -1484,7 +1396,6 @@ pub async fn set_enabled(
                         tokio::process::Command::new("ifdown").arg(interface_name),
                     )
                     .await;
-                    crate::dns::heal_smartdns_conf("/etc/config").await?;
                 }
                 reload_system().await?;
                 let action = if req.enabled { "enabled" } else { "disabled" };
@@ -2047,6 +1958,25 @@ fn chain_mark(id: u8) -> u32 {
 
 fn chain_table(id: u8) -> u32 {
     CHAIN_TABLE_BASE + u32::from(id)
+}
+
+/// The table that sends traffic through a VPN and refuses it while the VPN is
+/// down.
+pub(crate) fn routing_table(cfgs: &Configs, interface: &str) -> Option<u32> {
+    client_by_interface(cfgs, interface)?
+        .chain_id
+        .map(chain_table)
+}
+
+/// The server hosts of the VPNs that connect over the WAN.
+pub(crate) fn wan_connected_server_hosts(cfgs: &Configs) -> Vec<String> {
+    cfgs["startwrt"]
+        .sections
+        .iter()
+        .filter_map(|s| s.get::<UciVpnClient>().ok())
+        .filter(|client| client.target == "Internet")
+        .filter_map(|client| get_peer_endpoint_host(cfgs, &client.interface))
+        .collect()
 }
 
 fn is_chain_section(name: &str) -> bool {
@@ -3776,30 +3706,48 @@ MIID...snip...
         assert!(used_by.is_empty());
     }
 
-    // === Config helper tests: reset_profiles_using_vpn ===
-
     #[tokio::test]
-    async fn test_reset_profiles_using_vpn() {
+    async fn a_vpn_in_use_is_not_removable() {
         let dir = tempfile::tempdir().unwrap();
         setup_with_vpn_client(dir.path());
-
         let arena = Arena::new();
         let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
             .await
             .unwrap();
+        let client = client_by_interface(&cfgs, "wg_proton").unwrap();
 
-        let affected = reset_profiles_using_vpn(&mut cfgs, "wg_proton");
-        assert_eq!(affected.len(), 1);
-        assert_eq!(affected[0].0, "lan"); // interface
-        assert_eq!(affected[0].1, 99); // vlan_tag
-        assert_eq!(affected[0].2, std::net::Ipv4Addr::new(192, 168, 1, 1)); // gateway_ip
+        let err = guard_unused(&cfgs, &client).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::VpnInUse);
 
-        // Verify outbound was reset to "wan"
-        let used_by = get_used_by_profiles(&cfgs, "wg_proton");
-        assert!(
-            used_by.is_empty(),
-            "no profiles should reference wg_proton after reset"
+        for section in &mut cfgs["startwrt"].sections {
+            if section.ty() == "profile" {
+                section.remove_option("outbound");
+            }
+        }
+        guard_unused(&cfgs, &client).unwrap();
+
+        cfgs["startwrt"]
+            .append(
+                &SystemGateway {
+                    gateway: "wg_proton".into(),
+                },
+                Some("system_outbound"),
+            )
+            .unwrap();
+        let err = guard_unused(&cfgs, &client).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::VpnInUse);
+        assert!(err.to_string().contains("the router"), "{err}");
+        assert_eq!(
+            get_used_by_profiles(&cfgs, "wg_proton").len(),
+            2,
+            "profiles without a gateway of their own use the system's"
         );
+    }
+
+    #[derive(TypedSection)]
+    #[uci(ty = "system_outbound")]
+    struct SystemGateway {
+        gateway: String,
     }
 
     // === guard_outbound_available ===
@@ -3853,20 +3801,6 @@ MIID...snip...
         // it carries no vpn_client metadata, so it is not an egress path.
         let err = guard_outbound_available(&cfgs, "wg_guest").unwrap_err();
         assert_eq!(err.kind, ErrorKind::NotFound);
-    }
-
-    #[tokio::test]
-    async fn test_reset_profiles_noop_when_unused() {
-        let dir = tempfile::tempdir().unwrap();
-        setup_base_configs(dir.path());
-
-        let arena = Arena::new();
-        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
-            .await
-            .unwrap();
-
-        let affected = reset_profiles_using_vpn(&mut cfgs, "wg_nonexistent");
-        assert!(affected.is_empty());
     }
 
     // === Config manipulation tests: set_disabled_option ===
@@ -4207,93 +4141,6 @@ MIID...snip...
             crate::dns::vpn_dns_servers(&cfgs2, "wg_proton"),
             vec!["10.2.0.1"]
         );
-    }
-
-    #[tokio::test]
-    async fn test_full_delete_flow() {
-        let dir = tempfile::tempdir().unwrap();
-        setup_with_vpn_client(dir.path());
-
-        let arena = Arena::new();
-        let mut cfgs = parse_all(dir.path(), &arena, &["network", "startwrt"])
-            .await
-            .unwrap();
-
-        let interface_name = "wg_proton";
-
-        // Reset profiles that reference this VPN
-        let affected = reset_profiles_using_vpn(&mut cfgs, interface_name);
-        assert_eq!(affected.len(), 1, "Admin profile should be affected");
-
-        // Remove WireGuard interface
-        cfgs["network"].sections.retain(|section| {
-            if section.name().as_deref() == Some(interface_name) {
-                if let Ok(iface) = section.get::<WgInterface>() {
-                    if iface.is_wireguard() {
-                        return false;
-                    }
-                }
-            }
-            true
-        });
-
-        // Remove peers
-        let peer_type = format!("wireguard_{}", interface_name);
-        cfgs["network"]
-            .sections
-            .retain(|section| section.ty() != peer_type);
-
-        // Remove vpn_client metadata
-        cfgs["startwrt"].sections.retain(|section| {
-            if let Ok(meta) = section.get::<UciVpnClient>() {
-                return meta.interface != interface_name;
-            }
-            true
-        });
-
-        // Verify cleanup
-        assert!(!cfgs["network"]
-            .sections
-            .iter()
-            .any(|s| s.name().as_deref() == Some(interface_name)));
-        assert_eq!(
-            cfgs["network"]
-                .sections
-                .iter()
-                .filter(|s| s.ty() == "wireguard_wg_proton")
-                .count(),
-            0
-        );
-        assert!(!cfgs["startwrt"]
-            .sections
-            .iter()
-            .filter_map(|s| s.get::<UciVpnClient>().ok())
-            .any(|m| m.interface == interface_name));
-
-        // Profiles should survive
-        let profile_count = cfgs["startwrt"]
-            .sections
-            .iter()
-            .filter(|s| s.ty() == "profile")
-            .count();
-        assert_eq!(
-            profile_count, 2,
-            "both profiles should survive VPN deletion"
-        );
-
-        // VPN server should survive
-        let server_count = cfgs["startwrt"]
-            .sections
-            .iter()
-            .filter_map(|s| s.get::<UciVpnServer>().ok())
-            .count();
-        assert_eq!(server_count, 1, "VPN server should survive client deletion");
-
-        // wg_guest interface should survive
-        assert!(cfgs["network"]
-            .sections
-            .iter()
-            .any(|s| s.name().as_deref() == Some("wg_guest")));
     }
 
     #[tokio::test]
@@ -4674,112 +4521,6 @@ config wireguard_wg_mullvad 'mullvad_peer0'
 
     // === DNS cleanup on VPN delete ===
 
-    #[tokio::test]
-    async fn test_delete_cleans_up_dns_forwarding() {
-        let dir = tempfile::tempdir().unwrap();
-        setup_with_vpn_client(dir.path());
-
-        // Add firewall config (needed for parse_all) and dhcp config with
-        // a per-profile dnsmasq section simulating DNS forwarding through the VPN
-        std::fs::write(
-            dir.path().join("firewall"),
-            "\
-config zone 'wan'
-\toption name 'wan'
-\tlist network 'wan'
-\tlist network 'wg_proton'
-",
-        )
-        .unwrap();
-
-        std::fs::write(
-            dir.path().join("dhcp"),
-            "\
-config dnsmasq
-\tlist notinterface 'loopback'
-\tlist notinterface 'lan'
-
-config dnsmasq 'dns_lan'
-\tlist server '10.2.0.1@wg_proton'
-\toption noresolv '1'
-\tlist listen_address '192.168.1.1'
-\tlist notinterface 'loopback'
-",
-        )
-        .unwrap();
-
-        let arena = Arena::new();
-        let mut cfgs = parse_all(
-            dir.path(),
-            &arena,
-            &["network", "startwrt", "firewall", "dhcp"],
-        )
-        .await
-        .unwrap();
-
-        // Verify precondition: dns_lan section exists
-        assert!(
-            cfgs["dhcp"]
-                .sections
-                .iter()
-                .any(|s| s.name().as_deref() == Some("dns_lan")),
-            "dns_lan should exist before delete"
-        );
-
-        // Verify precondition: main dnsmasq has notinterface 'lan'
-        let has_notinterface_lan = cfgs["dhcp"].sections.iter().any(|s| {
-            s.ty() == "dnsmasq"
-                && !s.name().map(|n| n.starts_with("dns_")).unwrap_or(false)
-                && s.lines.iter().any(|l| {
-                    matches!(l, Line::List { list, item, .. }
-                        if list.as_str() == "notinterface" && item.as_str() == "lan")
-                })
-        });
-        assert!(
-            has_notinterface_lan,
-            "main dnsmasq should have notinterface 'lan'"
-        );
-
-        // Reset profiles and run DNS cleanup (same as delete() does)
-        let affected = reset_profiles_using_vpn(&mut cfgs, "wg_proton");
-        assert_eq!(affected.len(), 1);
-        assert_eq!(affected[0].0, "lan");
-        assert_eq!(affected[0].2, std::net::Ipv4Addr::new(192, 168, 1, 1));
-
-        for (profile_interface, vlan_tag, gateway_ip) in &affected {
-            let profile = crate::profiles::Profile {
-                id: crate::profiles::ProfileId {
-                    fullname: String::new(),
-                    interface: profile_interface.clone(),
-                    vlan_tag: *vlan_tag,
-                },
-                gateway_ip: *gateway_ip,
-                outbound: "wan".to_string(),
-                lan_access: crate::profiles::LanAccess::SameProfile,
-                wan_access: crate::profiles::WanAccess::None,
-                dns_override: Vec::new(),
-                dns_source: String::new(),
-                access_to_new_profiles: false,
-                owns_lan: false,
-            };
-            crate::profiles::rewrite_dns_forwarding(&mut cfgs, &profile).unwrap();
-        }
-
-        let dns_lan = cfgs["dhcp"]
-            .sections
-            .iter()
-            .find(|s| s.name().as_deref() == Some("dns_lan"))
-            .expect("the profile keeps its own instance")
-            .get::<uciedit::openwrt::ProfileDnsmasq>()
-            .unwrap();
-        assert_eq!(
-            dns_lan.server,
-            vec!["/use-application-dns.net/".to_string()],
-            "the deleted VPN's resolvers should be dropped"
-        );
-        assert_eq!(dns_lan.noresolv, None);
-    }
-
     // === VPN chain route tests ===
 
     /// Helper: set up two chained VPNs with IP endpoints (sto → dal → Internet)
@@ -5124,6 +4865,7 @@ config wireguard_wg_inner 'in_peer0'
                     target: meta.target.clone(),
                     enabled: !wg.disabled(),
                     used_by: vec![],
+                    used_by_router: false,
                     supports_ipv6: wg.addresses.iter().any(|a| a.contains(':')),
                     mtu: meta.mtu,
                     default_mtu: default_mtu(&cfgs, &meta.interface),

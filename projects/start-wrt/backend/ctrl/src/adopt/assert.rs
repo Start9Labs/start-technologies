@@ -840,7 +840,8 @@ fn assert_admin_policy(
     let before_network = sections_snapshot(&cfgs["network"]);
     let profile =
         crate::profiles::rewrite_admin_egress(&ProfileCtx(wan_v4.to_vec()), cfgs, lan_zone)?;
-    let via = match profile.outbound.as_str() {
+    let gateway = crate::outbound::effective(&cfgs["startwrt"], profile.outbound.as_deref());
+    let via = match gateway.as_str() {
         crate::profiles::DEFAULT_WAN_ZONE => "the WAN".to_string(),
         vpn => format!("VPN '{vpn}'"),
     };

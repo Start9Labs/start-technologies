@@ -2502,8 +2502,8 @@ config interface 'wan6'
                 &format!("\toption wan_access '{mode}'\n{entries}"),
             )
             .replace(
-                "option outbound 'wan'",
-                &format!("option outbound '{outbound}'"),
+                "\toption access_to_new_profiles",
+                &format!("\toption outbound '{outbound}'\n\toption access_to_new_profiles"),
             );
         assert!(startwrt.contains(&format!("'{mode}'")), "{startwrt}");
         std::fs::write(uci_root.join("startwrt"), startwrt).unwrap();
@@ -2694,7 +2694,7 @@ config interface 'wan6'
                 vlan_tag: None,
             },
             gateway_ip: Ipv4Addr::new(192, 168, 1, 1),
-            outbound: "wan".into(),
+            outbound: None,
             lan_access: crate::profiles::LanAccess::All,
             wan_access: crate::profiles::WanAccess::Whitelist(vec!["198.51.100.2".into()]),
             dns_override: Vec::new(),
