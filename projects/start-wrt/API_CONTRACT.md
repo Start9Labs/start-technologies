@@ -859,10 +859,12 @@ struct EthernetSetResult {
     leaving_profile: Vec<DeviceLeavingProfile>,
 }
 // Backend: detects ports changing profile and finds their devices via the
-// bridge FDB. A preview applies nothing and returns the devices that have a
-// reservation or published port for a port's old profile. A change keeps both:
-// they apply again when the device returns to that profile. Otherwise it
-// applies the bridge-VLAN/WAN update, then reloads network + firewall.
+// bridge FDB. A preview runs the save's configuration validation without
+// applying the layout and returns the devices that have a reservation or
+// published port for a port's old profile. Both apply again when the device
+// returns to that profile. A save writes the bridge-VLAN/WAN update, then
+// reloads network + firewall. A successful preview does not rule out a write
+// error.
 // A recorded USB port the request omits keeps its profile; a USB port as
 // `wan_port` fails with InvalidValue.
 //
@@ -1875,9 +1877,11 @@ struct WifiSetResult {
 // `InvalidRequest` before anything is written.
 // Backend: a profile losing its last WiFi password is "vacated"; its WiFi devices
 // (matched by current profile, since per-SSID mapping isn't available) move off
-// that subnet. A preview applies nothing and returns those with a reservation or
-// published port for the vacated profile. A change keeps both: they apply again
-// when the device returns to that profile.
+// that subnet. A preview runs the save's configuration validation without
+// applying the settings and returns those with a reservation or published port
+// for the vacated profile. Both apply again when the device returns to that
+// profile. Saving can still fail while writing the configuration or reloading
+// Wi-Fi.
 // A `country` the regulatory database does not define is rejected with
 // `InvalidValue` before anything is written; codes are upper-case, as in the
 // database, so `us` is rejected. `null` clears it and returns the radios to the
