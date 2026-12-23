@@ -10,6 +10,7 @@ pub mod bins;
 pub mod boot;
 pub mod boot0;
 pub mod captive;
+pub mod clock_bootstrap;
 pub mod config_check;
 pub mod continuations;
 pub mod device_ident;

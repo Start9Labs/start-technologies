@@ -40,7 +40,7 @@ pub(crate) const AUTH_DB_PATH: &str = "/etc/startwrt/auth.db";
 const SHADOW_PATH: &str = "/etc/shadow";
 
 /// Written by dnsmasq's ntp hotplug once ntpd reports a valid time.
-const TIME_VALID_PATH: &str = "/var/state/dnsmasqsec";
+pub(crate) const TIME_VALID_PATH: &str = "/var/state/dnsmasqsec";
 
 const EXPIRED_KEY_SWEEP: Duration = Duration::from_secs(60 * 60);
 

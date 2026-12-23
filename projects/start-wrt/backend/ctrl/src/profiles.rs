@@ -3046,6 +3046,8 @@ pub(crate) fn append_fail_closed_defaults(
 const DNAT_RETURN_RULE: &str = "dnat_return";
 const DNAT_RETURN_RULE6: &str = "dnat_return6";
 const DNAT_RETURN_MARK: &str = "0x80/0x80";
+/// Sends the router's own connection over the WAN whatever the system gateway.
+pub(crate) const WAN_SOCKET_MARK: u32 = 0x80;
 /// Must be lower (higher priority) than VPN_ROUTING_PRIORITY so that the
 /// fwmark rule is evaluated before source-based VPN routing rules.
 const DNAT_RETURN_PRIORITY: u32 = 100;

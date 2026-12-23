@@ -8,7 +8,6 @@ use uciedit::{parse_all, Arena, Configs};
 use crate::adopt::OWNED_SMARTDNS_INIT;
 use crate::prelude::*;
 use crate::profiles::{UciProfile, DEFAULT_WAN_ZONE};
-use crate::CtrlContext;
 
 /// A single DNS server entry with protocol info.
 /// `ssl: false` = plain UDP on port 53.
@@ -251,11 +250,25 @@ pub fn get_system_dns_servers(cfgs: &Configs) -> Vec<DnsServer> {
         .unwrap_or_default()
 }
 
+/// The DoH servers that resolve the router's time servers, always over the WAN.
+pub(crate) fn time_doh_servers(cfgs: &Configs) -> Vec<IpAddr> {
+    let router = crate::outbound::system(&cfgs["startwrt"]);
+    let servers = if router.gateway == DEFAULT_WAN_ZONE && !router.dns.is_empty() {
+        router.dns
+    } else {
+        get_system_dns_servers(cfgs)
+    };
+    servers
+        .iter()
+        .filter(|server| server.ssl)
+        .filter_map(|server| server.address.parse().ok())
+        .collect()
+}
+
 /// Collect all SmartDNS groups (system + per-profile) from the current config.
 pub fn collect_smartdns_groups(cfgs: &Configs) -> Vec<SmartDnsGroup> {
     let mut groups = Vec::new();
 
-    // System DNS group
     let system_servers = get_system_dns_servers(cfgs);
     if !system_servers.is_empty() {
         groups.push(SmartDnsGroup {
@@ -303,19 +316,6 @@ pub async fn load_smartdns_groups(uci_root: impl AsRef<Path>) -> Result<Vec<Smar
     let arena = Arena::new();
     let cfgs = parse_all(uci_root.as_ref(), &arena, &["startwrt", "network"]).await?;
     Ok(collect_smartdns_groups(&cfgs))
-}
-
-/// Regenerate `/etc/smartdns/smartdns.conf` from current config state and restart SmartDNS.
-///
-/// Collects SmartDNS groups from the given configs (sync), then writes the
-/// config file and restarts the service (async). The `Configs` reference is
-/// NOT held across any `.await` point.
-pub async fn regenerate_smartdns(ctx: &impl CtrlContext, cfgs: &Configs<'_>) -> Result<(), Error> {
-    if !ctx.effectful() {
-        return Ok(());
-    }
-    let groups = collect_smartdns_groups(cfgs);
-    apply_smartdns_groups(groups).await
 }
 
 /// Writes the SmartDNS config and restarts the service.
@@ -576,5 +576,30 @@ server-https https://8.8.8.8/dns-query -group profile_guest -exclude-default-gro
         assert!(conf.contains(
             "server-https https://8.8.8.8/dns-query -group profile_guest -exclude-default-group -interface wg_proton\n"
         ));
+    }
+
+    #[tokio::test]
+    async fn time_servers_resolve_through_the_doh_servers_the_wan_uses() {
+        let system = "config system_dns system_dns\n\tlist servers '{\"address\":\"9.9.9.9\",\"ssl\":false}'\n\tlist servers '{\"address\":\"1.1.1.1\",\"ssl\":true}'\n";
+        let router = |gateway: &str| {
+            format!("{system}\nconfig system_outbound system_outbound\n{gateway}\tlist dns '{{\"address\":\"8.8.8.8\",\"ssl\":true}}'\n")
+        };
+        for (config, expected) in [
+            (String::new(), None),
+            (system.to_string(), Some("1.1.1.1")),
+            (router(""), Some("8.8.8.8")),
+            (router("\toption gateway 'wg_test'\n"), Some("1.1.1.1")),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("startwrt"), &config).unwrap();
+            let arena = Arena::new();
+            let cfgs =
+                futures::executor::block_on(parse_all(dir.path(), &arena, &["startwrt"])).unwrap();
+            assert_eq!(
+                time_doh_servers(&cfgs),
+                Vec::from_iter(expected.map(|ip| ip.parse::<IpAddr>().unwrap())),
+                "{config}"
+            );
+        }
     }
 }
