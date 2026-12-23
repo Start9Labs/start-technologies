@@ -69,7 +69,7 @@ impl WebserverInfo {
         for (source, forward) in &forwards.0 {
             let enabled = match forward {
                 PortForward::Dnat { enabled, .. } => *enabled,
-                PortForward::Sni { fallback, .. } => fallback.as_ref().is_some_and(|f| f.enabled),
+                PortForward::Sni { fallback, .. } => fallback.0.values().any(|b| b.enabled),
             };
             if enabled
                 && forward.transport(source.clone()) != crate::net::transport::Transport::udp()
@@ -107,7 +107,7 @@ mod tests {
     fn listen_changes_reject_plain_ranges_without_changing_the_address() {
         use std::collections::BTreeMap;
 
-        use crate::tunnel::db::SniRoute;
+        use crate::tunnel::db::SniPool;
 
         let source: crate::tunnel::forward::address::ForwardAddress =
             "203.0.113.4:442".parse().unwrap();
@@ -151,14 +151,9 @@ mod tests {
                 PortForward::Sni {
                     routes: BTreeMap::from([(
                         "service.example.com".to_owned(),
-                        SniRoute {
-                            target,
-                            label: None,
-                            enabled: true,
-                            auto: false,
-                        },
+                        SniPool::single(target, None, true, false),
                     )]),
-                    fallback: None,
+                    fallback: SniPool::default(),
                 },
             )])))
             .unwrap();
@@ -169,7 +164,7 @@ mod tests {
     fn disabled_ui_allows_configuration_but_checks_conflicts_on_enable() {
         use std::collections::BTreeMap;
 
-        use crate::tunnel::db::SniRoute;
+        use crate::tunnel::db::SniPool;
 
         let source: crate::tunnel::forward::address::ForwardAddress =
             "203.0.113.4:443".parse().unwrap();
@@ -186,19 +181,9 @@ mod tests {
                 PortForward::Sni {
                     routes: BTreeMap::from([(
                         "service.example.com".to_owned(),
-                        SniRoute {
-                            target,
-                            label: None,
-                            enabled: true,
-                            auto: true,
-                        },
+                        SniPool::single(target, None, true, true),
                     )]),
-                    fallback: Some(SniRoute {
-                        target,
-                        label: None,
-                        enabled,
-                        auto: true,
-                    }),
+                    fallback: SniPool::single(target, None, enabled, true),
                 },
             ] {
                 let mut db = Model::new(&TunnelDatabase::default()).unwrap();

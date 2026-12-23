@@ -214,22 +214,26 @@ export class MockApiService extends ApiService {
       const existing = forwards[source]
 
       if (params.sni?.length) {
-        const routes: { [hostname: string]: T.Tunnel.SniRoute } =
+        const routes: { [hostname: string]: T.Tunnel.SniPool } =
           existing?.kind === 'sni' ? { ...existing.routes } : {}
+        const [ip, port] = params.target.split(':')
 
         for (const hostname of params.sni ?? []) {
           routes[hostname] = {
-            target: params.target,
-            label: params.label || null,
-            enabled: true,
-            auto: false,
+            ...routes[hostname],
+            [ip!]: {
+              port: Number(port),
+              label: params.label || null,
+              enabled: true,
+              auto: false,
+            },
           }
         }
 
         const value: T.Tunnel.PortForward = {
           kind: 'sni',
           routes,
-          fallback: null,
+          fallback: existing?.kind === 'sni' ? existing.fallback : {},
         }
         forwards[source] = value
         this.mockRevision([
@@ -266,25 +270,14 @@ export class MockApiService extends ApiService {
       const entry = mockTunnelData.portForwards[params.source]
       if (!entry) return null
 
-      if (params.hostname && entry.kind === 'sni') {
-        const route = entry.routes[params.hostname]
-        if (route) route.label = params.label ?? null
-        this.mockRevision([
-          {
-            op: PatchOp.REPLACE,
-            path: `/portForwards/${params.source}/routes/${params.hostname}/label`,
-            value: params.label,
-          },
-        ])
-      } else if (entry.kind === 'dnat') {
+      if (entry.kind === 'sni') {
+        for (const backend of this.sniBackends(entry, params)) {
+          backend.label = params.label ?? null
+        }
+        this.replaceForward(params.source, entry)
+      } else {
         entry.label = params.label ?? null
-        this.mockRevision([
-          {
-            op: PatchOp.REPLACE,
-            path: `/portForwards/${params.source}/label`,
-            value: params.label,
-          },
-        ])
+        this.replaceForward(params.source, entry)
       }
 
       return null
@@ -295,26 +288,14 @@ export class MockApiService extends ApiService {
       const entry = mockTunnelData.portForwards[params.source]
       if (!entry) return null
 
-      if (params.hostname && entry.kind === 'sni') {
-        const route = entry.routes[params.hostname]
-        if (route) route.enabled = params.enabled
-        this.mockRevision([
-          {
-            op: PatchOp.REPLACE,
-            path: `/portForwards/${params.source}/routes/${params.hostname}/enabled`,
-            value: params.enabled,
-          },
-        ])
-      } else if (entry.kind === 'dnat') {
+      if (entry.kind === 'sni') {
+        for (const backend of this.sniBackends(entry, params)) {
+          backend.enabled = params.enabled
+        }
+      } else {
         entry.enabled = params.enabled
-        this.mockRevision([
-          {
-            op: PatchOp.REPLACE,
-            path: `/portForwards/${params.source}/enabled`,
-            value: params.enabled,
-          },
-        ])
       }
+      this.replaceForward(params.source, entry)
 
       return null
     },
@@ -324,27 +305,32 @@ export class MockApiService extends ApiService {
       const entry = mockTunnelData.portForwards[params.source]
       if (!entry) return null
 
-      if (params.hostname && entry.kind === 'sni') {
-        delete entry.routes[params.hostname]
-
-        if (Object.keys(entry.routes).length) {
-          this.mockRevision([
-            {
-              op: PatchOp.REMOVE,
-              path: `/portForwards/${params.source}/routes/${params.hostname}`,
-            },
-          ])
-        } else {
-          delete mockTunnelData.portForwards[params.source]
-          this.mockRevision([
-            { op: PatchOp.REMOVE, path: `/portForwards/${params.source}` },
-          ])
+      if (entry.kind === 'sni' && (params.hostname || params.backend)) {
+        const pools = params.hostname
+          ? [entry.routes[params.hostname] ?? {}]
+          : [entry.fallback]
+        for (const pool of pools) {
+          for (const ip of Object.keys(pool)) {
+            if (!params.backend || params.backend === ip) delete pool[ip]
+          }
         }
-      } else {
+        if (params.hostname && !Object.keys(pools[0]!).length) {
+          delete entry.routes[params.hostname]
+        }
+      }
+
+      if (
+        entry.kind === 'dnat' ||
+        (!params.hostname && !params.backend) ||
+        (!Object.keys(entry.routes).length &&
+          !Object.keys(entry.fallback).length)
+      ) {
         delete mockTunnelData.portForwards[params.source]
         this.mockRevision([
           { op: PatchOp.REMOVE, path: `/portForwards/${params.source}` },
         ])
+      } else {
+        this.replaceForward(params.source, entry)
       }
 
       return null
@@ -524,6 +510,28 @@ export class MockApiService extends ApiService {
   private defaultWan(): string {
     const gw = Object.values(mockTunnelData.gateways)[0]
     return gw?.ipInfo?.subnets[0]?.split('/')[0] ?? '0.0.0.0'
+  }
+
+  // The backends a port-forward request names: a hostname's route, or the
+  // fallback when only a backend is named.
+  private sniBackends(
+    entry: Extract<T.Tunnel.PortForward, { kind: 'sni' }>,
+    params: { hostname?: string | null; backend?: string | null },
+  ): T.Tunnel.SniBackend[] {
+    const pool = params.hostname
+      ? entry.routes[params.hostname]
+      : params.backend
+        ? entry.fallback
+        : undefined
+    return Object.entries(pool ?? {})
+      .filter(([ip]) => !params.backend || params.backend === ip)
+      .map(([, backend]) => backend)
+  }
+
+  private replaceForward(source: string, value: T.Tunnel.PortForward) {
+    this.mockRevision([
+      { op: PatchOp.REPLACE, path: `/portForwards/${source}`, value },
+    ])
   }
 
   private async mockRevision<T>(patch: Operation<T>[]): Promise<void> {

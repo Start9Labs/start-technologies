@@ -38,7 +38,7 @@ use crate::tunnel::TUNNEL_DEFAULT_LISTEN;
 /// Legacy HTTP RPC version a tunnel serves.
 const TUNNEL_HTTP_RPC_VERSION: u8 = 0;
 use crate::tunnel::api::tunnel_api;
-use crate::tunnel::db::{PortForward, PortForwards, TunnelDatabase};
+use crate::tunnel::db::{PortForward, PortForwards, SniPool, TunnelDatabase};
 use crate::tunnel::dns::DnsProxyController;
 use crate::tunnel::forward::address::ForwardAddress;
 use crate::tunnel::migrations::run_migrations;
@@ -344,7 +344,8 @@ impl TunnelContext {
 
         let sni = crate::tunnel::forward::sni::SniDemux::new();
         let mut active_forwards = BTreeMap::new();
-        for (from, entry) in peek.as_port_forwards().de()?.0 {
+        let forwards = peek.as_port_forwards().de()?.0;
+        for (from, entry) in forwards.clone() {
             match entry {
                 PortForward::Dnat {
                     target,
@@ -384,32 +385,10 @@ impl TunnelContext {
                             .await?,
                     );
                 }
-                PortForward::Sni { routes, fallback } => {
-                    for (hostname, route) in routes {
-                        if !route.enabled {
-                            continue;
-                        }
-                        if let Err(code) = sni.register(
-                            *from.ip(),
-                            from.port(),
-                            &[hostname.clone()],
-                            route.target,
-                            None,
-                        ) {
-                            tracing::warn!(
-                                "failed to restore SNI route {hostname} on {from}: code {code}"
-                            );
-                        }
-                    }
-                    if let Some(f) = fallback.filter(|f| f.enabled) {
-                        if let Err(code) = sni.register_fallback(*from.ip(), from.port(), f.target)
-                        {
-                            tracing::warn!("failed to restore SNI fallback on {from}: code {code}");
-                        }
-                    }
-                }
+                PortForward::Sni { .. } => {}
             }
         }
+        reconcile_sni_demux(&sni, &BTreeMap::new(), &forwards);
 
         let ctx = Self(
             Arc::new(TunnelContextSeed {
@@ -481,7 +460,7 @@ impl TunnelContext {
         self.leases.mutate(|l| {
             l.retain(|k, _| match k {
                 LeaseKey::Dnat(s) => keep.contains(s),
-                LeaseKey::Sni { source: s, .. } | LeaseKey::SniFallback(s) => {
+                LeaseKey::Sni { source: s, .. } | LeaseKey::SniFallback { source: s, .. } => {
                     keep.contains(&(*s).into())
                 }
                 LeaseKey::Pinhole(_) => true,
@@ -748,42 +727,33 @@ impl TunnelContext {
                     );
                 }
                 PortForward::Sni { routes, fallback } => {
-                    for (host, route) in routes {
-                        let ip =
-                            crate::tunnel::forward::igd::external_ipv4(self, *route.target.ip())
+                    let pools = routes
+                        .iter()
+                        .map(|(host, pool)| (Some(host), pool))
+                        .chain([(None, fallback)]);
+                    for (host, pool) in pools {
+                        for (device, backend) in &pool.0 {
+                            let ip = crate::tunnel::forward::igd::external_ipv4(self, *device)
                                 .await
                                 .unwrap_or(*src.ip());
-                        let key = ForwardAddress::from(SocketAddrV4::new(ip, src.port()));
-                        match want.entry(key.clone()).or_insert_with(|| PortForward::Sni {
-                            routes: BTreeMap::new(),
-                            fallback: None,
-                        }) {
-                            PortForward::Sni { routes, .. } => {
-                                routes.insert(host.clone(), route.clone());
-                            }
-                            PortForward::Dnat { .. } => {
-                                tracing::warn!(
-                                    "dropping SNI route {host} on {key}: external IP now collides with a DNAT forward"
-                                );
-                            }
-                        }
-                    }
-                    if let Some(f) = fallback {
-                        let ip = crate::tunnel::forward::igd::external_ipv4(self, *f.target.ip())
-                            .await
-                            .unwrap_or(*src.ip());
-                        let key = ForwardAddress::from(SocketAddrV4::new(ip, src.port()));
-                        match want.entry(key.clone()).or_insert_with(|| PortForward::Sni {
-                            routes: BTreeMap::new(),
-                            fallback: None,
-                        }) {
-                            PortForward::Sni { fallback: fb, .. } => {
-                                *fb = Some(f.clone());
-                            }
-                            PortForward::Dnat { .. } => {
-                                tracing::warn!(
-                                    "dropping SNI fallback on {key}: external IP now collides with a DNAT forward"
-                                );
+                            let key = ForwardAddress::from(SocketAddrV4::new(ip, src.port()));
+                            match want.entry(key.clone()).or_insert_with(|| PortForward::Sni {
+                                routes: BTreeMap::new(),
+                                fallback: SniPool::default(),
+                            }) {
+                                PortForward::Sni { routes, fallback } => {
+                                    let pool = match host {
+                                        Some(host) => routes.entry(host.clone()).or_default(),
+                                        None => fallback,
+                                    };
+                                    pool.0.insert(*device, backend.clone());
+                                }
+                                PortForward::Dnat { .. } => {
+                                    tracing::warn!(
+                                        "dropping SNI backend {device} for {} on {key}: external IP now collides with a DNAT forward",
+                                        host.map_or("the fallback", |h| h.as_str())
+                                    );
+                                }
                             }
                         }
                     }
@@ -854,12 +824,14 @@ fn reconcile_sni_demux(
     want: &BTreeMap<ForwardAddress, PortForward>,
 ) {
     let routes = |map: &BTreeMap<ForwardAddress, PortForward>, enabled_only: bool| {
-        let mut out: BTreeMap<(SocketAddrV4, String), SocketAddrV4> = BTreeMap::new();
+        let mut out = BTreeSet::new();
         for (source, entry) in map {
             if let PortForward::Sni { routes, .. } = entry {
-                for (hostname, route) in routes {
-                    if !enabled_only || route.enabled {
-                        out.insert((source.address, hostname.clone()), route.target);
+                for (hostname, pool) in routes {
+                    for (target, backend) in pool.backends() {
+                        if !enabled_only || backend.enabled {
+                            out.insert((source.address, hostname.clone(), target));
+                        }
                     }
                 }
             }
@@ -868,38 +840,36 @@ fn reconcile_sni_demux(
     };
     let old_routes = routes(old, false);
     let desired_routes = routes(want, true);
-    for ((source, hostname), target) in &old_routes {
-        if desired_routes.get(&(*source, hostname.clone())) != Some(target) {
-            sni.unregister(
-                *source.ip(),
-                source.port(),
-                std::slice::from_ref(hostname),
-                *target,
-            );
-        }
+    for (source, hostname, target) in old_routes.difference(&desired_routes) {
+        sni.unregister(
+            *source.ip(),
+            source.port(),
+            std::slice::from_ref(hostname),
+            *target,
+        );
     }
-    for ((source, hostname), target) in &desired_routes {
-        if let Err(code) = sni.register(
+    for (source, hostname, target) in &desired_routes {
+        if let Err(code) = sni.join(
             *source.ip(),
             source.port(),
             std::slice::from_ref(hostname),
             *target,
             None,
         ) {
-            tracing::warn!("failed to register SNI route {hostname} on {source}: code {code}");
+            tracing::warn!(
+                "failed to register SNI route {hostname} to {target} on {source}: code {code}"
+            );
         }
     }
 
     let fallbacks = |map: &BTreeMap<ForwardAddress, PortForward>, enabled_only: bool| {
-        let mut out = BTreeMap::new();
+        let mut out = BTreeSet::new();
         for (source, entry) in map {
-            if let PortForward::Sni {
-                fallback: Some(fallback),
-                ..
-            } = entry
-            {
-                if !enabled_only || fallback.enabled {
-                    out.insert(source.clone(), fallback.target);
+            if let PortForward::Sni { fallback, .. } = entry {
+                for (target, backend) in fallback.backends() {
+                    if !enabled_only || backend.enabled {
+                        out.insert((source.address, target));
+                    }
                 }
             }
         }
@@ -907,14 +877,12 @@ fn reconcile_sni_demux(
     };
     let old_fallbacks = fallbacks(old, false);
     let desired_fallbacks = fallbacks(want, true);
-    for (source, target) in &old_fallbacks {
-        if desired_fallbacks.get(source) != Some(target) {
-            sni.unregister_fallback(*source.ip(), source.port(), *target);
-        }
+    for (source, target) in old_fallbacks.difference(&desired_fallbacks) {
+        sni.unregister_fallback(*source.ip(), source.port(), *target);
     }
     for (source, target) in &desired_fallbacks {
-        if let Err(code) = sni.register_fallback(*source.ip(), source.port(), *target) {
-            tracing::warn!("failed to register SNI fallback on {source}: code {code}");
+        if let Err(code) = sni.join_fallback(*source.ip(), source.port(), *target) {
+            tracing::warn!("failed to register SNI fallback {target} on {source}: code {code}");
         }
     }
 }
@@ -1206,18 +1174,13 @@ mod tests {
         let mut routes = BTreeMap::new();
         routes.insert(
             hostname.clone(),
-            crate::tunnel::db::SniRoute {
-                target,
-                label: None,
-                enabled: true,
-                auto: false,
-            },
+            crate::tunnel::db::SniPool::single(target, None, true, false),
         );
         let forwards = BTreeMap::from([(
             source.into(),
             PortForward::Sni {
                 routes,
-                fallback: None,
+                fallback: SniPool::default(),
             },
         )]);
         let sni = crate::tunnel::forward::sni::SniDemux::new();

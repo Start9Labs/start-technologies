@@ -56,11 +56,13 @@ export interface MappedForward {
   readonly device: MappedDevice
   readonly internalport: string
   readonly count: number
-  readonly label: T.Tunnel.SniRoute['label']
-  readonly enabled: T.Tunnel.SniRoute['enabled']
-  readonly auto: T.Tunnel.SniRoute['auto']
+  readonly label: T.Tunnel.SniBackend['label']
+  readonly enabled: T.Tunnel.SniBackend['enabled']
+  readonly auto: T.Tunnel.SniBackend['auto']
   readonly sni: string | null
   readonly hostname: string | null
+  // The device IP of an SNI pool backend; null for a DNAT forward or pinhole.
+  readonly backend: string | null
   // v4 (DNAT/SNI on the WAN IP) vs v6 (a firewall pinhole on the client's GUA).
   readonly ipVersion: IpVersion
 }
@@ -77,32 +79,12 @@ export function mapForwards(
   return Object.entries(portForwards).flatMap(([source, forward]) =>
     forward.kind === 'sni'
       ? [
-          ...Object.entries(forward.routes).map(([hostname, route]) =>
-            toRow(
-              source,
-              route.target,
-              route.label,
-              route.enabled,
-              route.auto,
-              hostname,
-              1,
-            ),
+          ...Object.entries(forward.routes).flatMap(([hostname, pool]) =>
+            poolRows(source, pool, hostname),
           ),
-          // The hostname-less fallback: a catch-all row on the shared port,
+          // The hostname-less fallback: catch-all rows on the shared port,
           // reachable by a bare IP or any SNI that matches no named route.
-          ...(forward.fallback
-            ? [
-                toRow(
-                  source,
-                  forward.fallback.target,
-                  forward.fallback.label,
-                  forward.fallback.enabled,
-                  forward.fallback.auto,
-                  null,
-                  1,
-                ),
-              ]
-            : []),
+          ...poolRows(source, forward.fallback, null),
         ]
       : [
           toRow(
@@ -112,10 +94,30 @@ export function mapForwards(
             forward.enabled,
             forward.auto,
             null,
+            null,
             forward.count,
           ),
         ],
   )
+
+  function poolRows(
+    source: string,
+    pool: T.Tunnel.SniPool,
+    hostname: string | null,
+  ): MappedForward[] {
+    return Object.entries(pool).map(([ip, backend]) =>
+      toRow(
+        source,
+        `${ip}:${backend.port}`,
+        backend.label,
+        backend.enabled,
+        backend.auto,
+        hostname,
+        ip,
+        1,
+      ),
+    )
+  }
 
   function toRow(
     source: string,
@@ -124,6 +126,7 @@ export function mapForwards(
     enabled: boolean,
     auto: boolean,
     hostname: string | null,
+    backend: string | null,
     count: number,
   ): MappedForward {
     const { address, transport } = parseForwardKey(source)
@@ -150,6 +153,7 @@ export function mapForwards(
       auto,
       sni: hostname,
       hostname,
+      backend,
       ipVersion: 'ipv4',
     }
   }
@@ -184,6 +188,7 @@ export function mapPinholes(
       auto: ph.auto,
       sni: null,
       hostname: null,
+      backend: null,
       ipVersion: 'ipv6',
     }
   })

@@ -12,7 +12,7 @@
 //! it, and anything a departed client never renews is reaped after one lease.
 
 use std::collections::BTreeMap;
-use std::net::SocketAddrV4;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::{Duration, Instant};
 
 use crate::net::port_map::server::GatewayBackend;
@@ -26,18 +26,21 @@ use crate::tunnel::forward::address::{ForwardAddress, PinholeAddress};
 const STARTUP_LEASE_SECONDS: u32 = 3600;
 
 /// Identity of one auto mapping's lease. DNAT and pinhole are keyed by their
-/// single external address; an SNI route is per-hostname, since many hostnames
-/// share one external port, each an independent client-owned mapping.
+/// single external address; an SNI backend by its hostname and device, since
+/// hostnames share one external port and devices share one hostname.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum LeaseKey {
     Dnat(ForwardAddress),
     Sni {
         source: SocketAddrV4,
         hostname: String,
+        device: Ipv4Addr,
     },
-    /// The hostname-less fallback on an SNI-demuxed port, keyed by its single
-    /// external address (there is at most one fallback per port).
-    SniFallback(SocketAddrV4),
+    /// A device's backend in the hostname-less fallback on an SNI-demuxed port.
+    SniFallback {
+        source: SocketAddrV4,
+        device: Ipv4Addr,
+    },
     Pinhole(PinholeAddress),
 }
 
@@ -72,16 +75,24 @@ pub async fn seed_from_db(ctx: &TunnelContext) -> Result<(), Error> {
         match entry {
             PortForward::Dnat { auto: true, .. } => seed.push(LeaseKey::Dnat(source)),
             PortForward::Sni { routes, fallback } => {
-                for (hostname, route) in routes {
-                    if route.auto {
-                        seed.push(LeaseKey::Sni {
-                            source: source.address,
-                            hostname,
-                        });
+                for (hostname, pool) in routes {
+                    for (device, backend) in pool.0 {
+                        if backend.auto {
+                            seed.push(LeaseKey::Sni {
+                                source: source.address,
+                                hostname: hostname.clone(),
+                                device,
+                            });
+                        }
                     }
                 }
-                if fallback.is_some_and(|f| f.auto) {
-                    seed.push(LeaseKey::SniFallback(source.address));
+                for (device, backend) in fallback.0 {
+                    if backend.auto {
+                        seed.push(LeaseKey::SniFallback {
+                            source: source.address,
+                            device,
+                        });
+                    }
                 }
             }
             PortForward::Dnat { .. } => {}
@@ -143,8 +154,14 @@ async fn reap_expired(ctx: &TunnelContext) -> Option<Instant> {
         }
         match &key {
             LeaseKey::Dnat(source) => reap_dnat(ctx, source.clone()).await,
-            LeaseKey::Sni { source, hostname } => reap_sni(ctx, *source, hostname).await,
-            LeaseKey::SniFallback(source) => reap_sni_fallback(ctx, *source).await,
+            LeaseKey::Sni {
+                source,
+                hostname,
+                device,
+            } => reap_sni(ctx, *source, hostname, *device).await,
+            LeaseKey::SniFallback { source, device } => {
+                reap_sni_fallback(ctx, *source, *device).await
+            }
             LeaseKey::Pinhole(k) => reap_pinhole(ctx, k.clone()).await,
         }
         // Drop the lease unless a renewal extended it while we reaped.
@@ -191,7 +208,7 @@ async fn reap_dnat(ctx: &TunnelContext, source: ForwardAddress) {
     }
 }
 
-async fn reap_sni(ctx: &TunnelContext, source: SocketAddrV4, hostname: &str) {
+async fn reap_sni(ctx: &TunnelContext, source: SocketAddrV4, hostname: &str, device: Ipv4Addr) {
     let target = ctx
         .db
         .peek()
@@ -200,9 +217,11 @@ async fn reap_sni(ctx: &TunnelContext, source: SocketAddrV4, hostname: &str) {
         .de()
         .ok()
         .and_then(|pf| match pf.0.get(&source.into()) {
-            Some(PortForward::Sni { routes, .. }) => {
-                routes.get(hostname).filter(|r| r.auto).map(|r| r.target)
-            }
+            Some(PortForward::Sni { routes, .. }) => routes
+                .get(hostname)?
+                .get(&device)
+                .filter(|backend| backend.auto)
+                .map(|backend| SocketAddrV4::new(device, backend.port)),
             _ => None,
         });
     let Some(target) = target else {
@@ -210,10 +229,10 @@ async fn reap_sni(ctx: &TunnelContext, source: SocketAddrV4, hostname: &str) {
     };
     ctx.remove_sni_forward(source, target, &[hostname.to_string()])
         .await;
-    tracing::info!("PCP lease lapsed: removed auto SNI route {hostname} on {source}");
+    tracing::info!("PCP lease lapsed: removed auto SNI route {hostname} to {target} on {source}");
 }
 
-async fn reap_sni_fallback(ctx: &TunnelContext, source: SocketAddrV4) {
+async fn reap_sni_fallback(ctx: &TunnelContext, source: SocketAddrV4, device: Ipv4Addr) {
     let target = ctx
         .db
         .peek()
@@ -222,16 +241,17 @@ async fn reap_sni_fallback(ctx: &TunnelContext, source: SocketAddrV4) {
         .de()
         .ok()
         .and_then(|pf| match pf.0.get(&source.into()) {
-            Some(PortForward::Sni { fallback, .. }) => {
-                fallback.as_ref().filter(|f| f.auto).map(|f| f.target)
-            }
+            Some(PortForward::Sni { fallback, .. }) => fallback
+                .get(&device)
+                .filter(|backend| backend.auto)
+                .map(|backend| SocketAddrV4::new(device, backend.port)),
             _ => None,
         });
     let Some(target) = target else {
         return;
     };
     ctx.remove_sni_fallback(source, target).await;
-    tracing::info!("PCP lease lapsed: removed auto SNI fallback on {source}");
+    tracing::info!("PCP lease lapsed: removed auto SNI fallback to {target} on {source}");
 }
 
 async fn reap_pinhole(ctx: &TunnelContext, key: PinholeAddress) {
@@ -270,23 +290,26 @@ mod tests {
         assert_eq!(expired, want, "live lease must survive, due/lapsed reaped");
     }
 
-    // SNI leases are per-hostname: two hostnames sharing one external port are
-    // independent, so one lapsing never selects the other.
     #[test]
-    fn sni_leases_are_per_hostname() {
+    fn sni_leases_are_per_hostname_and_device() {
         let now = Instant::now();
         let source: SocketAddrV4 = "5.6.7.8:443".parse().unwrap();
+        let key = |hostname: &str, device: [u8; 4]| LeaseKey::Sni {
+            source,
+            hostname: hostname.into(),
+            device: device.into(),
+        };
         let mut leases = Leases::new();
-        let a = LeaseKey::Sni {
-            source,
-            hostname: "a.example.com".into(),
-        };
-        let b = LeaseKey::Sni {
-            source,
-            hostname: "b.example.com".into(),
-        };
-        leases.insert(a.clone(), now - Duration::from_secs(1));
-        leases.insert(b.clone(), now + Duration::from_secs(60));
-        assert_eq!(expired_keys(&leases, now), vec![a]);
+        let lapsed = key("a.example.com", [10, 59, 0, 2]);
+        leases.insert(lapsed.clone(), now - Duration::from_secs(1));
+        leases.insert(
+            key("b.example.com", [10, 59, 0, 2]),
+            now + Duration::from_secs(60),
+        );
+        leases.insert(
+            key("a.example.com", [10, 59, 0, 3]),
+            now + Duration::from_secs(60),
+        );
+        assert_eq!(expired_keys(&leases, now), vec![lapsed]);
     }
 }

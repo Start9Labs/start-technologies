@@ -1,11 +1,15 @@
 //! SNI demultiplexing for hostname-based shared-port mappings.
 //!
 //! Exact names take precedence over leading-label wildcards. An optional
-//! fallback receives unmatched SNI, no-SNI TLS, and non-TLS traffic.
+//! fallback receives unmatched SNI, no-SNI TLS, and non-TLS traffic. A hostname
+//! route or relay fallback holds a pool of backends, at most one per device:
+//! connections rotate across the pool and move to the next backend when a
+//! connect fails.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
@@ -28,12 +32,59 @@ type PortKey = (Ipv4Addr, u16);
 const CLIENTHELLO_CAP: usize = 16384;
 const CLIENTHELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
+/// How long a backend has to accept before the next one in the pool is tried.
+const BACKEND_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Binding {
-    target: SocketAddrV4,
+    port: u16,
     /// `None` for a permanent (DB-backed/manual) binding that never expires.
     expiry: Option<Instant>,
+}
+
+/// Backends keyed by device IP.
+#[derive(Debug, Default)]
+struct Pool {
+    backends: BTreeMap<Ipv4Addr, Binding>,
+    cursor: AtomicUsize,
+}
+
+impl Clone for Pool {
+    fn clone(&self) -> Self {
+        Self {
+            backends: self.backends.clone(),
+            cursor: AtomicUsize::new(self.cursor.load(Ordering::Relaxed)),
+        }
+    }
+}
+
+impl Pool {
+    fn targets(&self) -> impl Iterator<Item = (SocketAddrV4, &Binding)> {
+        self.backends
+            .iter()
+            .map(|(ip, b)| (SocketAddrV4::new(*ip, b.port), b))
+    }
+
+    fn holds(&self, target: SocketAddrV4) -> bool {
+        self.backends
+            .get(target.ip())
+            .is_some_and(|b| b.port == target.port())
+    }
+
+    /// Every backend, starting from the next one in round-robin order.
+    fn rotation(&self) -> Vec<SocketAddrV4> {
+        let mut targets: Vec<SocketAddrV4> = self.targets().map(|(t, _)| t).collect();
+        if !targets.is_empty() {
+            let start = self.cursor.fetch_add(1, Ordering::Relaxed) % targets.len();
+            targets.rotate_left(start);
+        }
+        targets
+    }
+
+    fn prune(&mut self, now: Instant) {
+        self.backends
+            .retain(|_, b| b.expiry.is_none_or(|e| e > now));
+    }
 }
 
 /// Sources permitted to use a port fallback.
@@ -73,46 +124,37 @@ impl Accept for LocalHandoff {
 }
 
 #[derive(Clone, Debug)]
-enum FallbackTarget {
-    /// Relayed with the client's source address preserved.
-    Relay(SocketAddrV4),
+enum Fallback {
+    /// Relayed with the client's source address preserved. Never empty.
+    Relay(Pool),
     /// Handed over in-process, with the client's addresses as its metadata.
-    Local(LocalSink),
-}
-
-impl FallbackTarget {
-    fn same_owner(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Relay(a), Self::Relay(b)) => a.ip() == b.ip(),
-            (Self::Local(_), Self::Local(_)) => true,
-            _ => false,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-struct Fallback {
-    target: FallbackTarget,
-    source: FallbackSource,
+    Local {
+        sink: LocalSink,
+        source: FallbackSource,
+    },
 }
 
 /// Where an accepted connection goes.
 #[derive(Debug)]
 enum Route {
-    Relay(SocketAddrV4),
+    /// Backends in the order they are tried.
+    Relay(Vec<SocketAddrV4>),
     Local(LocalSink),
 }
 
+/// Hostname pools are never empty.
 #[derive(Default)]
 struct PortBindings {
-    hostnames: BTreeMap<String, Binding>,
+    hostnames: BTreeMap<String, Pool>,
     fallback: Option<Fallback>,
 }
 
 impl PortBindings {
     fn prune(&mut self, now: Instant) {
-        self.hostnames
-            .retain(|_, b| b.expiry.is_none_or(|e| e > now));
+        for pool in self.hostnames.values_mut() {
+            pool.prune(now);
+        }
+        self.hostnames.retain(|_, pool| !pool.backends.is_empty());
     }
     fn is_empty(&self) -> bool {
         self.hostnames.is_empty() && self.fallback.is_none()
@@ -126,42 +168,48 @@ impl PortBindings {
         &self,
         sni: Option<&str>,
         peer: Ipv4Addr,
-        local_fallback: Option<Fallback>,
+        local_fallback: Option<(LocalSink, FallbackSource)>,
     ) -> Option<Route> {
         if let Some(name) = sni {
-            if let Some(b) = self.hostnames.get(name) {
-                return Some(Route::Relay(b.target));
-            }
-            if let Some((_, rest)) = name.split_once('.') {
-                if let Some(b) = self.hostnames.get(&format!("*.{rest}")) {
-                    return Some(Route::Relay(b.target));
-                }
+            let pool = self.hostnames.get(name).or_else(|| {
+                let (_, rest) = name.split_once('.')?;
+                self.hostnames.get(&format!("*.{rest}"))
+            });
+            if let Some(pool) = pool {
+                return Some(Route::Relay(pool.rotation()));
             }
         }
-        let f = local_fallback.or_else(|| self.fallback.clone())?;
-        match f.source {
+        let (sink, source) = match local_fallback {
+            Some(local) => local,
+            None => match self.fallback.as_ref()? {
+                Fallback::Relay(pool) => return Some(Route::Relay(pool.rotation())),
+                Fallback::Local { sink, source } => (sink.clone(), *source),
+            },
+        };
+        match source {
             FallbackSource::Any => {}
             FallbackSource::PrivateOnly if peer.is_private() => {}
             FallbackSource::PrivateOnly => return None,
         }
-        Some(match f.target {
-            FallbackTarget::Relay(target) => Route::Relay(target),
-            FallbackTarget::Local(sink) => Route::Local(sink),
-        })
+        Some(Route::Local(sink))
     }
 }
 
 fn inherited_local_fallback(
     ports: &BTreeMap<PortKey, PortBindings>,
     key: PortKey,
-) -> Option<Fallback> {
-    ports
-        .get(&(Ipv4Addr::UNSPECIFIED, key.1))
-        .and_then(|e| e.fallback.clone())
-        .filter(|f| matches!(f.target, FallbackTarget::Local(_)))
+) -> Option<(LocalSink, FallbackSource)> {
+    match ports
+        .get(&(Ipv4Addr::UNSPECIFIED, key.1))?
+        .fallback
+        .as_ref()?
+    {
+        Fallback::Local { sink, source } => Some((sink.clone(), *source)),
+        Fallback::Relay(_) => None,
+    }
 }
 
-/// One live hostname route, as reported by [`SniDemux::snapshot`].
+/// One live hostname backend, as reported by [`SniDemux::snapshot`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SniRoute {
     pub ext_ip: Ipv4Addr,
@@ -182,6 +230,7 @@ pub type LocalPrefix = Arc<dyn Fn(Ipv4Addr) -> BoxFuture<'static, Option<u8>> + 
 /// A registration that can restore the exact prior bindings.
 pub struct SniRegistration {
     key: PortKey,
+    device: Ipv4Addr,
     previous: Vec<(String, Option<Binding>)>,
     applied: Binding,
 }
@@ -259,9 +308,10 @@ impl SniDemux {
             })
     }
 
-    /// Registers all hostnames atomically and starts their shared listener.
-    /// Returns `RESULT_HOSTNAME_TAKEN` for a name another device holds or
-    /// `RESULT_NO_RESOURCES` when the listener cannot bind.
+    /// Registers all hostnames atomically for a device that holds them alone
+    /// and starts their shared listener. Returns `RESULT_HOSTNAME_TAKEN` for a
+    /// name another device holds or `RESULT_NO_RESOURCES` when the listener
+    /// cannot bind.
     pub fn register(
         self: &Arc<Self>,
         ext_ip: Ipv4Addr,
@@ -277,7 +327,7 @@ impl SniDemux {
             .map(|_| ())
     }
 
-    /// Registers hostnames and returns their prior state.
+    /// Registers hostnames like [`Self::register`] and returns their prior state.
     pub fn register_transaction(
         self: &Arc<Self>,
         ext_ip: Ipv4Addr,
@@ -286,34 +336,87 @@ impl SniDemux {
         target: SocketAddrV4,
         lifetime_secs: Option<u32>,
     ) -> Result<SniRegistration, u8> {
+        self.add_backend(ext_ip, ext_port, hostnames, target, lifetime_secs, |pool| {
+            pool.backends.keys().all(|ip| ip == target.ip())
+        })
+    }
+
+    /// Adds the target to each hostname's pool and starts the shared listener.
+    /// The caller owns the pooling policy. Returns `RESULT_NO_RESOURCES` when
+    /// the listener cannot bind.
+    pub fn join(
+        self: &Arc<Self>,
+        ext_ip: Ipv4Addr,
+        ext_port: u16,
+        hostnames: &[String],
+        target: SocketAddrV4,
+        lifetime_secs: Option<u32>,
+    ) -> Result<(), u8> {
+        if hostnames.is_empty() {
+            return Ok(());
+        }
+        self.join_transaction(ext_ip, ext_port, hostnames, target, lifetime_secs)
+            .map(|_| ())
+    }
+
+    /// Joins hostname pools like [`Self::join`] and returns their prior state.
+    pub fn join_transaction(
+        self: &Arc<Self>,
+        ext_ip: Ipv4Addr,
+        ext_port: u16,
+        hostnames: &[String],
+        target: SocketAddrV4,
+        lifetime_secs: Option<u32>,
+    ) -> Result<SniRegistration, u8> {
+        self.add_backend(ext_ip, ext_port, hostnames, target, lifetime_secs, |_| true)
+    }
+
+    /// Fails with `RESULT_HOSTNAME_TAKEN` when `admits` refuses an existing pool.
+    fn add_backend(
+        self: &Arc<Self>,
+        ext_ip: Ipv4Addr,
+        ext_port: u16,
+        hostnames: &[String],
+        target: SocketAddrV4,
+        lifetime_secs: Option<u32>,
+        admits: impl Fn(&Pool) -> bool,
+    ) -> Result<SniRegistration, u8> {
         let hostnames = &lowercased(hostnames);
         let now = Instant::now();
         let applied = Binding {
-            target,
+            port: target.port(),
             expiry: lifetime_secs.map(|s| now + Duration::from_secs(s as u64)),
         };
         let key = (ext_ip, ext_port);
+        let device = *target.ip();
         let previous = self.ports.mutate(|ports| {
             let entry = ports.entry(key).or_default();
             entry.prune(now);
-            for name in hostnames {
-                if let Some(b) = entry.hostnames.get(name) {
-                    if b.target.ip() != target.ip() {
-                        return Err(RESULT_HOSTNAME_TAKEN);
-                    }
-                }
-            }
-            let previous = hostnames
+            if hostnames
                 .iter()
-                .map(|name| (name.clone(), entry.hostnames.get(name).cloned()))
-                .collect::<Vec<_>>();
-            for name in hostnames {
-                entry.hostnames.insert(name.clone(), applied.clone());
+                .filter_map(|name| entry.hostnames.get(name))
+                .any(|pool| !admits(pool))
+            {
+                return Err(RESULT_HOSTNAME_TAKEN);
             }
-            Ok(previous)
-        })?;
+            Ok(hostnames
+                .iter()
+                .map(|name| {
+                    let pool = entry.hostnames.entry(name.clone()).or_default();
+                    (name.clone(), pool.backends.insert(device, applied.clone()))
+                })
+                .collect::<Vec<_>>())
+        });
+        let previous = match previous {
+            Ok(previous) => previous,
+            Err(code) => {
+                self.reap_if_empty(key);
+                return Err(code);
+            }
+        };
         let registration = SniRegistration {
             key,
+            device,
             previous,
             applied,
         };
@@ -331,20 +434,27 @@ impl SniDemux {
 
     /// Restores bindings unchanged since the registration.
     pub fn rollback(&self, registration: SniRegistration) {
+        let device = registration.device;
         self.ports.mutate(|ports| {
             let Some(entry) = ports.get_mut(&registration.key) else {
                 return;
             };
             for (name, previous) in registration.previous {
-                if entry.hostnames.get(&name) != Some(&registration.applied) {
+                let Some(pool) = entry.hostnames.get_mut(&name) else {
+                    continue;
+                };
+                if pool.backends.get(&device) != Some(&registration.applied) {
                     continue;
                 }
                 match previous {
                     Some(binding) => {
-                        entry.hostnames.insert(name, binding);
+                        pool.backends.insert(device, binding);
                     }
                     None => {
-                        entry.hostnames.remove(&name);
+                        pool.backends.remove(&device);
+                        if pool.backends.is_empty() {
+                            entry.hostnames.remove(&name);
+                        }
                     }
                 }
             }
@@ -352,7 +462,7 @@ impl SniDemux {
         self.reap_if_empty(registration.key);
     }
 
-    /// Removes bindings held by the target.
+    /// Removes the target from each hostname's pool.
     pub fn unregister(
         &self,
         ext_ip: Ipv4Addr,
@@ -365,12 +475,13 @@ impl SniDemux {
         self.ports.mutate(|ports| {
             if let Some(entry) = ports.get_mut(&key) {
                 for name in hostnames {
-                    if entry
-                        .hostnames
-                        .get(name)
-                        .is_some_and(|b| b.target == target)
-                    {
-                        entry.hostnames.remove(name);
+                    if let Some(pool) = entry.hostnames.get_mut(name) {
+                        if pool.holds(target) {
+                            pool.backends.remove(target.ip());
+                        }
+                        if pool.backends.is_empty() {
+                            entry.hostnames.remove(name);
+                        }
                     }
                 }
             }
@@ -378,21 +489,55 @@ impl SniDemux {
         self.reap_if_empty(key);
     }
 
-    /// Registers a source-preserving fallback for unmatched traffic.
+    /// Registers a source-preserving fallback held by the target's device alone.
     pub fn register_fallback(
         self: &Arc<Self>,
         ext_ip: Ipv4Addr,
         ext_port: u16,
         target: SocketAddrV4,
     ) -> Result<(), u8> {
-        self.register_fallback_with(
-            ext_ip,
-            ext_port,
-            Fallback {
-                target: FallbackTarget::Relay(target),
-                source: FallbackSource::Any,
-            },
-        )
+        self.add_fallback_backend(ext_ip, ext_port, target, |pool| {
+            pool.backends.keys().all(|ip| ip == target.ip())
+        })
+    }
+
+    /// Adds the target to the port's source-preserving fallback pool.
+    /// The caller owns the pooling policy.
+    pub fn join_fallback(
+        self: &Arc<Self>,
+        ext_ip: Ipv4Addr,
+        ext_port: u16,
+        target: SocketAddrV4,
+    ) -> Result<(), u8> {
+        self.add_fallback_backend(ext_ip, ext_port, target, |_| true)
+    }
+
+    fn add_fallback_backend(
+        self: &Arc<Self>,
+        ext_ip: Ipv4Addr,
+        ext_port: u16,
+        target: SocketAddrV4,
+        admits: impl Fn(&Pool) -> bool,
+    ) -> Result<(), u8> {
+        self.set_fallback((ext_ip, ext_port), |fallback| {
+            let mut pool = match fallback.take() {
+                None => Pool::default(),
+                Some(Fallback::Relay(pool)) if admits(&pool) => pool,
+                Some(held) => {
+                    *fallback = Some(held);
+                    return Err(RESULT_HOSTNAME_TAKEN);
+                }
+            };
+            pool.backends.insert(
+                *target.ip(),
+                Binding {
+                    port: target.port(),
+                    expiry: None,
+                },
+            );
+            *fallback = Some(Fallback::Relay(pool));
+            Ok(())
+        })
     }
 
     /// Registers a source-scoped fallback that hands connections to an in-process listener.
@@ -404,35 +549,34 @@ impl SniDemux {
         sink: LocalSink,
         source: FallbackSource,
     ) -> Result<(), u8> {
-        self.register_fallback_with(
-            ext_ip,
-            ext_port,
-            Fallback {
-                target: FallbackTarget::Local(sink),
-                source,
-            },
-        )
-    }
-
-    fn register_fallback_with(
-        self: &Arc<Self>,
-        ext_ip: Ipv4Addr,
-        ext_port: u16,
-        fallback: Fallback,
-    ) -> Result<(), u8> {
-        let key = (ext_ip, ext_port);
-        let previous = self.ports.mutate(|ports| {
-            let entry = ports.entry(key).or_default();
-            if entry
-                .fallback
-                .as_ref()
-                .is_some_and(|f| !f.target.same_owner(&fallback.target))
-            {
+        self.set_fallback((ext_ip, ext_port), |fallback| {
+            if matches!(fallback, Some(Fallback::Relay(_))) {
                 return Err(RESULT_HOSTNAME_TAKEN);
             }
-            let previous = entry.fallback.replace(fallback);
-            Ok(previous)
-        })?;
+            *fallback = Some(Fallback::Local { sink, source });
+            Ok(())
+        })
+    }
+
+    /// Applies a fallback change, restoring the prior fallback when the
+    /// listener cannot bind.
+    fn set_fallback(
+        self: &Arc<Self>,
+        key: PortKey,
+        change: impl FnOnce(&mut Option<Fallback>) -> Result<(), u8>,
+    ) -> Result<(), u8> {
+        let previous = self.ports.mutate(|ports| {
+            let entry = ports.entry(key).or_default();
+            let previous = entry.fallback.clone();
+            change(&mut entry.fallback).map(|()| previous)
+        });
+        let previous = match previous {
+            Ok(previous) => previous,
+            Err(code) => {
+                self.reap_if_empty(key);
+                return Err(code);
+            }
+        };
         if let Err(e) = self.ensure_listener(key) {
             tracing::warn!(
                 "SNI demux bind on {}:{} failed; refusing the fallback: {e}",
@@ -450,68 +594,75 @@ impl SniDemux {
         Ok(())
     }
 
-    /// Clear the fallback on `(ext_ip, ext_port)`, only if held by `target`.
+    /// Removes the target from the fallback pool on `(ext_ip, ext_port)`.
     pub fn unregister_fallback(&self, ext_ip: Ipv4Addr, ext_port: u16, target: SocketAddrV4) {
-        self.unregister_fallback_if(
-            ext_ip,
-            ext_port,
-            |held| matches!(held, FallbackTarget::Relay(held) if *held == target),
-        );
+        self.change_fallback(ext_ip, ext_port, |fallback| {
+            if let Some(Fallback::Relay(pool)) = fallback {
+                if pool.holds(target) {
+                    pool.backends.remove(target.ip());
+                }
+                if pool.backends.is_empty() {
+                    *fallback = None;
+                }
+            }
+        });
     }
 
     /// Clear the fallback on `(ext_ip, ext_port)`, only if held by `sink`.
     pub fn unregister_local_fallback(&self, ext_ip: Ipv4Addr, ext_port: u16, sink: &LocalSink) {
-        self.unregister_fallback_if(
-            ext_ip,
-            ext_port,
-            |held| matches!(held, FallbackTarget::Local(held) if held.same_channel(sink)),
-        );
+        self.change_fallback(ext_ip, ext_port, |fallback| {
+            if matches!(fallback, Some(Fallback::Local { sink: held, .. }) if held.same_channel(sink))
+            {
+                *fallback = None;
+            }
+        });
     }
 
-    fn unregister_fallback_if(
+    fn change_fallback(
         &self,
         ext_ip: Ipv4Addr,
         ext_port: u16,
-        held_by: impl Fn(&FallbackTarget) -> bool,
+        change: impl FnOnce(&mut Option<Fallback>),
     ) {
         let key = (ext_ip, ext_port);
         self.ports.mutate(|ports| {
             if let Some(entry) = ports.get_mut(&key) {
-                if entry.fallback.as_ref().is_some_and(|f| held_by(&f.target)) {
-                    entry.fallback = None;
-                }
+                change(&mut entry.fallback);
             }
         });
         self.prune();
     }
 
-    /// Live hostname routes, excluding port-level fallbacks.
+    /// Live hostname backends, excluding port-level fallbacks.
     pub fn snapshot(&self) -> Vec<SniRoute> {
         let now = Instant::now();
         self.ports.peek(|ports| {
-            ports
-                .iter()
-                .flat_map(|(&(ext_ip, ext_port), entry)| {
-                    entry
-                        .hostnames
-                        .iter()
-                        .filter(|(_, b)| b.expiry.is_none_or(|e| e > now))
-                        .map(move |(name, b)| SniRoute {
+            let mut routes = Vec::new();
+            for (&(ext_ip, ext_port), entry) in ports {
+                for (name, pool) in &entry.hostnames {
+                    for (target, b) in pool.targets() {
+                        if b.expiry.is_some_and(|e| e <= now) {
+                            continue;
+                        }
+                        routes.push(SniRoute {
                             ext_ip,
                             ext_port,
                             hostname: name.clone(),
-                            target: b.target,
+                            target,
                             remaining_secs: b
                                 .expiry
                                 .map(|e| e.saturating_duration_since(now).as_secs()),
-                        })
-                })
-                .collect()
+                        });
+                    }
+                }
+            }
+            routes
         })
     }
 
-    /// Move all bindings to `new_ip`. Existing destination bindings win
-    /// collisions. A failed destination listener drops its merged bindings.
+    /// Move all bindings to `new_ip`. A hostname or fallback already present at
+    /// the destination keeps its pool. A failed destination listener drops its
+    /// merged bindings.
     pub fn rekey_ipv4(self: &Arc<Self>, new_ip: Ipv4Addr) {
         let (moved, destinations): (Vec<PortKey>, BTreeSet<PortKey>) = self.ports.mutate(|ports| {
             let old_keys: Vec<PortKey> = ports
@@ -527,8 +678,8 @@ impl SniDemux {
                 };
                 let destination = (new_ip, old.1);
                 let entry = ports.entry(destination).or_default();
-                for (name, binding) in bindings.hostnames {
-                    entry.hostnames.entry(name).or_insert(binding);
+                for (name, pool) in bindings.hostnames {
+                    entry.hostnames.entry(name).or_insert(pool);
                 }
                 if entry.fallback.is_none() {
                     entry.fallback = bindings.fallback;
@@ -717,44 +868,58 @@ async fn handle_conn(
                 tracing::trace!("SNI demux local listener for {peer} is gone");
             }
         }
-        Some(Route::Relay(target)) => relay(conn.unwrap(), &buf, peer, target, &local_prefix).await,
+        Some(Route::Relay(targets)) => {
+            relay(conn.unwrap(), &buf, peer, &targets, &local_prefix).await
+        }
     }
 }
 
+/// Relays to the first backend that accepts within [`BACKEND_CONNECT_TIMEOUT`].
 async fn relay(
     mut conn: TcpStream,
     client_hello: &[u8],
     peer: SocketAddrV4,
-    target: SocketAddrV4,
+    targets: &[SocketAddrV4],
     local_prefix: &Option<LocalPrefix>,
 ) {
-    let mut upstream = if is_hairpin(local_prefix, *peer.ip(), *target.ip()).await {
-        match TcpStream::connect(SocketAddr::V4(target)).await {
-            Ok(upstream) => upstream,
-            Err(e) => {
-                tracing::warn!("SNI demux hairpin egress to {target} for {peer} failed: {e}");
-                return;
-            }
-        }
-    } else {
-        // A failed source-preserving connection must not fall back to gateway source.
-        match crate::net::transparent::transparent_connect(
-            SocketAddr::V4(peer),
-            SocketAddr::V4(target),
+    let mut upstream = None;
+    for &target in targets {
+        match timeout(
+            BACKEND_CONNECT_TIMEOUT,
+            connect_backend(peer, target, local_prefix),
         )
         .await
         {
-            Ok(upstream) => upstream,
-            Err(e) => {
-                tracing::warn!("SNI demux transparent egress to {target} for {peer} failed: {e}");
-                return;
+            Ok(Ok(stream)) => {
+                upstream = Some(stream);
+                break;
             }
+            Ok(Err(e)) => tracing::warn!("SNI demux egress to {target} for {peer} failed: {e}"),
+            Err(_) => tracing::warn!("SNI demux egress to {target} for {peer} timed out"),
         }
+    }
+    let Some(mut upstream) = upstream else {
+        return;
     };
     if upstream.write_all(client_hello).await.is_err() {
         return;
     }
     let _ = copy_bidirectional(&mut conn, &mut upstream).await;
+}
+
+/// Connects with the client's source address, or the gateway's for hairpin traffic.
+async fn connect_backend(
+    peer: SocketAddrV4,
+    target: SocketAddrV4,
+    local_prefix: &Option<LocalPrefix>,
+) -> std::io::Result<TcpStream> {
+    if is_hairpin(local_prefix, *peer.ip(), *target.ip()).await {
+        TcpStream::connect(SocketAddr::V4(target)).await
+    } else {
+        // A failed source-preserving connection must not fall back to gateway source.
+        crate::net::transparent::transparent_connect(SocketAddr::V4(peer), SocketAddr::V4(target))
+            .await
+    }
 }
 
 async fn is_hairpin(local_prefix: &Option<LocalPrefix>, peer: Ipv4Addr, target: Ipv4Addr) -> bool {
@@ -814,9 +979,10 @@ impl Default for SniDemux {
 mod tests {
     use super::*;
 
+    /// The first backend a relay tries.
     fn relayed(route: Option<Route>) -> Option<SocketAddrV4> {
         match route {
-            Some(Route::Relay(target)) => Some(target),
+            Some(Route::Relay(targets)) => targets.first().copied(),
             _ => None,
         }
     }
@@ -1023,8 +1189,8 @@ mod tests {
         demux.unregister_fallback(ip, port, SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 8), 443));
         demux.ports.peek(|p| {
             assert!(matches!(
-                p.get(&(ip, port)).unwrap().fallback,
-                Some(Fallback { target: FallbackTarget::Relay(held), .. }) if held == fb
+                &p.get(&(ip, port)).unwrap().fallback,
+                Some(Fallback::Relay(pool)) if pool.holds(fb)
             ));
         });
         demux.unregister_fallback(ip, port, fb);
@@ -1232,9 +1398,11 @@ mod tests {
                 Some(30),
             )
             .unwrap();
-        let before = demux
-            .ports
-            .peek(|ports| ports[&(Ipv4Addr::LOCALHOST, port)].hostnames[&hostname].clone());
+        let before = demux.ports.peek(|ports| {
+            ports[&(Ipv4Addr::LOCALHOST, port)].hostnames[&hostname]
+                .backends
+                .clone()
+        });
         let registration = demux
             .register_transaction(
                 Ipv4Addr::LOCALHOST,
@@ -1245,32 +1413,165 @@ mod tests {
             )
             .unwrap();
         demux.rollback(registration);
-        let after = demux
-            .ports
-            .peek(|ports| ports[&(Ipv4Addr::LOCALHOST, port)].hostnames[&hostname].clone());
+        let after = demux.ports.peek(|ports| {
+            ports[&(Ipv4Addr::LOCALHOST, port)].hostnames[&hostname]
+                .backends
+                .clone()
+        });
         assert_eq!(after, before);
+    }
+
+    fn pool(octets: &[u8]) -> Pool {
+        Pool {
+            backends: octets
+                .iter()
+                .map(|&o| {
+                    (
+                        Ipv4Addr::new(10, 0, 0, o),
+                        Binding {
+                            port: 443,
+                            expiry: None,
+                        },
+                    )
+                })
+                .collect(),
+            cursor: AtomicUsize::new(0),
+        }
     }
 
     #[test]
     fn select_exact_wildcard_fallback() {
         let mut pb = PortBindings::default();
-        let exp = Instant::now() + Duration::from_secs(60);
         let peer = Ipv4Addr::new(203, 0, 113, 50);
-        let mk = |o: u8| Binding {
-            target: SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, o), 443),
-            expiry: Some(exp),
-        };
-        pb.hostnames.insert("a.example.com".into(), mk(1));
-        pb.hostnames.insert("*.example.com".into(), mk(2));
-        pb.fallback = Some(Fallback {
-            target: FallbackTarget::Relay(SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 9), 443)),
-            source: FallbackSource::Any,
-        });
+        pb.hostnames.insert("a.example.com".into(), pool(&[1]));
+        pb.hostnames.insert("*.example.com".into(), pool(&[2]));
+        pb.fallback = Some(Fallback::Relay(pool(&[9])));
         let sel = |sni| relayed(pb.select(sni, peer)).unwrap();
         assert_eq!(sel(Some("a.example.com")).ip().octets()[3], 1);
         assert_eq!(sel(Some("b.example.com")).ip().octets()[3], 2);
         assert_eq!(sel(Some("other.org")).ip().octets()[3], 9);
         assert_eq!(sel(None).ip().octets()[3], 9);
+    }
+
+    #[test]
+    fn pools_rotate_and_offer_every_backend() {
+        let mut pb = PortBindings::default();
+        let peer = Ipv4Addr::new(203, 0, 113, 50);
+        pb.hostnames
+            .insert("a.example.com".into(), pool(&[1, 2, 3]));
+        pb.fallback = Some(Fallback::Relay(pool(&[7, 8])));
+        let order = |sni| match pb.select(sni, peer) {
+            Some(Route::Relay(targets)) => targets
+                .iter()
+                .map(|t| t.ip().octets()[3])
+                .collect::<Vec<_>>(),
+            other => panic!("expected a relay, got {other:?}"),
+        };
+        assert_eq!(order(Some("a.example.com")), vec![1, 2, 3]);
+        assert_eq!(order(Some("a.example.com")), vec![2, 3, 1]);
+        assert_eq!(order(Some("a.example.com")), vec![3, 1, 2]);
+        assert_eq!(order(Some("a.example.com")), vec![1, 2, 3]);
+        assert_eq!(order(None), vec![7, 8]);
+        assert_eq!(order(None), vec![8, 7]);
+    }
+
+    #[tokio::test]
+    async fn register_is_exclusive_and_join_pools_devices() {
+        let demux = SniDemux::new();
+        let ip = Ipv4Addr::LOCALHOST;
+        let port = free_port();
+        let name = ["a.example.com".to_string()];
+        let one = SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 1), 443);
+        let two = SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 2), 8443);
+        let anywhere = Ipv4Addr::new(203, 0, 113, 50);
+
+        demux.join(ip, port, &name, one, None).unwrap();
+        demux.join(ip, port, &name, two, None).unwrap();
+        assert_eq!(
+            demux.register(ip, port, &name, one, None),
+            Err(RESULT_HOSTNAME_TAKEN)
+        );
+        let mut snap = demux.snapshot();
+        snap.sort_by_key(|r| r.target);
+        assert_eq!(
+            snap.iter().map(|r| r.target).collect::<Vec<_>>(),
+            vec![one, two]
+        );
+
+        demux.join_fallback(ip, port, one).unwrap();
+        demux.join_fallback(ip, port, two).unwrap();
+        assert_eq!(
+            demux.register_fallback(ip, port, one),
+            Err(RESULT_HOSTNAME_TAKEN)
+        );
+        let (ui, _connections) = sink();
+        assert_eq!(
+            demux.register_local_fallback(ip, port, ui, FallbackSource::Any),
+            Err(RESULT_HOSTNAME_TAKEN)
+        );
+
+        demux.unregister(ip, port, &name, one);
+        demux.unregister_fallback(ip, port, two);
+        demux.ports.peek(|p| {
+            let pb = &p[&(ip, port)];
+            assert_eq!(
+                relayed(pb.select(Some("a.example.com"), anywhere)),
+                Some(two)
+            );
+            assert_eq!(relayed(pb.select(None, anywhere)), Some(one));
+        });
+        demux.unregister(ip, port, &name, two);
+        demux.unregister_fallback(ip, port, one);
+        demux.ports.peek(|p| assert!(p.is_empty()));
+        demux.listeners.peek(|l| assert!(l.is_empty()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn relay_skips_a_refusing_backend() {
+        let refused = {
+            let closed = std::net::TcpListener::bind((Ipv4Addr::new(127, 0, 0, 2), 0)).unwrap();
+            let SocketAddr::V4(addr) = closed.local_addr().unwrap() else {
+                unreachable!()
+            };
+            addr
+        };
+        let backend = tokio::net::TcpListener::bind((Ipv4Addr::new(127, 0, 0, 3), 0))
+            .await
+            .unwrap();
+        let SocketAddr::V4(live) = backend.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let loopback: LocalPrefix = Arc::new(|_| Box::pin(async { Some(8) }));
+        let demux = SniDemux::with_on_change(|_, _| {}, Some(loopback));
+        let port = free_port();
+        let name = ["probe.example.com".to_string()];
+        demux
+            .join(Ipv4Addr::LOCALHOST, port, &name, refused, None)
+            .unwrap();
+        demux
+            .join(Ipv4Addr::LOCALHOST, port, &name, live, None)
+            .unwrap();
+
+        let hello = real_client_hello("probe.example.com");
+        for _ in 0..2 {
+            timeout(Duration::from_secs(5), async {
+                let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+                    .await
+                    .unwrap();
+                client.write_all(&hello).await.unwrap();
+                let (mut upstream, _) = backend.accept().await.unwrap();
+                let mut received = vec![0; hello.len()];
+                upstream.read_exact(&mut received).await.unwrap();
+                assert_eq!(received, hello);
+                upstream.write_all(b"reply").await.unwrap();
+                let mut reply = [0; 5];
+                client.read_exact(&mut reply).await.unwrap();
+                assert_eq!(&reply, b"reply");
+            })
+            .await
+            .expect("relay did not reach the live backend");
+        }
     }
 
     #[tokio::test]
@@ -1418,16 +1719,16 @@ mod tests {
             assert!(p.get(&(old_ip, 44313)).is_none(), "old key drained");
             let pb = p.get(&(new_ip, 44313)).unwrap();
             assert_eq!(
-                pb.hostnames.get("a.example.com").unwrap().target,
-                t2,
-                "existing binding at the new key wins the collision"
+                pb.hostnames["a.example.com"]
+                    .targets()
+                    .map(|(t, _)| t)
+                    .collect::<Vec<_>>(),
+                vec![t2],
+                "existing pool at the new key wins the collision"
             );
-            assert_eq!(pb.hostnames.get("c.example.com").unwrap().target, t2);
+            assert!(pb.hostnames["c.example.com"].holds(t2));
             assert!(
-                matches!(
-                    pb.fallback,
-                    Some(Fallback { target: FallbackTarget::Relay(held), .. }) if held == t1
-                ),
+                matches!(&pb.fallback, Some(Fallback::Relay(pool)) if pool.holds(t1)),
                 "moved fallback fills the empty slot"
             );
         });
