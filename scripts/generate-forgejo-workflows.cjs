@@ -29,11 +29,11 @@ function generatedPaths(root) {
   })
 }
 
-// Gitea reports a retarget as `changes.ref`, without `changes.base`.
+// Gitea 28 reports a retarget as `changes.ref`, without `changes.base`.
 function mapRetargetsToGitea(workflow) {
   const text = JSON.stringify(workflow)
   if (text.includes('github.event.changes.base.')) {
-    throw new Error(`${workflow.name}: Gitea sends no changes.base fields`)
+    throw new Error(`${workflow.name}: Gitea 28 sends no changes.base fields`)
   }
   return JSON.parse(
     text.replaceAll('github.event.changes.base', 'github.event.changes.ref'),

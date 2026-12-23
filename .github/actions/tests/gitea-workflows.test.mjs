@@ -333,6 +333,6 @@ test('Gitea retarget mapping reads changes.ref and refuses changes.base fields',
           check: { if: "github.event.changes.base.ref.from == 'master'" },
         },
       }),
-    /Retarget Build: Gitea sends no changes\.base fields/,
+    /Retarget Build: Gitea 28 sends no changes\.base fields/,
   )
 })

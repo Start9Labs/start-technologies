@@ -39,7 +39,7 @@ jobs:
           rejected=$(printf '%s\n' "$changed" \
             | grep -Ev '^projects/start-docs/|^projects/[^/]+/docs/' || true)
 
-          # These code inputs reach packagers through the SDK's tagged guide.
+          # These paths are code, not published book text.
           rejected="$rejected
           $(printf '%s\n' "$changed" \
             | grep -E '^projects/start-sdk/docs/(package-template|gitea-workflows)/' || true)"
