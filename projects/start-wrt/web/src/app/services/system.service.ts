@@ -12,13 +12,12 @@ import {
   isNetworkError,
   PROBE_TIMEOUT_MS,
 } from './connection.service'
-import { RpcSocketService } from '@start9labs/shared'
+import { RpcSocketService, pauseFor } from '@start9labs/shared'
 import { StaleUiService } from './stale-ui.service'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
+import { i18nKey } from 'src/app/i18n/i18n.providers'
 import { fill } from 'src/app/i18n/validation-errors'
 
-// sessionStorage key carrying the "Updated to vX" confirmation across the
-// post-update reload (the reload discards the JS context that owns the toast).
 const UPDATED_TO_KEY = 'startwrt.updated-to'
 
 @Injectable({
@@ -38,15 +37,15 @@ export class SystemService {
   readonly newerVersions = signal<VersionInfo[]>([])
   readonly updateAvailable = signal(false)
   readonly updating = signal(false)
-  readonly rebooting = signal(false)
+  readonly reconnecting = signal(false)
 
   constructor() {
-    // Idle pages need firmware checks even without form polling.
+    // Idle pages still need a stale-UI check.
     setInterval(() => {
       if (
         document.visibilityState === 'hidden' ||
         this.updating() ||
-        this.rebooting() ||
+        this.reconnecting() ||
         this.connection.unreachable()
       ) {
         return
@@ -57,7 +56,6 @@ export class SystemService {
   }
 
   async init(): Promise<void> {
-    // Confirmation deferred across the post-update reload in pollForReconnect.
     const updatedTo = sessionStorage.getItem(UPDATED_TO_KEY)
     if (updatedTo) {
       sessionStorage.removeItem(UPDATED_TO_KEY)
@@ -97,17 +95,20 @@ export class SystemService {
   async startUpdate(targetVersion: string): Promise<void> {
     this.targetVersion = targetVersion
     this.updating.set(true)
-    // Mute background FormService poll errors for the whole update window —
-    // the router is unreachable while the update restarts it. Released on every
-    // terminal path here and in onUpdateFailed / pollForReconnect.
+    // The update dialog owns recovery while background probes are suppressed.
     this.connection.suppress()
 
     let stream: SystemUpdateStream
     try {
       stream = await this.api.systemUpdate({ targetVersion })
     } catch (e) {
+      if (isNetworkError(e)) {
+        this.awaitVersion()
+        return
+      }
       this.updating.set(false)
       this.connection.resume()
+      void this.init()
       throw e
     }
     const { target } = stream.initial
@@ -126,85 +127,61 @@ export class SystemService {
   ): Promise<void> {
     try {
       for await (const _ of items);
-      this.awaitReboot()
+      this.awaitVersion()
     } catch (error) {
-      if (isNetworkError(error)) this.awaitReboot()
-      else this.onUpdateFailed()
+      if (isNetworkError(error)) this.awaitVersion()
+      else {
+        this.updating.set(false)
+        this.connection.resume()
+        this.showUpdateError('Update failed — check device logs')
+      }
     }
   }
 
-  private awaitReboot(): void {
+  private awaitVersion(): void {
     this.updating.set(false)
-    this.rebooting.set(true)
-    this.pollForReconnect()
+    this.reconnecting.set(true)
+    void this.pollForReconnect()
   }
 
-  private onUpdateFailed(): void {
-    // A clean failure never reboots the device. Clearing `updating` (and
-    // leaving `rebooting` false) lets the progress dialog close without a
-    // spurious "Device is restarting…" flash; surface the error as a toast.
-    this.updating.set(false)
-    this.connection.resume()
+  private showUpdateError(message: i18nKey): void {
     this.alerts
-      .open(this.i18n.transform('Update failed — check device logs'), {
-        appearance: 'negative',
-      })
+      .open(this.i18n.transform(message), { appearance: 'negative' })
       .subscribe()
+    void this.init()
   }
 
   private async pollForReconnect(): Promise<void> {
-    const maxAttempts = 60
-    // The running version confirms an update: a package install can restart
-    // before the first poll. A failed update reaches here via a dropped
-    // progress stream, with or without the router going unreachable.
-    let wentOffline = false
-    for (let i = 0; i < maxAttempts; i++) {
-      await new Promise(r => setTimeout(r, 5000))
-      try {
-        const info = await this.api.systemInfo(PROBE_TIMEOUT_MS)
-        // Device is reachable again.
-        this.rebooting.set(false)
-        this.connection.resume()
-        if (info.version === this.targetVersion) {
-          // If the new version ships a different UI bundle, reload outright
-          // to land there on the NEW bundle (index.html revalidates its
-          // ETag, so the reload is guaranteed fresh); the confirmation toast
-          // rides sessionStorage across the reload and init() shows it after
-          // login.
-          if (this.staleUi.isStale(info)) {
-            sessionStorage.setItem(UPDATED_TO_KEY, this.targetVersion)
-            window.location.reload()
-            return
-          }
-          // Same-bundle update (e.g. a re-flash): confirm success, then send
-          // the user to login rather than waiting for their next action to 401.
-          this.alerts
-            .open(
-              fill(this.i18n.transform('Updated to v{version}'), {
-                version: this.targetVersion,
-              }),
-              { appearance: 'positive' },
-            )
-            .subscribe()
-          this.auth.setUnverified()
-        } else if (wentOffline) {
-          this.onUpdateFailed()
-        } else {
-          // Never lost contact — the update failed before any restart and the
-          // session is still valid. Just refresh.
-          await this.init()
+    try {
+      for (let i = 0; i < 60; i++) {
+        await pauseFor(5_000)
+        const info = await this.api.systemInfo(PROBE_TIMEOUT_MS).catch(e => {
+          if (isNetworkError(e)) this.sockets.disconnect()
+          return null
+        })
+        // An old-version reply cannot distinguish a pending update from a failure.
+        if (info?.version !== this.targetVersion) continue
+
+        if (this.staleUi.isStale(info)) {
+          sessionStorage.setItem(UPDATED_TO_KEY, this.targetVersion)
+          window.location.reload()
+          return
         }
+        this.alerts
+          .open(
+            fill(this.i18n.transform('Updated to v{version}'), {
+              version: this.targetVersion,
+            }),
+            { appearance: 'positive' },
+          )
+          .subscribe()
+        this.auth.setUnverified()
         return
-      } catch (e) {
-        if (isNetworkError(e)) {
-          wentOffline = true
-          this.sockets.disconnect()
-        }
-        // A non-network error means the device responded — keep polling.
       }
+      this.showUpdateError('Could not confirm the update — check device logs')
+    } finally {
+      this.reconnecting.set(false)
+      this.connection.resume()
     }
-    // Timed out — user will need to refresh manually
-    this.rebooting.set(false)
-    this.connection.resume()
   }
 }

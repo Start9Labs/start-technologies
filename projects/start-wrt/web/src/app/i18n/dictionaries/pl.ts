@@ -629,5 +629,6 @@ export default {
   679: 'Router nie dokończył wprowadzania zmian. Sprawdź je ponownie, a następnie potwierdź.',
   680: 'Nie wykryto radia Wi-Fi',
   681: 'Aktualizacja do v{version} uruchamia ponownie StartWRT. Może to potrwać kilka minut, a ta strona będzie niedostępna, dopóki StartWRT nie wznowi działania.',
-  682: 'StartWRT uruchamia się ponownie...',
+  682: 'Oczekiwanie na ponowne połączenie ze StartWRT...',
+  683: 'Nie udało się potwierdzić aktualizacji. Sprawdź dzienniki urządzenia',
 } satisfies i18n

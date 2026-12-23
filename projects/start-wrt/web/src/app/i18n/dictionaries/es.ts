@@ -629,5 +629,6 @@ export default {
   679: 'El router no terminó de aplicar los cambios. Revíselos de nuevo y luego confirme.',
   680: 'No se detectó ninguna radio Wi-Fi',
   681: 'Actualizar a v{version} reinicia StartWRT. Esto puede tardar unos minutos y esta página no estará disponible hasta que StartWRT vuelva.',
-  682: 'StartWRT se está reiniciando...',
+  682: 'Esperando a que StartWRT vuelva a conectarse...',
+  683: 'No se pudo confirmar la actualización. Consulte los registros del dispositivo',
 } satisfies i18n

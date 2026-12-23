@@ -2993,8 +2993,8 @@ function wrtUpdateObserver(systemUpdate) {
       suppress() {},
       resume: () => outcomes.push('resumed'),
     },
-    awaitReboot: () => outcomes.push('reboot'),
-    onUpdateFailed: () => outcomes.push('failed'),
+    awaitVersion: () => outcomes.push('reconnect'),
+    showUpdateError: () => outcomes.push('failed'),
   })
   return { service, outcomes, updating: () => updating }
 }
@@ -3007,13 +3007,13 @@ function updateItems(end) {
 }
 
 for (const [name, end, outcome] of [
-  ['a successful terminal awaits the reboot', () => null, 'reboot'],
+  ['a successful terminal awaits the target version', () => null, 'reconnect'],
   [
-    'transport loss awaits the reboot',
+    'transport loss awaits the target version',
     () => {
       throw Object.assign(new Error('lost transport'), { code: 0 })
     },
-    'reboot',
+    'reconnect',
   ],
   [
     'an application terminal reports a failed update',
@@ -3037,9 +3037,24 @@ for (const [name, end, outcome] of [
     assert.equal(fixture.updating(), true)
     assert.equal(fixture.service.targetVersion, '1.5.0')
     await new Promise(setImmediate)
-    assert.deepEqual(fixture.outcomes, [outcome])
+    assert.deepEqual(
+      fixture.outcomes,
+      outcome === 'failed' ? ['resumed', outcome] : [outcome],
+    )
   })
 }
+
+test('WRT lost update admission reply is observed without starting another update', async () => {
+  let calls = 0
+  const fixture = wrtUpdateObserver(async () => {
+    calls++
+    throw { code: 0 }
+  })
+  await fixture.service.startUpdate('1.5.0')
+  assert.equal(calls, 1)
+  assert.equal(fixture.service.targetVersion, '1.5.0')
+  assert.deepEqual(fixture.outcomes, ['reconnect'])
+})
 
 test('WRT update without a target releases the update state without observing', async () => {
   const fixture = wrtUpdateObserver(async () => ({
@@ -3054,51 +3069,51 @@ test('WRT update without a target releases the update state without observing', 
   assert.deepEqual(fixture.outcomes, ['resumed'])
 })
 
-test('WRT interrupted-update recovery cannot claim the requested version from an old firmware reply', async () => {
-  const { load } = wrtFlowHarness({
-    setTimeout: callback => queueMicrotask(callback),
-    sessionStorage: { setItem: () => assert.fail('no success confirmation') },
-    window: {
-      location: { reload: () => assert.fail('no successful-update reload') },
-    },
+for (const reachesTarget of [true, false]) {
+  test(`WRT update recovery ${reachesTarget ? 'confirms the new version without an offline probe' : 'ends without confirmation on persistent old-version replies'}`, async () => {
+    const outcomes = []
+    const { load } = wrtFlowHarness({
+      sessionStorage: { setItem: (_key, version) => outcomes.push(version) },
+      window: { location: { reload: () => outcomes.push('reload') } },
+    })
+    const service = Object.create(
+      load('projects/start-wrt/web/src/app/services/system.service.ts')
+        .SystemService.prototype,
+    )
+    let attempts = 0
+    let reconnecting = true
+    Object.assign(service, {
+      targetVersion: '1.5.0',
+      reconnecting: { set: value => (reconnecting = value) },
+      api: {
+        systemInfo: async () => ({
+          version: ++attempts > 1 && reachesTarget ? '1.5.0' : '1.4.0',
+        }),
+      },
+      connection: { resume: () => outcomes.push('resumed') },
+      init: async () => {},
+      i18n: { transform: value => value },
+      alerts: {
+        open: message => {
+          outcomes.push(message)
+          return of(null)
+        },
+      },
+      staleUi: { isStale: () => true },
+    })
+    await service.pollForReconnect()
+    assert.equal(reconnecting, false)
+    if (reachesTarget) {
+      assert.equal(attempts, 2)
+      assert.deepEqual(outcomes, ['1.5.0', 'reload', 'resumed'])
+    } else {
+      assert.deepEqual(outcomes, [
+        'Could not confirm the update — check device logs',
+        'resumed',
+      ])
+    }
   })
-  const service = Object.create(
-    load('projects/start-wrt/web/src/app/services/system.service.ts')
-      .SystemService.prototype,
-  )
-  let attempts = 0
-  let rebooting = true
-  const messages = []
-  Object.assign(service, {
-    targetVersion: '1.5.0',
-    updating: { set() {} },
-    rebooting: {
-      set: value => {
-        rebooting = value
-      },
-    },
-    api: {
-      systemInfo: async () => {
-        if (++attempts === 1) throw { code: 0 }
-        return { version: '1.4.0' }
-      },
-    },
-    connection: { resume() {} },
-    sockets: { disconnect() {} },
-    i18n: { transform: value => value },
-    alerts: {
-      open: message => {
-        messages.push(message)
-        return of(null)
-      },
-    },
-    staleUi: { isStale: () => true },
-  })
-  await service.pollForReconnect()
-  assert.equal(attempts, 2)
-  assert.equal(rebooting, false)
-  assert.deepEqual(messages, ['Update failed — check device logs'])
-})
+}
 
 test('diagnostic mock reuses its initiating result and progress producer for typed terminals', async () => {
   const { load } = harness(

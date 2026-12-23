@@ -282,10 +282,12 @@ pub async fn cli_update_system(
         ..
     }: HandlerArgs<crate::CliContext, UpdateSystemParams>,
 ) -> Result<(), Error> {
-    if crate::adopt::is_package_install() {
+    let info = context.call("system.info", imbl_value::json!({})).await?;
+    // Firmware releases before package support omit the install mode.
+    if info["imageInstall"].as_bool() == Some(false) {
         return Err(Error::other(
-            "update this router's startwrt package from Settings in the web UI, or with \
-             `apk update && apk upgrade startwrt`",
+            "use Settings in the destination router's web UI, or run \
+             `apk update && apk upgrade startwrt` on that router",
         ));
     }
     let method = parent_method
@@ -403,10 +405,9 @@ fn log_applying(target_ver: &str) {
     );
 }
 
-/// Whether this start follows an update [`check_pending_update_marker`] has
-/// yet to confirm.
-pub fn update_pending() -> bool {
-    Path::new(PENDING_UPDATE_MARKER).exists()
+/// Whether a firmware update still needs its outcome recorded.
+pub fn firmware_update_pending() -> bool {
+    crate::adopt::is_image_install() && Path::new(PENDING_UPDATE_MARKER).exists()
 }
 
 /// Logs a pending update's outcome in Activity during daemon startup.

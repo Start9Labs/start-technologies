@@ -629,5 +629,6 @@ export default {
   679: 'Der Router hat die Änderungen nicht vollständig angewendet. Prüfen Sie sie erneut und bestätigen Sie dann.',
   680: 'Kein WLAN-Funkmodul erkannt',
   681: 'Das Update auf v{version} startet StartWRT neu. Das kann einige Minuten dauern; bis StartWRT wieder läuft, ist diese Seite nicht erreichbar.',
-  682: 'StartWRT wird neu gestartet...',
+  682: 'Warten auf die Verbindung zu StartWRT...',
+  683: 'Das Update konnte nicht bestätigt werden – prüfen Sie die Geräteprotokolle',
 } satisfies i18n

@@ -239,12 +239,12 @@ struct SystemInfoResponse {
 
 No auth required. Lists the versions newer than the running one, oldest first. A firmware
 image queries the Start9 registry for versions with an asset for its platform. A package
-install (§ 19) refreshes Start9's feed alone, the list an operator writes at
+install (§ 19) queries only Start9's feed, the list an operator writes at
 `/etc/apk/repositories.d/startwrt.list`, else the package's default at
-`/lib/apk/repositories.d/startwrt.list`, and lists the version `apk upgrade startwrt` installs,
-without apk's package release (`-r<n>`), with the release notes the registry lists for that
-version on any platform (empty when it lists none). A package install without either list, and
-another build of the running version, get an empty list.
+`/lib/apk/repositories.d/startwrt.list`, without refreshing apk's shared cache. It reports the
+candidate without apk's package release (`-r<n>`), with the release notes the registry lists for
+that version on any platform (empty when it lists none). A package install without either list,
+and another build of the running version, get an empty list.
 Registry URL defaults to `https://startwrt-registry.start9.com` (no trailing slash) and can be
 overridden via UCI: `startwrt.system.registry`.
 
@@ -266,14 +266,16 @@ Initiate an update to a version `system.newer-versions` lists. A firmware image 
 the asset from the registry, verifies BLAKE3 hash + Ed25519 signatures, then runs
 `sysupgrade`. A package install (§ 19) refreshes the package feeds, fails when the feed no
 longer offers the target, and runs `apk upgrade startwrt`, logging to
-`/tmp/startwrt-upgrade.log`. Its pre-install script stops the daemon, and apk carries on;
+`/run/startwrt/upgrade.log`. Its pre-install script stops the daemon, and apk carries on;
 the daemon the upgrade starts records the outcome in Activity. An error reaches the
-caller only when apk exits before the daemon stops.
+caller only when apk exits before the daemon stops. A dropped response does not establish
+the outcome; the web client confirms success from the running version.
 A typed response stream (the web UI) receives `FullProgress` items and a null final
 result, or the update's error; `progress` is then null. Other callers receive a GUID
 for WebSocket progress streaming. Canceling observation does not cancel an accepted
 update, and revoking the requesting key ends observation. `startwrt-cli system update`
-refuses on a package install and names `apk upgrade startwrt` instead. While a
+checks the destination router's install mode and directs package installs to Settings
+or `apk update && apk upgrade startwrt` on that router. While a
 `system.update` request is checking for, downloading, verifying or applying an
 update, another `system.update` is refused (`InvalidRequest`) until the first
 returns without an update or its update fails. A mirror that cannot be reached

@@ -386,7 +386,7 @@ async fn inner_main() -> Result<(), Error> {
             }
         }
     } else {
-        crate::boot::record_start(crate::update::update_pending());
+        crate::boot::record_start(crate::update::firmware_update_pending());
         if guest_mode().await {
             tracing::info!(
                 "guest mode: not adopted — opt-in screen on http://{}/, LuCI on every other name",

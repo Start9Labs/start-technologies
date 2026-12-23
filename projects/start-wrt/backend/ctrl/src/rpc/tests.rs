@@ -122,6 +122,48 @@ fn check(reply: &Value) {
 }
 
 #[tokio::test]
+async fn system_update_cli_refuses_the_package_router_it_was_aimed_at() {
+    use rpc_toolkit::{from_fn_async, Empty, HandlerArgs, HandlerExt, ParentHandler, Server};
+
+    let (url, _, _task, _, _) = server_with_router(|ctx| {
+        let info = from_fn_async(|_: crate::ServerContext| async {
+            Ok::<_, crate::error::Error>(imbl_value::json!({"imageInstall": false}))
+        })
+        .no_cli()
+        .no_ts();
+        let api = ParentHandler::new()
+            .subcommand("system", ParentHandler::new().subcommand("info", info));
+        let server = Server::new(move || std::future::ready(Ok(ctx.clone())), api);
+        axum::Router::new().route(RpcSessionUpgrader::PATH, RpcSessionUpgrader::route(server))
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let context = crate::CliContext::init(crate::CliArgs {
+        config_root: dir.path().into(),
+        configs_only: false,
+        host: Some(url),
+        root_ca: Vec::new(),
+    })
+    .unwrap();
+    let error = crate::update::cli_update_system(HandlerArgs {
+        context,
+        parent_method: ["system"].into(),
+        method: ["update"].into(),
+        params: crate::update::UpdateSystemParams {
+            registry: None,
+            target_version: None,
+            signer: None,
+        },
+        inherited_params: Empty {},
+        raw_params: imbl_value::json!({}),
+        rpc_stream: None,
+    })
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("apk upgrade startwrt"));
+}
+
+#[tokio::test]
 async fn http_retains_firmware_header_and_authentication_errors() {
     let (url, _, _task, _, _) = server().await;
     let response = reqwest::Client::new()

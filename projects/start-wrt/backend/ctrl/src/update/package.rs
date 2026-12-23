@@ -38,7 +38,7 @@ impl Apk {
                 "/etc/apk/repositories.d/startwrt.list".into(),
                 "/lib/apk/repositories.d/startwrt.list".into(),
             ],
-            log: "/tmp/startwrt-upgrade.log".into(),
+            log: "/run/startwrt/upgrade.log".into(),
             marker: PENDING_UPDATE_MARKER.into(),
         }
     }
@@ -54,34 +54,31 @@ impl Apk {
         self.feeds
             .iter()
             .map(PathBuf::as_path)
-            .find(|list| list.exists())
+            .find(|list| list.is_file())
     }
 
-    /// The version Start9's feed offers above the running one, after refreshing that feed alone.
+    fn feed_command(&self, feed: &Path) -> Command {
+        let mut command = self.command();
+        command.arg("--repositories-file").arg(feed);
+        command
+    }
+
+    /// The version Start9's feed offers above the running one, without changing apk's cache.
     pub async fn newer_version(&self) -> Result<Option<String>, Error> {
         let Some(feed) = self.feed() else {
             return Ok(None);
         };
-        self.command()
-            .arg("--repositories-file")
-            .arg(feed)
-            .args(["update", "--quiet"])
-            .invoke(ErrorKind::Network.into())
-            .await?;
-        self.upgradable().await
+        Self::upgradable(self.feed_command(feed).arg("--no-cache")).await
     }
 
-    /// The version `apk upgrade` installs from the cached indexes, when newer than the running one.
-    async fn upgradable(&self) -> Result<Option<String>, Error> {
-        Ok(self
-            .listed("--upgradable")
+    async fn upgradable(command: &mut Command) -> Result<Option<String>, Error> {
+        Ok(Self::listed(command, "--upgradable")
             .await?
             .filter(|version| crate::system::is_newer_version(version, env!("CARGO_PKG_VERSION"))))
     }
 
-    async fn listed(&self, filter: &str) -> Result<Option<String>, Error> {
-        let json = self
-            .command()
+    async fn listed(command: &mut Command, filter: &str) -> Result<Option<String>, Error> {
+        let json = command
             .args([
                 "query",
                 "--format",
@@ -99,23 +96,27 @@ impl Apk {
     /// Installs a version through `apk upgrade`, whose pre-install script stops the daemon.
     /// Returns when apk exits first; the started daemon logs the outcome otherwise.
     pub async fn upgrade(&self, target_ver: &str) -> Result<(), Error> {
-        if let Err(e) = self
-            .command()
+        let Some(feed) = self.feed() else {
+            return Err(Error::other("the StartWRT feed is not configured"));
+        };
+        self.command()
             .args(["update", "--quiet"])
             .invoke(ErrorKind::Network.into())
-            .await
+            .await?;
+        if Self::upgradable(&mut self.feed_command(feed)).await?.as_deref() != Some(target_ver)
+            || Self::upgradable(&mut self.command()).await?.as_deref() != Some(target_ver)
         {
-            tracing::warn!("refreshing the package feeds before the update: {e}");
-        }
-        if self.upgradable().await?.as_deref() != Some(target_ver) {
             return Err(Error::other(format!(
-                "v{target_ver} is no longer available"
+                "apk no longer selects v{target_ver} from the StartWRT feed"
             )));
         }
         log_applying(target_ver);
         write_pending_marker(&self.marker, target_ver);
         let status = self.run_upgrade().await;
-        let installed = self.listed("--installed").await.ok().flatten();
+        let installed = Self::listed(&mut self.command(), "--installed")
+            .await
+            .ok()
+            .flatten();
         if installed.as_deref() == Some(target_ver) {
             return Ok(());
         }
@@ -155,18 +156,13 @@ pub(super) async fn update(
     signer: Option<InternedString>,
     rpc_stream: Option<RpcStream<FullProgress>>,
 ) -> Result<UpdateSystemRes, Error> {
-    let offered = apk.newer_version().await?;
-    let target_ver = match requested {
-        None => match offered {
-            Some(version) => version,
-            None => return Ok(no_update(rpc_stream)),
-        },
-        Some(requested) if offered.as_deref() == Some(requested.as_str()) => requested,
-        Some(requested) => {
-            return Err(Error::other(format!(
-                "requested version {requested} not available"
-            )))
-        }
+    let target_ver = if let Some(version) = requested {
+        version
+    } else {
+        let Some(version) = apk.newer_version().await? else {
+            return Ok(no_update(rpc_stream));
+        };
+        version
     };
     let tracker = FullProgressTracker::new();
     let mut phase = tracker.add_phase("Installing update".into(), Some(1));
@@ -255,7 +251,9 @@ mod tests {
         fn new(upgradable: Option<&str>, installed: &str, upgrade: &str) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
-            std::fs::write(root.join("upgradable.json"), listing(upgradable)).unwrap();
+            let available = listing(upgradable);
+            std::fs::write(root.join("upgradable.json"), &available).unwrap();
+            std::fs::write(root.join("all-repos.json"), &available).unwrap();
             std::fs::write(root.join("installed.json"), listing(Some(installed))).unwrap();
             std::fs::write(
                 root.join("default.list"),
@@ -267,8 +265,9 @@ mod tests {
                  ROOT='{}'\n\
                  echo \"$*\" >>\"$ROOT/calls\"\n\
                  case \"$*\" in\n\
-                 \"--repositories-file $ROOT/\"*\".list update --quiet\"|\"update --quiet\") ;;\n\
-                 \"query --format json --fields name,version --upgradable startwrt\") cat \"$ROOT/upgradable.json\" ;;\n\
+                 \"update --quiet\") [ ! -f \"$ROOT/stale\" ] ;;\n\
+                 \"--repositories-file $ROOT/\"*\".list query --format json --fields name,version --upgradable startwrt\"|\"--repositories-file $ROOT/\"*\".list --no-cache query --format json --fields name,version --upgradable startwrt\") cat \"$ROOT/upgradable.json\" ;;\n\
+                 \"query --format json --fields name,version --upgradable startwrt\") cat \"$ROOT/all-repos.json\" ;;\n\
                  \"query --format json --fields name,version --installed startwrt\") cat \"$ROOT/installed.json\" ;;\n\
                  \"upgrade startwrt\") {upgrade} ;;\n\
                  *) exit 64 ;;\n\
@@ -326,19 +325,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_check_refreshes_start9s_feed_alone() {
+    async fn discovery_reads_start9s_feed_without_updating_the_shared_cache() {
         let router = Router::new(Some(&format!("{NEWER}-r2")), "0.0.1-r1", "exit 1");
+        std::fs::write(router.path("all-repos.json"), listing(Some("999.0.1-r1"))).unwrap();
         assert_eq!(
             router.apk.newer_version().await.unwrap().as_deref(),
             Some(NEWER)
         );
         let feed = router.path("default.list");
+        let feed = feed.display();
         assert_eq!(
             router.calls(),
-            [
-                format!("--repositories-file {} update --quiet", feed.display()),
-                "query --format json --fields name,version --upgradable startwrt".into(),
-            ]
+            [format!(
+                "--repositories-file {feed} --no-cache query --format json --fields name,version --upgradable startwrt"
+            )]
         );
     }
 
@@ -349,8 +349,11 @@ mod tests {
         std::fs::write(&operator, "http://beta/x86_64/packages.adb\n").unwrap();
         router.apk.newer_version().await.unwrap();
         assert_eq!(
-            router.calls()[0],
-            format!("--repositories-file {} update --quiet", operator.display())
+            router.calls(),
+            [format!(
+                "--repositories-file {} --no-cache query --format json --fields name,version --upgradable startwrt",
+                operator.display()
+            )]
         );
     }
 
@@ -380,13 +383,16 @@ mod tests {
         );
         router.apk.upgrade(NEWER).await.unwrap();
         assert_eq!(router.marker().as_deref(), Some(NEWER));
+        let feed = router.path("default.list");
+        let feed = feed.display();
         assert_eq!(
             router.calls(),
             [
-                "update --quiet",
-                "query --format json --fields name,version --upgradable startwrt",
-                "upgrade startwrt",
-                "query --format json --fields name,version --installed startwrt",
+                "update --quiet".into(),
+                format!("--repositories-file {feed} query --format json --fields name,version --upgradable startwrt"),
+                "query --format json --fields name,version --upgradable startwrt".into(),
+                "upgrade startwrt".into(),
+                "query --format json --fields name,version --installed startwrt".into(),
             ]
         );
     }
@@ -413,11 +419,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_version_gone_from_the_feed_is_not_installed() {
+    async fn a_version_present_in_another_repo_but_gone_from_start9s_feed_is_not_installed() {
         let router = Router::new(None, "0.0.1-r1", "exit 1");
+        std::fs::write(router.path("all-repos.json"), listing(Some("999.0.0-r2"))).unwrap();
         let error = router.apk.upgrade(NEWER).await.unwrap_err().to_string();
-        assert!(error.contains("no longer available"), "{error}");
+        assert!(error.contains("no longer selects"), "{error}");
         assert!(!router.calls().iter().any(|call| call == "upgrade startwrt"));
+        assert_eq!(router.marker(), None);
+    }
+
+    #[tokio::test]
+    async fn stale_indexes_are_not_used_to_install_an_update() {
+        let router = Router::new(Some(&format!("{NEWER}-r2")), "0.0.1-r1", "exit 1");
+        std::fs::write(router.path("stale"), "").unwrap();
+        assert!(router.apk.upgrade(NEWER).await.is_err());
+        assert_eq!(router.calls(), ["update --quiet"]);
         assert_eq!(router.marker(), None);
     }
 }
