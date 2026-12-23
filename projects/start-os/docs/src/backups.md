@@ -67,7 +67,7 @@ For a new drive or a new backup folder:
 A CIFS share sends your encrypted backup over the LAN to a shared folder on another device. First, create a shared folder on the target device, then add it in StartOS.
 
 > [!IMPORTANT]
-> The target device must share the folder over SMB 3.0 or later. StartOS cannot connect to a share that only offers SMB1 or SMB2, and has no setting to change this.
+> The target device must share the folder over SMB 3.0 or later. StartOS cannot connect to a share that only offers SMB1 or SMB2, and has no setting to change this. A share used as a backup target must also support SMB byte-range locks.
 
 #### Step 1. Create a Shared Folder
 
@@ -496,7 +496,7 @@ Restore previously created backups to recover individual services, volumes or yo
 
 ### Restoring Individual Services or Volumes
 
-Services must be uninstalled before they can be restored. A volume is restored as a new local copy. If a backup to the same target is running, wait for it to finish: a network share refuses the restore until then, and on a drive a volume being backed up is restored afterwards.
+Services must be uninstalled before they can be restored. A volume is restored as a new local copy. If a backup to the same target is running, wait for it to finish: a network share refuses the restore until then, and on a drive a volume being backed up is restored afterwards. After a dropped connection, the share can keep a backup locked until it closes the old session.
 
 1. In **System → Backups**, select **Restore**.
 
