@@ -20,12 +20,18 @@ use crate::ServerContext;
 
 const PACKAGE: &str = "startwrt";
 
+/// apk's `--cache-max-age` in minutes, the most its seconds arithmetic holds: the upgrade
+/// never refreshes the snapshot's indexes.
+const SNAPSHOT_MAX_AGE: &str = "35791394";
+
 /// apk and the files a package update reads and writes.
 pub struct Apk {
     program: PathBuf,
     /// The feed's repository lists by precedence: an operator's, then the default
     /// `package/startwrt/Makefile` installs.
     feeds: [PathBuf; 2],
+    /// apk's cache for one update: the indexes its check reads and its upgrade installs from.
+    snapshot: PathBuf,
     log: PathBuf,
     marker: PathBuf,
 }
@@ -38,6 +44,7 @@ impl Apk {
                 "/etc/apk/repositories.d/startwrt.list".into(),
                 "/lib/apk/repositories.d/startwrt.list".into(),
             ],
+            snapshot: "/run/startwrt/update-cache".into(),
             log: "/run/startwrt/upgrade.log".into(),
             marker: PENDING_UPDATE_MARKER.into(),
         }
@@ -60,6 +67,12 @@ impl Apk {
     fn feed_command(&self, feed: &Path) -> Command {
         let mut command = self.command();
         command.arg("--repositories-file").arg(feed);
+        command
+    }
+
+    fn snapshot_command(&self) -> Command {
+        let mut command = self.command();
+        command.arg("--cache-dir").arg(&self.snapshot);
         command
     }
 
@@ -95,24 +108,19 @@ impl Apk {
 
     /// Installs a version through `apk upgrade`, whose pre-install script stops the daemon.
     /// Returns when apk exits first; the started daemon logs the outcome otherwise.
+    /// apk installs that version from Start9's feed or leaves the running one installed.
     pub async fn upgrade(&self, target_ver: &str) -> Result<(), Error> {
         let Some(feed) = self.feed() else {
             return Err(Error::other("the StartWRT feed is not configured"));
         };
-        self.command()
-            .args(["update", "--quiet"])
-            .invoke(ErrorKind::Network.into())
-            .await?;
-        if Self::upgradable(&mut self.feed_command(feed)).await?.as_deref() != Some(target_ver)
-            || Self::upgradable(&mut self.command()).await?.as_deref() != Some(target_ver)
-        {
-            return Err(Error::other(format!(
-                "apk no longer selects v{target_ver} from the StartWRT feed"
-            )));
+        if let Err(e) = self.select_from_snapshot(feed, target_ver).await {
+            remove_snapshot(&self.snapshot);
+            return Err(e);
         }
         log_applying(target_ver);
         write_pending_marker(&self.marker, target_ver);
         let status = self.run_upgrade().await;
+        remove_snapshot(&self.snapshot);
         let installed = Self::listed(&mut self.command(), "--installed")
             .await
             .ok()
@@ -134,11 +142,51 @@ impl Apk {
         }))
     }
 
+    /// Fetches every feed's index into a fresh snapshot, where apk must choose the target
+    /// both from Start9's feed alone and from every feed.
+    async fn select_from_snapshot(&self, feed: &Path, target_ver: &str) -> Result<(), Error> {
+        remove_snapshot(&self.snapshot);
+        tokio::fs::create_dir_all(&self.snapshot).await?;
+        self.snapshot_command()
+            .args(["update", "--quiet"])
+            .invoke(ErrorKind::Network.into())
+            .await?;
+        let mut feed_alone = self.snapshot_command();
+        feed_alone.arg("--repositories-file").arg(feed);
+        let from_feed = Self::upgradable(&mut feed_alone).await?;
+        let from_every_feed = Self::upgradable(&mut self.snapshot_command()).await?;
+        if from_feed.as_deref() != Some(target_ver)
+            || from_every_feed.as_deref() != Some(target_ver)
+        {
+            return Err(Error::other(format!(
+                "apk no longer selects v{target_ver} from the StartWRT feed"
+            )));
+        }
+        Ok(())
+    }
+
     async fn run_upgrade(&self) -> std::io::Result<std::process::ExitStatus> {
         let log = std::fs::File::create(&self.log)?;
         // apk outlives the daemon it stops: no pipe to it, and no signal to its process group.
-        self.command()
-            .args(["upgrade", PACKAGE])
+        // The shell removes the snapshot once apk exits.
+        Command::new("sh")
+            .args([
+                "-c",
+                r#"snapshot=$1; shift; "$@"; status=$?; rm -rf -- "$snapshot"; exit "$status""#,
+                "sh",
+            ])
+            .arg(&self.snapshot)
+            .arg(&self.program)
+            .arg("--cache-dir")
+            .arg(&self.snapshot)
+            .args([
+                "--cache-max-age",
+                SNAPSHOT_MAX_AGE,
+                "--cache-predownload",
+                "upgrade",
+                PACKAGE,
+            ])
+            .stdin(Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log)
             .process_group(0)
@@ -207,6 +255,14 @@ fn product_version(version: &str) -> &str {
     }
 }
 
+fn remove_snapshot(snapshot: &Path) {
+    if let Err(e) = std::fs::remove_dir_all(snapshot) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!("removing {}: {e}", snapshot.display());
+        }
+    }
+}
+
 fn log_tail(log: &Path) -> String {
     let text = std::fs::read_to_string(log).unwrap_or_default();
     let lines: Vec<&str> = text
@@ -261,24 +317,28 @@ mod tests {
             )
             .unwrap();
             let script = format!(
-                "#!/bin/sh\n\
-                 ROOT='{}'\n\
-                 echo \"$*\" >>\"$ROOT/calls\"\n\
-                 case \"$*\" in\n\
-                 \"update --quiet\") [ ! -f \"$ROOT/stale\" ] ;;\n\
-                 \"--repositories-file $ROOT/\"*\".list query --format json --fields name,version --upgradable startwrt\"|\"--repositories-file $ROOT/\"*\".list --no-cache query --format json --fields name,version --upgradable startwrt\") cat \"$ROOT/upgradable.json\" ;;\n\
-                 \"query --format json --fields name,version --upgradable startwrt\") cat \"$ROOT/all-repos.json\" ;;\n\
-                 \"query --format json --fields name,version --installed startwrt\") cat \"$ROOT/installed.json\" ;;\n\
-                 \"upgrade startwrt\") {upgrade} ;;\n\
-                 *) exit 64 ;;\n\
-                 esac\n",
-                root.display()
+                r##"#!/bin/sh
+ROOT='{root}'
+SNAPSHOT="$ROOT/snapshot"
+QUERY='query --format json --fields name,version'
+echo "$*" >>"$ROOT/calls"
+case "$*" in
+"--cache-dir $SNAPSHOT update --quiet") [ -d "$SNAPSHOT" ] && [ ! -e "$SNAPSHOT/leftover" ] && [ ! -f "$ROOT/stale" ] ;;
+"--repositories-file $ROOT/"*".list --no-cache $QUERY --upgradable startwrt"|"--cache-dir $SNAPSHOT --repositories-file $ROOT/"*".list $QUERY --upgradable startwrt") cat "$ROOT/upgradable.json" ;;
+"--cache-dir $SNAPSHOT $QUERY --upgradable startwrt") cat "$ROOT/all-repos.json" ;;
+"$QUERY --installed startwrt") cat "$ROOT/installed.json" ;;
+"--cache-dir $SNAPSHOT --cache-max-age {SNAPSHOT_MAX_AGE} --cache-predownload upgrade startwrt") [ -d "$SNAPSHOT" ] || exit 65; {upgrade} ;;
+*) exit 64 ;;
+esac
+"##,
+                root = root.display()
             );
             let program = root.join("apk");
             write_executable(&program, &script);
             let apk = Apk {
                 program,
                 feeds: [root.join("operator.list"), root.join("default.list")],
+                snapshot: root.join("snapshot"),
                 log: root.join("upgrade.log"),
                 marker: root.join("pending-update"),
             };
@@ -375,26 +435,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_upgrade_that_installs_the_target_leaves_its_marker() {
+    async fn an_update_checks_and_installs_from_one_snapshot_of_every_index() {
         let router = Router::new(
             Some(&format!("{NEWER}-r2")),
             "0.0.1-r1",
             r#"cp "$ROOT/upgradable.json" "$ROOT/installed.json""#,
         );
+        std::fs::create_dir(router.path("snapshot")).unwrap();
+        std::fs::write(router.path("snapshot/leftover"), "").unwrap();
         router.apk.upgrade(NEWER).await.unwrap();
         assert_eq!(router.marker().as_deref(), Some(NEWER));
         let feed = router.path("default.list");
-        let feed = feed.display();
+        let snapshot = router.path("snapshot");
+        let (feed, snapshot) = (feed.display(), snapshot.display());
         assert_eq!(
             router.calls(),
             [
-                "update --quiet".into(),
-                format!("--repositories-file {feed} query --format json --fields name,version --upgradable startwrt"),
-                "query --format json --fields name,version --upgradable startwrt".into(),
-                "upgrade startwrt".into(),
+                format!("--cache-dir {snapshot} update --quiet"),
+                format!("--cache-dir {snapshot} --repositories-file {feed} query --format json --fields name,version --upgradable startwrt"),
+                format!("--cache-dir {snapshot} query --format json --fields name,version --upgradable startwrt"),
+                format!("--cache-dir {snapshot} --cache-max-age {SNAPSHOT_MAX_AGE} --cache-predownload upgrade startwrt"),
                 "query --format json --fields name,version --installed startwrt".into(),
             ]
         );
+        assert!(!router.path("snapshot").exists());
+    }
+
+    #[tokio::test]
+    async fn apk_removes_the_snapshot_without_the_daemon() {
+        let router = Router::new(Some(&format!("{NEWER}-r2")), "0.0.1-r1", "exit 3");
+        std::fs::create_dir(router.path("snapshot")).unwrap();
+        let status = router.apk.run_upgrade().await.unwrap();
+        assert_eq!(status.code(), Some(3));
+        assert!(!router.path("snapshot").exists());
     }
 
     #[tokio::test]
@@ -408,6 +481,7 @@ mod tests {
         assert!(error.contains("exited with code 1"), "{error}");
         assert!(error.contains("unable to select packages"), "{error}");
         assert_eq!(router.marker(), None);
+        assert!(!router.path("snapshot").exists());
     }
 
     #[tokio::test]
@@ -424,16 +498,37 @@ mod tests {
         std::fs::write(router.path("all-repos.json"), listing(Some("999.0.0-r2"))).unwrap();
         let error = router.apk.upgrade(NEWER).await.unwrap_err().to_string();
         assert!(error.contains("no longer selects"), "{error}");
-        assert!(!router.calls().iter().any(|call| call == "upgrade startwrt"));
+        assert!(!router
+            .calls()
+            .iter()
+            .any(|call| call.ends_with(" upgrade startwrt")));
+        assert_eq!(router.marker(), None);
+        assert!(!router.path("snapshot").exists());
+    }
+
+    #[tokio::test]
+    async fn a_newer_release_published_since_the_confirmation_is_not_installed() {
+        let router = Router::new(Some("999.0.1-r1"), "0.0.1-r1", "exit 1");
+        let error = router.apk.upgrade(NEWER).await.unwrap_err().to_string();
+        assert!(error.contains("no longer selects"), "{error}");
+        assert!(!router
+            .calls()
+            .iter()
+            .any(|call| call.ends_with(" upgrade startwrt")));
         assert_eq!(router.marker(), None);
     }
 
     #[tokio::test]
-    async fn stale_indexes_are_not_used_to_install_an_update() {
+    async fn an_update_that_cannot_fetch_every_index_installs_nothing() {
         let router = Router::new(Some(&format!("{NEWER}-r2")), "0.0.1-r1", "exit 1");
         std::fs::write(router.path("stale"), "").unwrap();
         assert!(router.apk.upgrade(NEWER).await.is_err());
-        assert_eq!(router.calls(), ["update --quiet"]);
+        let snapshot = router.path("snapshot");
+        assert_eq!(
+            router.calls(),
+            [format!("--cache-dir {} update --quiet", snapshot.display())]
+        );
         assert_eq!(router.marker(), None);
+        assert!(!snapshot.exists());
     }
 }

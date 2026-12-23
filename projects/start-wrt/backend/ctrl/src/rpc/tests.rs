@@ -124,16 +124,21 @@ fn check(reply: &Value) {
 #[tokio::test]
 async fn system_update_cli_refuses_the_package_router_it_was_aimed_at() {
     use rpc_toolkit::{from_fn_async, Empty, HandlerArgs, HandlerExt, ParentHandler, Server};
+    use startos::middleware::auth::Auth;
 
     let (url, _, _task, _, _) = server_with_router(|ctx| {
         let info = from_fn_async(|_: crate::ServerContext| async {
             Ok::<_, crate::error::Error>(imbl_value::json!({"imageInstall": false}))
         })
+        .with_metadata("authenticated", imbl_value::Value::Bool(false))
         .no_cli()
         .no_ts();
-        let api = ParentHandler::new()
-            .subcommand("system", ParentHandler::new().subcommand("info", info));
-        let server = Server::new(move || std::future::ready(Ok(ctx.clone())), api);
+        let api = ParentHandler::<crate::ServerContext>::new().subcommand(
+            "system",
+            ParentHandler::<crate::ServerContext>::new().subcommand("info", info),
+        );
+        let server = Server::new(move || std::future::ready(Ok(ctx.clone())), api)
+            .middleware(Auth::new().with_local_auth().with_signature_auth());
         axum::Router::new().route(RpcSessionUpgrader::PATH, RpcSessionUpgrader::route(server))
     })
     .await;

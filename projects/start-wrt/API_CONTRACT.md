@@ -264,9 +264,13 @@ struct VersionInfo {
 
 Initiate an update to a version `system.newer-versions` lists. A firmware image downloads
 the asset from the registry, verifies BLAKE3 hash + Ed25519 signatures, then runs
-`sysupgrade`. A package install (§ 19) refreshes the package feeds, fails when the feed no
-longer offers the target, and runs `apk upgrade startwrt`, logging to
-`/run/startwrt/upgrade.log`. Its pre-install script stops the daemon, and apk carries on;
+`sysupgrade`. A package install (§ 19) fetches every feed's index into an apk cache of its
+own and fails unless apk chooses the target there, both from Start9's feed alone and from
+every feed. It then runs `apk upgrade startwrt` against that cache, which the upgrade never
+refreshes, downloading every package before it changes anything, and logs to
+`/run/startwrt/upgrade.log`. The update installs the target or leaves the running version
+installed; it writes neither apk's world nor its shared cache. Its pre-install script stops the
+daemon, and apk carries on;
 the daemon the upgrade starts records the outcome in Activity. An error reaches the
 caller only when apk exits before the daemon stops. A dropped response does not establish
 the outcome; the web client confirms success from the running version.
