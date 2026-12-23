@@ -113,7 +113,7 @@ export const dependencies = sdk.Dependencies.of().addDependency(dependency)
 With `condition: 'input-not-matches'`, the task is **satisfied** when the action's current input is a superset of **any** entry in `accept` (each entry is matched partially — only the fields you list must agree). When none match, the task is shown and the action form is pre-filled with `set`. Use multiple `accept` entries to tolerate several already-good configurations while still steering the user to one recommended value; for the common case where any value but one specific target is unacceptable, pass a single `accept` entry equal to `set`.
 
 > [!NOTE]
-> The dependency must be listed in your `package.json` so the action can be imported — as a branch-pinned git dependency, alongside the `overrides` entry that keeps a single copy of the SDK in your bundle. See [Adding the Dependency to `package.json`](./dependencies.md#adding-the-dependency-to-packagejson), and [Dependencies](./dependencies.md) for more on cross-service integration.
+> The dependency must be listed in your `package.json` so the action can be imported — as a branch-pinned git dependency, alongside the `overrides` entry that keeps a single copy of the SDK in your bundle. See [Adding the Dependency to `package.json`](./dependencies.md#optional-and-conditional-dependencies), and [Dependencies](./dependencies.md) for more on cross-service integration.
 
 ### Idempotency and `replayId`
 
@@ -152,7 +152,18 @@ Skipping it fails in one of two ways, neither of them visible from inside your o
 - **The retired action still exists.** Both keys stay live and both keep re-arming. If they set different values, satisfying one un-satisfies the other, and the user ping-pongs between them with no way to settle.
 - **The retired action is gone.** StartOS can no longer resolve its input, so the task's state freezes at whatever it last held. If that was active and `critical`, the package stays stopped and **no user action can clear it** — the task points at an action that no longer exists to be run.
 
-The same applies when a task becomes conditional. If you only raise it for some configurations — one backend of several, say — clear the keys for the branches you are not on, so a task never lingers against a service the user no longer talks to. `fulcrum-bch-startos` does this with a `NODE_TASK_KEYS` map and a single `clearTask` call covering every unselected node.
+The same applies when a task becomes conditional. If you only raise it for some configurations — one backend of several, say — clear the keys for the branches you are not on, so a task never lingers against a service the user no longer talks to. Keep the keys in one map and clear every unselected branch in a single call:
+
+```typescript
+const BACKEND_TASK_KEYS = { 'backend-a': 'backend-a:config', 'backend-b': 'backend-b:config' }
+
+await sdk.action.clearTask(
+  effects,
+  ...Object.entries(BACKEND_TASK_KEYS)
+    .filter(([id]) => id !== selected)
+    .map(([, key]) => key),
+)
+```
 
 A user already stuck in either state can only be recovered from the CLI, naming the package that _created_ the task (not the one it targets):
 

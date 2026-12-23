@@ -77,9 +77,10 @@ It also breaks the property the layout exists for: every package reads the same 
 reviewer or a tool that knows one knows all of them.
 
 Carrying a fix upstream has not taken does not require a fork. Use the submodule with a
-`patches/` directory, each patch stating the condition under which it retires —
-[`electrs-startos`](https://github.com/Start9-Community/electrs-startos) is the reference
-implementation.
+`patches/` directory: the `Dockerfile` applies each patch to the submodule's source before
+building, and each patch states at its top the condition under which it retires. Use a command that
+fails when a patch no longer applies cleanly (`git apply`, or `patch --fuzz=0`), so a submodule
+bump that moves the code stops the build.
 
 ## Core Files
 
