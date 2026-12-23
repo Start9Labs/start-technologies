@@ -2969,10 +2969,10 @@ fn ensure_dnat_return6_rule(cfgs: &mut Configs) -> Result<(), Error> {
 /// to a guest device (e.g. 192.168.8.X) would match the admin profile's
 /// source-based policy rule and exit through the VPN instead of br-lan.101.
 pub(crate) fn sync_cross_subnet_routes(cfgs: &mut Configs) -> Result<(), Error> {
-    // 1. Remove all old cross-subnet routes
+    const PREFIX: &str = "pxr_";
     cfgs["network"]
         .sections
-        .retain(|s| !s.name().as_deref().map_or(false, |n| n.starts_with("pxr_")));
+        .retain(|s| !crate::utils::owns_named_section(s, &[(NetworkRoute::TY, PREFIX)]));
 
     let vpn_profiles = vpn_routing_tables(&cfgs["startwrt"]);
 
@@ -3006,14 +3006,15 @@ pub(crate) fn sync_cross_subnet_routes(cfgs: &mut Configs) -> Result<(), Error> 
             if sibling_iface == vpn_iface {
                 continue; // self-route already handled by rewrite_routing
             }
-            cfgs["network"].append(
+            upsert_named(
+                &mut cfgs["network"],
+                &format!("{PREFIX}{vpn_iface}_{sibling_iface}"),
                 &NetworkRoute {
                     interface: sibling_iface.clone(),
                     target: subnet.clone(),
                     table: Some(*table),
                     ..Default::default()
                 },
-                Some(&format!("pxr_{}_{}", vpn_iface, sibling_iface)),
             )?;
         }
     }
@@ -3160,7 +3161,7 @@ pub(crate) fn cleanup_orphaned_vpn_zones(cfgs: &mut Configs) {
     let referenced_zone_names: std::collections::HashSet<String> = referenced_vpns
         .iter()
         .cloned()
-        .chain(crate::vpn_client::vpn_admin_ports(cfgs).into_keys())
+        .chain(crate::vpn_client::vpn_admin_interfaces(cfgs))
         .map(|wg| resolve_outbound_zone(&wg))
         .collect();
 

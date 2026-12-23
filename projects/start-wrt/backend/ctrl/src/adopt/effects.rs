@@ -34,6 +34,7 @@ const ALWAYS: &[(&str, &str)] = &[
         "Remote Access is set to Never, or to the setting a removed install left behind; \
          Never closes SSH sessions to the router's WAN address",
     ),
+    ("firewall", "saved Outbound VPN router access settings are reapplied"),
     (
         "luci",
         "LuCI is served over HTTPS only; http:// addresses redirect to https://",

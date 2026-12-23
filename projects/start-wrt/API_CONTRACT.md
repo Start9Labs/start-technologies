@@ -1624,15 +1624,17 @@ struct OutboundVpnCreateResponse {
 // editable, and their interface MTU and `default_mtu` stay at 1280.
 //
 // Router access: `admin_web` (TCP 443 and 80) and `admin_ssh` (TCP 22)
-// admit new connections from RFC 1918 or ULA sources to the VPN's own tunnel
-// addresses. The peer's AllowedIPs still govern which sources WireGuard accepts.
-// Each opted-in VPN gets a reply table (5345 and up) and a priority-120 source
-// rule per tunnel address. A priority-110 `lookup main suppress_prefixlength 0`
+// admit new connections from RFC 1918 or ULA sources arriving on the VPN's
+// interface and addressed to its tunnel addresses. The peer's AllowedIPs still
+// govern which sources WireGuard accepts. A priority-120 source rule for each
+// opted-in address looks up the VPN's existing egress table (6000 + chain_id).
+// A priority-110 `lookup main suppress_prefixlength 0`
 // rule prefers specific routes in main, including for LAN clients that dial
 // the tunnel address. A remote client's address must not have a competing
 // specific main route through another interface. Opted-in VPNs cannot share a
 // reply source address, including while disabled. Turning off both options
-// removes their input and routing rules and releases any unused zone.
+// removes their input and routing rules and releases any unused zone. Package
+// removal withdraws the rules; adopting again reapplies the saved opt-ins.
 ```
 
 ### `vpn-client.update`

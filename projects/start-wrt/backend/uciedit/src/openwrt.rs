@@ -54,6 +54,9 @@ pub struct FirewallRule {
     */
     pub name: String,
     pub src: String,
+    /// Match a device on ingress unless the rule specifies the outgoing direction.
+    #[uci(default)]
+    pub device: Option<String>,
     #[uci(default)]
     pub src_ip: Option<String>,
     #[uci(default)]

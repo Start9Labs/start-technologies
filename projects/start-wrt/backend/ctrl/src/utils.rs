@@ -7,8 +7,19 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 // Re-export startos utilities — same behavior, maintained in one place.
 pub use startos::util::serde::{DisplaySerializable, HandlerExtSerde};
+use uciedit::Section;
 
 use crate::prelude::*;
+
+/// Generated sections are identified by both type and name prefix.
+pub(crate) fn owns_named_section(section: &Section<'_>, patterns: &[(&str, &str)]) -> bool {
+    section.name().is_some_and(|name| {
+        let ty = section.ty();
+        patterns
+            .iter()
+            .any(|&(kind, prefix)| ty == kind && name.starts_with(prefix))
+    })
+}
 
 /// A clap-compatible wrapper that reads the inner value as JSON from stdin
 /// instead of from CLI args. Used for commands that take complex structured

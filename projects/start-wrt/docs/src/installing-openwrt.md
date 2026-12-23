@@ -173,6 +173,8 @@ apk del startwrt
 
 This stops StartWRT and puts LuCI back on its own ports. DNS goes back to the stock services: StartWRT's SmartDNS service stops, the stock one is re-enabled, a SmartDNS configuration of your own that adoption replaced is put back, and on an adopted router each profile's dnsmasq instance returns to the router's upstream DNS servers. StartWRT's firewall rules and scheduled tasks go with the package, along with any dependency that nothing else on the router needs and the settings it brought with it. Removing a package that was never confirmed (still in guest mode) leaves the router as it was before the install. After adoption, the other configuration changes it made are left in place, along with StartWRT's data in `/etc/startwrt/` (the snapshot in `stock-config/` among it), its bandwidth history, and its certificates and keys, so installing the package again keeps the router's identity and the Root CA your devices trust. That install starts in guest mode: StartWRT asks before taking the router over again.
 
+Removing the package also removes the rules that admit new connections for [router access through outbound VPNs](outbound-vpn.md#router-access). If you install StartWRT again, it restores the saved opt-ins when you adopt the router again.
+
 To return an adopted router to the configuration it had when you confirmed, restore the snapshot after `apk del startwrt` has finished. The manifest records which files existed beforehand, so anything StartWRT created is removed rather than left behind, and the last lines delete the `/etc/sysupgrade.conf` lines the install added, StartWRT's data and bandwidth history, its certificates and keys, and the directories the install created for them:
 
 ```
