@@ -218,10 +218,11 @@ release dispatch signs each build's packages with a CI key into
 release's packages with the production key into `apk/stable/`. Each
 architecture has its own directory and `packages.adb`, and every package
 installs the production public key in `/etc/apk/keys` and its architecture's
-stable index in `/etc/apk/repositories.d`, so `apk upgrade` updates a router.
-No package trusts the CI key: a beta tester adds it. Packages from CI carry
-the run number as their release (`1.6.0-r<run>`), so a rebuilt version
-upgrades its predecessor.
+stable index in `/lib/apk/repositories.d`, so `apk upgrade` updates a router.
+A same-named list in `/etc/apk/repositories.d` selects an operator's feed
+across upgrades. No package trusts the CI key: a beta tester adds it.
+Packages from CI carry the run number as their release (`1.6.0-r<run>`),
+so a rebuilt version upgrades its predecessor.
 
 Decided 2026-12-23: the feed keys are the P-521 signing subkeys of
 Start9's apt keys, `apt/start9.gpg` for the stable feed and

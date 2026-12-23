@@ -86,9 +86,10 @@ define Package/startwrt/install
 	$(INSTALL_DATA) ./files/packages.sh $(1)/usr/share/startwrt/packages.sh
 	$(INSTALL_DIR) $(1)/lib/apk/commit_hooks.d
 	$(INSTALL_BIN) ./files/commit-hook $(1)/lib/apk/commit_hooks.d/startwrt
-	$(if $(STARTWRT_FEED),$(INSTALL_DIR) $(1)/etc/apk/keys $(1)/etc/apk/repositories.d)
+	$(if $(STARTWRT_FEED),$(INSTALL_DIR) $(1)/etc/apk/keys $(1)/lib/apk/repositories.d)
 	$(if $(STARTWRT_FEED),$(INSTALL_DATA) ./files/startwrt.pem $(1)/etc/apk/keys/startwrt.pem)
-	$(if $(STARTWRT_FEED),echo '$(STARTWRT_FEED)/$(STARTWRT_PKGARCH)/packages.adb' > $(1)/etc/apk/repositories.d/startwrt.list)
+	# apk gives an operator's same-named list in /etc precedence.
+	$(if $(STARTWRT_FEED),echo '$(STARTWRT_FEED)/$(STARTWRT_PKGARCH)/packages.adb' > $(1)/lib/apk/repositories.d/startwrt.list)
 endef
 
 define Package/startwrt-image/install

@@ -5,7 +5,7 @@ set -eo pipefail
 #        Writes each package as <feed dir>/<arch>/<name>-<version>.apk, then signs
 #        each of those architectures' packages.adb over every package in its directory.
 #        <feed dir>/startwrt.pem is the key's public half, which a router installs in
-#        /etc/apk/keys beside <feed URL>/<arch>/packages.adb in /etc/apk/repositories.d.
+#        /etc/apk/keys.
 
 if [ "$#" -lt 3 ]; then
 	echo "Usage: $0 <private key> <feed dir> <package>..." >&2
@@ -39,9 +39,8 @@ for package in "${packages[@]}"; do
 	arches[$arch]=1
 done
 
-# Uncompressed, so release tooling can find a version in it.
 for arch in "${!arches[@]}"; do
-	sdk_apk mkndx --allow-untrusted --compression none --sign-key "$key" \
+	sdk_apk mkndx --allow-untrusted --sign-key "$key" \
 		--output "$feed/$arch/packages.adb" "$feed/$arch"/*.apk
 	echo "==> $feed/$arch/packages.adb"
 done

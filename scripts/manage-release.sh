@@ -1121,19 +1121,8 @@ cmd_pre_check() {
         >&2 echo "  ✗ ${SDK_NPM_PACKAGE}@${VERSION} already published to npm (cannot republish)"
         errors=1
     fi
-    # Before anything irreversible: the feed is the last step a missing key could stop.
     if [ "$KIND" = wrt ] && { [ -z "${DONE[feed]:-}" ] || [ -n "${FORCE:-}" ]; }; then
-        local feed_sha trusted
-        feed_sha=$(release_commit_sha)
-        if ! trusted=$(wrt_feed_pubkey "$feed_sha"); then
-            errors=1
-        elif [ -n "$trusted" ]; then
-            if wrt_check_feed_key "$trusted"; then
-                echo "  ✓ ${STARTWRT_APK_KEY} signs the feed ${TAG}'s packages trust"
-            else
-                errors=1
-            fi
-        fi
+        wrt_pre_check_feed || errors=1
     fi
 
     # A resume works from the commit origin's tag already names.
@@ -1807,39 +1796,37 @@ index_promote() {
     esac
 }
 
-# A variable projects/start-wrt/build.mk sets at a commit; empty when it sets none.
-wrt_build_var() {
-    git -C "$REPO_ROOT" show "$1:projects/start-wrt/build.mk" 2>/dev/null |
-        sed -nE "s/^$2[[:space:]]*:=[[:space:]]*//p"
+# Empty for a tree whose packages trust no feed.
+wrt_feed_keyring() {
+    git -C "$REPO_ROOT" show "$1:projects/start-wrt/build.mk" |
+        sed -nE 's/^STARTWRT_FEED_KEYRING[[:space:]]*:=[[:space:]]*//p'
 }
 
-# The public key a commit's packages install in /etc/apk/keys, derived as its
-# build derives it. Empty for a tree whose packages trust no feed.
-wrt_feed_pubkey() {
-    local keyring tmp status
-    keyring=$(wrt_build_var "$1" STARTWRT_FEED_KEYRING)
+# The public key the release's packages install. Empty without a feed.
+wrt_feed_pubkey() (
+    local keyring tmp
+    keyring=$(wrt_feed_keyring "$1") || return
     [ -n "$keyring" ] || return 0
-    tmp=$(mktemp -d)
-    git -C "$REPO_ROOT" show "$1:projects/start-wrt/build/apk-key.mjs" > "$tmp/apk-key.mjs" \
+    tmp=$(mktemp -d) || return
+    trap 'rm -rf "$tmp"' EXIT
+    if ! { git -C "$REPO_ROOT" show "$1:projects/start-wrt/build/apk-key.mjs" > "$tmp/apk-key.mjs" \
         && git -C "$REPO_ROOT" show "$1:$keyring" > "$tmp/keyring" \
-        && node "$tmp/apk-key.mjs" public "$tmp/keyring"
-    status=$?
-    rm -rf "$tmp"
-    [ "$status" -eq 0 ] || >&2 echo "  ✗ Cannot derive the feed key from ${keyring} at $1."
-    return "$status"
-}
+        && node "$tmp/apk-key.mjs" public "$tmp/keyring"; }; then
+        >&2 echo "  ✗ Cannot derive the feed key from ${keyring} at $1."
+        return 1
+    fi
+)
 
-# Whether every architecture's stable index lists this version; true for a tree
-# without a feed.
+wrt_feed_receipt() { printf '%s/published/%s/%s\n' "$STARTWRT_FEED_S3" "$VERSION" "$1"; }
+
+# Completion survives replacement of the live index by another release.
 wrt_feed_published() {
-    local sha url arches arch
+    local sha keyring receipt
     sha=$(release_commit_sha) || return
-    url=$(wrt_build_var "$sha" STARTWRT_FEED_URL)
-    [ -n "$url" ] || return 0
-    arches=$(wrt_package_arches "$sha") || return
-    for arch in $arches; do
-        curl -fsSL "$url/$arch/packages.adb" 2>/dev/null | grep -aqF "${VERSION}-r" || return 1
-    done
+    keyring=$(wrt_feed_keyring "$sha") || return
+    [ -n "$keyring" ] || return 0
+    receipt=$(s3cmd get "$(wrt_feed_receipt "$sha")" - 2>/dev/null) || return
+    [ "$receipt" = "$sha" ]
 }
 
 # A feed signed with another key than the trusted one fails every router's `apk update`.
@@ -1857,12 +1844,25 @@ wrt_check_feed_key() {
     fi
 }
 
+wrt_pre_check_feed() {
+    local sha trusted
+    sha=$(release_commit_sha) || return
+    trusted=$(wrt_feed_pubkey "$sha") || return
+    [ -n "$trusted" ] || return 0
+    wrt_check_feed_key "$trusted" || return
+    if ! command -v s3cmd >/dev/null; then
+        >&2 echo "  ✗ s3cmd not installed (needed to publish the StartWRT feed)"
+        return 1
+    fi
+    echo "  ✓ ${STARTWRT_APK_KEY} signs the feed ${TAG}'s packages trust"
+}
+
 wrt_sign_feed() { "$REPO_ROOT/projects/start-wrt/build/apk-feed.sh" "$@"; }
 wrt_upload_feed() { "$SCRIPT_DIR/s3-put-apk-feed.sh" "$@"; }
 
-cmd_feed() {
+cmd_feed() (
     require_kind wrt
-    local sha trusted expected dir name feed status
+    local sha trusted expected dir name feed
     sha=$(release_commit_sha) || return
     trusted=$(wrt_feed_pubkey "$sha") || return
     if [ -z "$trusted" ]; then
@@ -1881,14 +1881,14 @@ cmd_feed() {
         fi
         packages+=("$dir/$name")
     done <<< "$expected"
-    feed=$(mktemp -d)
+    feed=$(mktemp -d) || return
+    trap 'rm -rf "$feed"' EXIT
     echo "Publishing ${#packages[@]} packages to ${STARTWRT_FEED_S3} ..."
     wrt_sign_feed "$STARTWRT_APK_KEY" "$feed" "${packages[@]}" \
-        && wrt_upload_feed "$feed" "$STARTWRT_FEED_S3"
-    status=$?
-    rm -rf "$feed"
-    return "$status"
-}
+        && wrt_upload_feed "$feed" "$STARTWRT_FEED_S3" \
+        && printf '%s\n' "$sha" > "$feed/published" \
+        && s3cmd put "$feed/published" "$(wrt_feed_receipt "$sha")"
+)
 
 cmd_register() {
     require_kind wrt

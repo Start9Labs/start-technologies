@@ -23,7 +23,7 @@ What StartWRT defends against. The positions shared by every product, and the me
 - **A device without a permission.** A device not granted automatic port forwarding, DNS publishing or router advertisements must not obtain their effect, other than by impersonating a device on its own profile (see Out of scope). A device that holds a permission uses it for itself only: it forwards ports to its own address and must not take over names or forwards another device owns.
 - **Names devices claim for themselves.** A hostname the owner assigned takes priority over a name a device claims through DHCP or mDNS. The router gives a profile's remembered DHCPv4 names precedence over answers from other profiles, over both address families.
 - **A malicious website in the owner's browser**, acting against the web UI with the owner's authority.
-- **The package feed and its host.** A package install installs and upgrades StartWRT only from an index the feed key signed, so neither the host nor the network can substitute a package. A router trusts the beta feed's key only when its owner adds it.
+- **The package feed and its host after key provisioning.** apk verifies feed indexes against the router's trusted keys. A router trusts the beta feed's key only when its owner adds it.
 - **Network privacy the product promises.** While an outbound VPN's kill switch is on, traffic routed through the VPN does not leave on the WAN when the tunnel is down.
 
 ## Out of scope

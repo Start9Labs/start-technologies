@@ -786,7 +786,11 @@ function feedTree(t, keyring) {
 
 const FEED_STUBS = `
 wrt_sign_feed() { echo "sign $1 \${*:3}" >&2; mkdir -p "$2"; }
-wrt_upload_feed() { echo "upload $2" >&2; }`
+wrt_upload_feed() { echo "upload $2" >&2; }
+s3cmd() {
+  [ "$1" = put ] || return 2
+  echo "receipt $3 $(<"$2")" >&2
+}`
 
 test('a release publishes its feed between promoting the images and signing', t => {
   const { status, stdout, stderr } = release(t, [], 'release_steps')
@@ -812,7 +816,7 @@ wrt_feed_published && echo published`,
 test('only the key the packages trust signs their feed', t => {
   const trusted = feedKey(t)
   const other = feedKey(t)
-  const { repo, packages } = feedTree(t, trusted.keyring)
+  const { repo, sha, packages } = feedTree(t, trusted.keyring)
   for (const [key, message] of [
     [other.key, /is not the key start-wrt\/v1\.6\.0's packages trust/],
     [join(tmpdir(), 'no-such-key.pem'), /No feed signing key at/],
@@ -843,7 +847,24 @@ cmd_feed`,
       'm',
     ),
   )
-  assert.match(stderr, /^upload s3:\/\/startwrt-images\/apk\/stable$/m)
+  const uploaded = 'upload s3://startwrt-images/apk/stable'
+  const receipt = `receipt s3://startwrt-images/apk/stable/published/1.6.0/${sha} ${sha}`
+  assert.deepEqual(stderr.trim().split('\n').slice(-2), [uploaded, receipt])
+})
+
+test('an incomplete upload leaves no publication receipt', t => {
+  const { key, keyring } = feedKey(t)
+  const { repo, packages } = feedTree(t, keyring)
+  const { status, stderr } = release(
+    t,
+    packages,
+    `REPO_ROOT=${repo}${FEED_STUBS}
+STARTWRT_APK_KEY=${key}
+wrt_upload_feed() { return 7; }
+cmd_feed`,
+  )
+  assert.equal(status, 7, stderr)
+  assert.doesNotMatch(stderr, /^receipt /m)
 })
 
 test('a feed keyring without a P-521 signing subkey stops the feed', t => {
@@ -877,34 +898,26 @@ cmd_feed`,
   assert.doesNotMatch(stderr, /^(sign|upload) /m)
 })
 
-test('the feed counts as published once every architecture lists the version', t => {
+test('the receipt identifies a release independently of the live index', t => {
   const { keyring } = feedKey(t)
-  const { repo } = feedTree(t, keyring)
-  const [a53, generic] = ARCHES.split(' ')
-  for (const [indexes, published] of [
-    [{ [a53]: 'x1.6.0-r9x', [generic]: 'x1.6.0-r9x' }, true],
-    [{ [a53]: 'x1.6.0-r9x', [generic]: 'x1.5.0-r3x' }, false],
-    [{ [a53]: 'x1.6.0-r9x' }, false],
+  const { repo, sha } = feedTree(t, keyring)
+  for (const [receipt, liveVersion, expected] of [
+    [`1.6.0/${sha}`, '1.6.1-r9', 'published'],
+    [`1.6.0/${OTHER_SHA}`, '1.6.0-r9', 'unpublished'],
+    [`1.6.1/${sha}`, '1.6.0-r9', 'unpublished'],
+    ['', '1.6.0-r9', 'unpublished'],
   ]) {
-    const cases = Object.entries(indexes)
-      .map(
-        ([arch, body]) =>
-          `*/apk/stable/${arch}/packages.adb) echo '${body}' ;;`,
-      )
-      .join('\n    ')
     const { status, stdout, stderr } = release(
       t,
       [],
       `REPO_ROOT=${repo}
-curl() {
-  case "$2" in
-    ${cases}
-    *) return 22 ;;
-  esac
+s3cmd() {
+  [ "$1" = get ] && [ "$2" = "s3://startwrt-images/apk/stable/published/${receipt}" ] && [ "$3" = - ] && echo '${sha}'
 }
+curl() { echo '${liveVersion}'; }
 if wrt_feed_published; then echo published; else echo unpublished; fi`,
     )
     assert.equal(status, 0, stderr)
-    assert.equal(stdout.trim(), published ? 'published' : 'unpublished')
+    assert.equal(stdout.trim(), expected)
   }
 })

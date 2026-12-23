@@ -158,8 +158,17 @@ jobs:
           # A later build of the same version then upgrades this one.
           STARTWRT_PKG_RELEASE: ${{ github.run_number }}
 
-      - name: Check the packages sign into a feed
+      - name: Check package feed configuration and signing
         run: |
+          source projects/start-wrt/build/openwrt-sdk.sh
+          for package in results/startwrt-*.apk; do
+            contents=$(sdk_apk adbdump "$package")
+            if ! grep -Eq '[[:space:]]name: lib/apk/repositories\.d$' <<< "$contents" ||
+                grep -Eq '[[:space:]]name: etc/apk/repositories\.d$' <<< "$contents"; then
+              echo "::error::$package must ship a vendor default without replacing an operator's feed."
+              exit 1
+            fi
+          done
           key="$RUNNER_TEMP/throwaway.key.pem"
           openssl ecparam -name secp521r1 -genkey -noout -out "$key"
           projects/start-wrt/build/apk-feed.sh "$key" "$RUNNER_TEMP/feed" results/startwrt-*.apk
