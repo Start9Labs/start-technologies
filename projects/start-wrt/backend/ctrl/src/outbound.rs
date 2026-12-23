@@ -583,6 +583,23 @@ config timeserver 'ntp'
     }
 
     #[tokio::test]
+    async fn startup_leaves_a_settled_dns_configuration_alone() {
+        let (_dir, ctx) = router();
+        choose(&ctx, system_via("wg_test")).await;
+        let start = async || {
+            profiles::heal_dns_forwarding(ctx.clone()).await.unwrap();
+            crate::device_ident::ensure_uci_dhcpscript(ctx.uci_root())
+                .await
+                .unwrap()
+        };
+        start().await;
+        start().await;
+        let settled = text(&ctx.0, "dhcp");
+        assert!(!start().await, "startup reloads dnsmasq on every boot");
+        assert_eq!(text(&ctx.0, "dhcp"), settled);
+    }
+
+    #[tokio::test]
     async fn the_router_s_static_dns_is_its_own() {
         let (_dir, ctx) = router();
         let dns = vec![DnsServer {

@@ -621,11 +621,11 @@ fn rewrite_router_dns_forwarding(cfgs: &mut Configs) -> Result<(), Error> {
         cfgs["dhcp"].append(
             &WanResolver {
                 port: dns::WAN_RESOLVER_PORT,
-                interface: vec!["loopback".into()],
                 listen_address: vec![Ipv4Addr::LOCALHOST.to_string()],
                 nonwildcard: "1".into(),
                 localuse: "0".into(),
                 leasefile: dnsmasq_leasefile("wan_resolver"),
+                dhcpscript: crate::device_ident::FINGERPRINT_SCRIPT_PATH.to_string(),
             },
             Some(WAN_RESOLVER_DNSMASQ),
         )?;
@@ -720,11 +720,13 @@ pub(crate) const DNS_FORWARDING_CONFIGS: &[&str] =
 #[uci(ty = "dnsmasq")]
 struct WanResolver {
     port: u16,
-    interface: Vec<String>,
+    /// Naming loopback as the interface instead also takes its other addresses.
     listen_address: Vec<String>,
     nonwildcard: String,
     localuse: String,
     leasefile: String,
+    /// `device_ident` adds this to every instance that lacks it.
+    dhcpscript: String,
 }
 
 pub async fn heal_dns_forwarding<C: CtrlContext>(ctx: C) -> Result<(), Error> {
