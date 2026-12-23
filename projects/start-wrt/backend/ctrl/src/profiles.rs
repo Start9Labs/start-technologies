@@ -668,9 +668,9 @@ fn owned_name(interface: &str, role: &str) -> String {
     format!("{}{role}", owned_prefix(interface))
 }
 
-/// The Admin profile's zone alone reaches every router service.
-fn zone_input(owns_lan: bool) -> FirewallTarget {
-    if owns_lan {
+/// The input policy of a zone, by whether its profile manages the router.
+fn zone_input(manages_router: bool) -> FirewallTarget {
+    if manages_router {
         FirewallTarget::ACCEPT
     } else {
         FirewallTarget::REJECT
@@ -718,6 +718,7 @@ fn router_service_rules(
 
 /// Gives each profile's zone its input policy and router service rules.
 /// A zone input other than `ACCEPT` is a later choice and stays.
+/// Call it through [`crate::admin_access`], which owns when this applies.
 pub(crate) fn restrict_router_access(cfgs: &mut Configs) -> Result<bool, Error> {
     let mut profiles = Vec::new();
     for section in &cfgs["startwrt"].sections {
@@ -1125,6 +1126,7 @@ pub async fn delete<C: CtrlContext>(
                     crate::dns_inject::permission_changed();
                     reload_system_and_wifi().await?;
                 }
+                crate::admin_access::settle(&ctx.uci_root(), ctx.effectful()).await;
                 // Regenerate schedule crontab to remove deleted profile's entries
                 if let Err(e) = regenerate_schedule_crontab(&ctx).await {
                     tracing::error!(
@@ -1368,7 +1370,10 @@ pub async fn list<C: CtrlContext>(ctx: C) -> Result<Vec<ProfileId>, Error> {
 }
 
 /// The VLAN tags of every profile on record.
-fn profile_vlans(ctx: &impl CtrlContext, cfgs: &Configs) -> Result<BTreeSet<u16>, Error> {
+pub(crate) fn profile_vlans(
+    ctx: &impl CtrlContext,
+    cfgs: &Configs,
+) -> Result<BTreeSet<u16>, Error> {
     Ok(list_config(ctx.clone(), cfgs)?
         .into_iter()
         .map(|id| id.vlan_tag)
@@ -2365,10 +2370,12 @@ fn rewrite_firewall(
             let removed = cfgs["firewall"].sections.remove(index);
             assert!(removed.ty() == FirewallZone::TY);
         }
+        let input =
+            zone_input(profile.owns_lan || crate::admin_access::awaits_admin(&cfgs["startwrt"]));
         cfgs["firewall"].append(
             &FirewallZone {
                 name: this_zone_name.clone(),
-                input: zone_input(profile.owns_lan),
+                input,
                 output: FirewallTarget::ACCEPT,
                 forward: FirewallTarget::ACCEPT,
                 network: vec![profile.id.interface.clone()],
@@ -3559,8 +3566,8 @@ pub async fn bootstrap_admin_profile(uci_root: impl AsRef<Path>) -> Result<(), E
     if cfgs["startwrt"].sections.iter().any(owns_admin_lan) {
         return Ok(());
     }
-    let network = parse_all(uci_root, &arena, &["network"]).await?;
-    let tagged_lan = lan_vlan(&network["network"], DEFAULT_LAN_BRIDGE);
+    cfgs.extend(parse_all(uci_root, &arena, &["network", "wireless"]).await?);
+    let tagged_lan = lan_vlan(&cfgs["network"], DEFAULT_LAN_BRIDGE);
     if tagged_lan.is_some() {
         crate::trunk::initialize_without_delegation(&mut cfgs["startwrt"], DEFAULT_LAN_BRIDGE)?;
     }
@@ -3572,6 +3579,10 @@ pub async fn bootstrap_admin_profile(uci_root: impl AsRef<Path>) -> Result<(), E
     };
     cfgs["startwrt"].append(&admin, Some(crate::lan::LAN_INTERFACE))?;
     cfgs["startwrt"].append(&UciPreferences::default(), Some("preferences"))?;
+    crate::admin_access::await_unless_assigned(&mut cfgs)?;
+    for name in ["network", "wireless"] {
+        cfgs.remove(name);
+    }
     dump_all(uci_root, cfgs).await?;
     Ok(())
 }

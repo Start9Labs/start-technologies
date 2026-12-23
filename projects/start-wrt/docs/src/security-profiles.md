@@ -17,6 +17,8 @@ You do not need to configure any of these individually. When you create a profil
 
 Only devices on the Admin profile can manage the router: open its web interface or connect over [SSH](ssh.md). Devices on other profiles still get addresses and DNS from the router and can use [automatic port forwarding](published-ports.md#automatic-port-forwarding) with permission. At the router's public address, they can reach hostname routes and Inbound VPNs; [published ports](published-ports.md#reaching-a-published-port-from-your-own-network) follow their own access rules.
 
+At least one Wi-Fi password or Ethernet port must belong to Admin, so that you always have a way to manage the router. StartWRT refuses a change that would remove the last one, including turning Wi-Fi off when the Admin password is the only way in. An Inbound VPN or a port set to **Managed switch** does not count. If your router has neither when you upgrade to a version with this rule, or when you [install StartWRT on OpenWrt](installing-openwrt.md) with a LAN that reaches every port as a tagged VLAN, every profile can still manage it, and a notice at the top of each page asks you to assign one. As soon as you do, only Admin devices can manage the router.
+
 ## How Devices Get Profiles
 
 A device's Security Profile is determined by its **point of entry** — how it connects to the network:

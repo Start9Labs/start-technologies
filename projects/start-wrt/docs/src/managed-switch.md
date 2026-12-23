@@ -62,7 +62,7 @@ Other brands ask for the same three things on their VLAN pages: which VLANs a po
 
 ## The Router Side
 
-1. Navigate to `Points of Entry > Ethernet` and choose **Delegate** for the port the switch will use. Read the confirmation and choose **Delegate** again. Nothing is connected to the port yet, so this changes nothing for your devices.
+1. Navigate to `Points of Entry > Ethernet` and choose **Delegate** for the port the switch will use. Read the confirmation and choose **Delegate** again. Nothing is connected to the port yet, so this changes nothing for your devices. StartWRT refuses if the port is the last way into Admin: first assign another router port to Admin or add an Admin [Wi-Fi password](wifi.md).
 
 1. StartWRT lists each profile's VLAN ID, and the port now shows **Managed switch**. Its **VLAN IDs** button shows the list again. Admin is normally VLAN 1. These numbers go into your plan in the next section.
 

@@ -232,6 +232,8 @@ struct SystemInfoResponse {
     remote_access: String,  // wire: `remoteAccess`; "never" (default) | "behind-nat" | "always"
     timezone: String,  // IANA timezone name (e.g. "America/New_York")
     image_install: bool,  // wire: `imageInstall`; true only on a StartWRT firmware image
+    awaits_admin: bool,  // wire: `awaitsAdmin`; true while every profile can manage the router because
+                         // no Wi-Fi password or Ethernet port is assigned directly to Admin
 }
 ```
 
@@ -877,7 +879,11 @@ struct EthernetSetResult {
 // the switch gives them); a trunk returning to a profile is, and the preview
 // places each device behind it in the VLAN the switch tagged it with.
 // Errors: `InvalidTrunkPort` (1027) for a trunk with a profile, on the WAN
-// port, or on a USB port.
+// port, or on a USB port. `AdminAccessRequired` (1029) for a layout that leaves
+// Admin without the last Wi-Fi password or untagged port it had; a password
+// counts only while its radio is enabled, and a trunk never counts. The first
+// such assignment on a router awaiting one (`system.info`'s `awaitsAdmin`)
+// limits router management to Admin.
 ```
 
 Note: `ProfileId` and `ProfileIdOpt` are shared types defined at the top of the contract.
@@ -892,7 +898,8 @@ struct RemoveUsbPortRequest {
 }
 // Response: null
 // Backend: fails with InvalidValue while a network device is plugged into the
-// port, NotFound for an unrecorded port. Otherwise takes the port off the LAN
+// port, NotFound for an unrecorded port, AdminAccessRequired for the last way
+// into Admin (see ethernet.set). Otherwise takes the port off the LAN
 // bridge and its VLAN, deletes `startwrt.usb_eth<N>` and the port's veth and
 // bridge, then reloads network + firewall.
 ```
@@ -1870,6 +1877,9 @@ struct WifiSetResult {
 }
 // A router without a radio refuses every request, preview included, with
 // `InvalidRequest` before anything is written.
+// Removing the last way into Admin, by its password or by turning Wi-Fi off,
+// fails with `AdminAccessRequired`; adding the first limits router management
+// to Admin (see ethernet.set).
 // Backend: a profile losing its last WiFi password is "vacated"; its WiFi devices
 // (matched by current profile, since per-SSID mapping isn't available) move off
 // that subnet. A preview applies nothing and returns those with a reservation or

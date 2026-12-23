@@ -63,7 +63,8 @@ async fn admits_ipv4_routed<R: Future<Output = Option<String>>>(
 ) -> Result<bool, Error> {
     let networks = PeerNetworks::read(ctx).await?;
     // The stock firewall governs unadopted installs without profiles.
-    if guest_mode.load(Ordering::Relaxed) && !networks.has_profile_config {
+    let unadopted = guest_mode.load(Ordering::Relaxed) && !networks.has_profile_config;
+    if unadopted || networks.awaits_admin {
         return Ok(true);
     }
     // Configured non-Admin subnets stay blocked during bridge changes.

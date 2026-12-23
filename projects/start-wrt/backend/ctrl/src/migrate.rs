@@ -250,7 +250,7 @@ impl Migration {
                 "remove routes left behind by deleted Security Profiles"
             }
             Migration::RestrictProfileRouterAccess => {
-                "let only Admin devices open the web interface or connect over SSH"
+                "let only Admin devices manage the router once Admin has a Wi-Fi password or Ethernet port"
             }
         }
     }
@@ -783,8 +783,10 @@ async fn remove_orphaned_profile_routing(root: &Path) -> Result<(), Error> {
 
 async fn restrict_profile_router_access(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
-    let mut cfgs = parse_all(uci_root(root), &arena, &["firewall", "startwrt"]).await?;
-    if crate::profiles::restrict_router_access(&mut cfgs)? {
+    let mut cfgs = parse_all(uci_root(root), &arena, crate::admin_access::CONFIGS).await?;
+    if crate::admin_access::restrict_or_await(&mut cfgs)? {
+        cfgs.remove("network");
+        cfgs.remove("wireless");
         dump_all(uci_root(root), cfgs).await?;
     }
     Ok(())
@@ -1149,6 +1151,17 @@ config forwarding
 \toption dest 'vlan_guest'
 ";
 
+    const ADMIN_PORT_NETWORK: &str = "\
+config device
+\toption name 'br-lan'
+\toption type 'bridge'
+\tlist ports 'eth0'
+
+config interface 'lan'
+\toption device 'br-lan'
+\toption proto 'static'
+";
+
     fn current() -> String {
         format!("{}\n", MIGRATIONS.len())
     }
@@ -1165,6 +1178,7 @@ config forwarding
     async fn completed_remote_access_migration_still_splits_automatic_transports() {
         let dir = router(Some("16\n"), true);
         write(&dir, "etc/config/startwrt", &preferences(Some("always")));
+        write(&dir, "etc/config/network", ADMIN_PORT_NETWORK);
         write(
             &dir,
             "etc/config/firewall",
@@ -1951,6 +1965,7 @@ config rule 'wg_server'
             let dir = router(Some(&pending(Migration::TurnOffRemoteAccess)), true);
             write(&dir, "etc/config/startwrt", &stored);
             write(&dir, "etc/config/firewall", REMOTE_ACCESS_FIREWALL);
+            write(&dir, "etc/config/network", ADMIN_PORT_NETWORK);
             run(dir.path()).await.unwrap();
             assert_eq!(record(&dir), current());
 
@@ -1974,6 +1989,7 @@ config rule 'wg_server'
             let dir = router(Some(&pending(Migration::TurnOffRemoteAccess)), true);
             write(&dir, "etc/config/startwrt", &preferences(Some(mode)));
             write(&dir, "etc/config/firewall", REMOTE_ACCESS_FIREWALL);
+            write(&dir, "etc/config/network", ADMIN_PORT_NETWORK);
             run(dir.path()).await.unwrap();
             assert_eq!(read(&dir, "etc/config/startwrt"), preferences(Some(mode)));
             assert_eq!(read(&dir, "etc/config/firewall"), REMOTE_ACCESS_FIREWALL);

@@ -1465,6 +1465,11 @@ export const SystemInfoResponse: z.ZodObject<{
    * A StartWRT firmware image, which firmware updates and factory reset act on.
    */
   imageInstall: z.ZodBoolean
+  /**
+   * Every profile manages the router until a Wi-Fi password or Ethernet port
+   * is assigned to Admin.
+   */
+  awaitsAdmin: z.ZodBoolean
 }> = /* @__PURE__ */ object({
   version: z.string(),
   gitHash: z.string(),
@@ -1479,6 +1484,14 @@ export const SystemInfoResponse: z.ZodObject<{
   imageInstall: z.boolean().meta({
     description:
       'A StartWRT firmware image, which firmware updates and factory reset act on.',
+  }),
+  /**
+   * Every profile manages the router until a Wi-Fi password or Ethernet port
+   * is assigned to Admin.
+   */
+  awaitsAdmin: z.boolean().meta({
+    description:
+      'Every profile manages the router until a Wi-Fi password or Ethernet port\nis assigned to Admin.',
   }),
 }).meta({
   id: 'SystemInfoResponse',

@@ -628,4 +628,6 @@ export default {
   678: 'Potwierdzenie zmienia adres LAN, więc to połączenie zostanie przerwane. Potem połącz się ponownie z siecią i otwórz poniższy adres.',
   679: 'Router nie dokończył wprowadzania zmian. Sprawdź je ponownie, a następnie potwierdź.',
   680: 'Nie wykryto radia Wi-Fi',
+  681: 'Do profilu Admin nie przypisano żadnego hasła Wi-Fi ani portu Ethernet, więc każde urządzenie w sieci może otworzyć ten interfejs.',
+  682: 'Dodaj hasło Wi-Fi dla profilu Admin lub przypisz mu port Ethernet. Od tej chwili tylko urządzenia z profilu Admin będą mogły zarządzać routerem.',
 } satisfies i18n

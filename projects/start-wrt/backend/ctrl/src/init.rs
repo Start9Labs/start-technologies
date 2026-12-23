@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use uciedit::openwrt::{WifiDevice, WifiDynamicVlan, WifiInterface, WifiMode};
 use uciedit::Arena;
 
@@ -74,6 +76,8 @@ pub async fn set_wifi_password(manual: bool) -> Result<(), Error> {
     if let Err(e) = crate::wifi::reload_wifi("/etc/config", crate::wifi::WifiReload::Reload).await {
         tracing::warn!("WiFi reload failed: {e}");
     }
+
+    crate::admin_access::settle(Path::new("/etc/config"), true).await;
 
     println!("WiFi AP is now active.");
     Ok(())

@@ -54,6 +54,9 @@ struct SystemInfoResponse {
     timezone: String,
     /// A StartWRT firmware image, which firmware updates and factory reset act on.
     image_install: bool,
+    /// Every profile manages the router until a Wi-Fi password or Ethernet port
+    /// is assigned to Admin.
+    awaits_admin: bool,
 }
 rpc_toolkit::reflect_ts!(SystemInfoResponse);
 
@@ -114,6 +117,7 @@ async fn info<C: CtrlContext>(ctx: C) -> Result<SystemInfoResponse, Error> {
         remote_access: prefs.remote_access,
         timezone,
         image_install: crate::adopt::is_image_install(),
+        awaits_admin: crate::admin_access::awaits_admin(&cfgs["startwrt"]),
     })
 }
 

@@ -64,6 +64,7 @@ pub enum ErrorKind {
     VpnDisabled = 1026,
     InvalidTrunkPort = 1027,
     ReservedVlanTag = 1028,
+    AdminAccessRequired = 1029,
 }
 
 impl From<Error> for startos::Error {
@@ -136,6 +137,7 @@ impl ErrorKind {
             VpnDisabled => "Outbound VPN Disabled",
             InvalidTrunkPort => "Invalid Trunk Port",
             ReservedVlanTag => "Reserved VLAN Tag",
+            AdminAccessRequired => "Admin Access Required",
         }
     }
 }

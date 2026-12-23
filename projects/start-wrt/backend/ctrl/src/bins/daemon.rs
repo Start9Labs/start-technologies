@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -178,6 +179,7 @@ async fn reconcile_at_boot<C: CtrlContext + Clone>(ctx: &C) {
     if let Err(e) = crate::profiles::bootstrap_admin_profile("/etc/config").await {
         tracing::error!("Admin profile bootstrap failed: {e}");
     }
+    crate::admin_access::settle(Path::new("/etc/config"), true).await;
     // Must follow bootstrap_admin_profile: the heal enumerates profiles from
     // the `startwrt` config, so the admin profile has to be registered first.
     if let Err(e) = crate::profiles::heal_ipv6_state("/etc/config").await {

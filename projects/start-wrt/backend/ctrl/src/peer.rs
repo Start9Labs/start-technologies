@@ -35,6 +35,7 @@ impl Network<'_> {
 pub(crate) struct PeerNetworks {
     pub(crate) profiles: Vec<ProfileNetwork>,
     pub(crate) has_profile_config: bool,
+    pub(crate) awaits_admin: bool,
     vpn_servers: Vec<UciVpnServer>,
     wan_device: Option<String>,
 }
@@ -63,6 +64,7 @@ impl PeerNetworks {
         Ok(Self {
             profiles: profile_networks(cfgs, &lookup),
             has_profile_config,
+            awaits_admin: crate::admin_access::awaits_admin(&cfgs["startwrt"]),
             vpn_servers,
             wan_device,
         })

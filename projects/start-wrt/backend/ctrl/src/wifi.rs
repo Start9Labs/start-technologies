@@ -1298,6 +1298,7 @@ pub async fn set<C: CtrlContext>(
         )
         .await?;
         require_radio(has_radio(&cfgs))?;
+        let had_direct_admin = crate::admin_access::has_direct_admin(&cfgs)?;
         let lookup = profiles::Lookup::parse(ctx.clone(), &cfgs)?;
         let country_changed = find_relevant(&cfgs)?
             .iter()
@@ -1404,7 +1405,9 @@ pub async fn set<C: CtrlContext>(
             );
             return Err(err);
         }
-        let restart = match set_config(&ctx, &mut cfgs, &wifi, &lookup) {
+        let restart = match set_config(&ctx, &mut cfgs, &wifi, &lookup).and_then(|restart| {
+            crate::admin_access::check(had_direct_admin, &cfgs).map(|()| restart)
+        }) {
             Err(Error {
                 kind: ErrorKind::CorruptedWifi,
                 ..
@@ -1481,6 +1484,7 @@ pub async fn set<C: CtrlContext>(
                         }
                     }
                 }
+                crate::admin_access::settle(&ctx.uci_root(), ctx.effectful()).await;
                 match restart {
                     WifiRestart::Full => {
                         crate::activity::log(

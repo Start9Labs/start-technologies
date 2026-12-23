@@ -422,8 +422,10 @@ pub async fn remove(sys: &Sys, uci_root: &Path, port: &str, effectful: bool) -> 
     let mut retries = 4;
     loop {
         let arena = Arena::new();
-        let mut cfgs = parse_all(uci_root, &arena, &["network", "startwrt"]).await?;
+        let mut cfgs = parse_all(uci_root, &arena, crate::admin_access::CONFIGS).await?;
+        let had_direct_admin = crate::admin_access::has_direct_admin(&cfgs)?;
         remove_config(&mut cfgs, port)?;
+        crate::admin_access::check(had_direct_admin, &cfgs)?;
         match dump_all(uci_root, cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => retries -= 1,
             Err(e) => return Err(e.into()),
@@ -609,6 +611,7 @@ async fn handle(sys: &Sys, uci_root: &Path, ifname: &str) -> Result<(), Error> {
             None,
         );
     }
+    crate::admin_access::settle(uci_root, true).await;
     Ok(())
 }
 

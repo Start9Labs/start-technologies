@@ -3,6 +3,7 @@ pub mod invoke;
 pub mod prelude;
 
 pub mod activity;
+mod admin_access;
 pub mod adopt;
 pub mod auth;
 pub mod backup;
