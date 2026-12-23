@@ -2,11 +2,12 @@
 #
 # Publish .deb files to an S3-hosted apt repository.
 #
-# Usage: publish-deb.sh <deb-file-or-directory> [<deb-file-or-directory> ...]
+# Usage: publish.sh <deb-file-or-directory> [<deb-file-or-directory> ...]
 #
 # Environment variables:
 #   GPG_PRIVATE_KEY  - Armored GPG private key (imported if set)
-#   GPG_KEY_ID       - GPG key ID for signing
+#   GPG_KEY_ID       - Primary key that signs, or a (sub)key spelled with a
+#                      trailing "!" to sign with exactly that key
 #   S3_ACCESS_KEY    - S3 access key
 #   S3_SECRET_KEY    - S3 secret key
 #   S3_ENDPOINT      - S3 endpoint (default: https://nyc3.digitaloceanspaces.com)
@@ -29,7 +30,6 @@ ENDPOINT="${S3_ENDPOINT:-https://nyc3.digitaloceanspaces.com}"
 GPG_KEY_ID="${GPG_KEY_ID:-5259ADFC2D63C217}"
 SUITE="${SUITE:-stable}"
 COMPONENT="${COMPONENT:-main}"
-REPO_DIR="$(mktemp -d)"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 case "$SUITE" in
@@ -58,19 +58,15 @@ else
     POOL_ROOT="pool-${SUITE}"
 fi
 
-cleanup() {
-    rm -rf "$REPO_DIR"
-}
-trap cleanup EXIT
+REPO_DIR="$(mktemp -d)"
+trap 'rm -rf "$REPO_DIR"' EXIT
 
-# Import GPG key if provided
 if [ -n "$GPG_PRIVATE_KEY" ]; then
     echo "$GPG_PRIVATE_KEY" | gpg --batch --import 2>/dev/null
 fi
 
-# Configure s3cmd
 if [ -n "$S3_ACCESS_KEY" ] && [ -n "$S3_SECRET_KEY" ]; then
-    S3CMD_CONFIG="$(mktemp)"
+    S3CMD_CONFIG="$(mktemp "$REPO_DIR/s3cmd.XXXXXX")"
     cat > "$S3CMD_CONFIG" <<EOF
 [default]
 access_key = ${S3_ACCESS_KEY}
@@ -83,8 +79,6 @@ EOF
         s3cmd -c "$S3CMD_CONFIG" "$@"
     }
 else
-    # Fall back to default ~/.s3cfg
-    S3CMD_CONFIG=""
     s3() {
         s3cmd "$@"
     }
@@ -251,17 +245,37 @@ done
 )
 echo "Generated Release file"
 
-# Sign if GPG key is available
-if [ -n "$GPG_KEY_ID" ]; then
-    (
-        cd "$REPO_DIR/dists/${SUITE}"
-        gpg --default-key "$GPG_KEY_ID" --batch --yes --detach-sign -o Release.gpg Release
-        gpg --default-key "$GPG_KEY_ID" --batch --yes --clearsign -o InRelease Release
-    )
-    echo "Signed Release file with key ${GPG_KEY_ID}"
-else
-    echo "Warning: GPG_KEY_ID not set, Release file is unsigned" >&2
-fi
+# GnuPG requires an exact selector to pin the primary key.
+signing_key() {
+    case "$1" in
+        *!) printf '%s\n' "$1" ;;
+        *) gpg --no-options --batch --with-colons --list-secret-keys -- "$1" |
+            awk -F: '$1 == "fpr" { print $10 "!"; exit }' ;;
+    esac
+}
+
+sign_release() {
+    local dist="$1" key
+    key=$(signing_key "$GPG_KEY_ID")
+    if [ -z "$key" ]; then
+        echo "Refusing to publish: no secret key matches GPG_KEY_ID ${GPG_KEY_ID}" >&2
+        return 1
+    fi
+
+    local args=(--no-options --batch --yes --local-user "$key")
+    if ! gpg "${args[@]}" --detach-sign -o "$dist/Release.gpg" "$dist/Release" ||
+        ! gpg "${args[@]}" --clearsign -o "$dist/InRelease" "$dist/Release"; then
+        echo "Refusing to publish: cannot sign the ${SUITE} Release with ${key}" >&2
+        return 1
+    fi
+    if ! "$REPO_ROOT/debian/verify-release.sh" "$KEYRING" "$dist/InRelease" /dev/null; then
+        echo "Refusing to publish: ${KEYRING} does not verify the new ${SUITE} InRelease" >&2
+        return 1
+    fi
+    echo "Signed Release file with key ${key}"
+}
+
+sign_release "$REPO_DIR/dists/${SUITE}"
 
 # Upload to S3, one prefix at a time so --delete-removed can only ever prune
 # within this suite. --delete-after keeps that pruning from running before the
@@ -274,5 +288,4 @@ s3 sync --acl-public --no-mime-magic --delete-removed --delete-after \
 s3 sync --acl-public --no-mime-magic --delete-removed --delete-after \
     "$REPO_DIR/dists/${SUITE}/" "s3://${BUCKET}/dists/${SUITE}/"
 
-[ -n "$S3CMD_CONFIG" ] && rm -f "$S3CMD_CONFIG"
 echo "Done."
