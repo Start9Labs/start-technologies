@@ -1273,14 +1273,11 @@ pub async fn set<C: CtrlContext>(
         }
     }
 
-    if preview {
-        let leaving_profile = if ctx.effectful() {
-            wifi_devices_leaving_profile(&ctx, &wifi).await?
-        } else {
-            Vec::new()
-        };
-        return Ok(WifiSetResult { leaving_profile });
-    }
+    let leaving_profile = if preview && ctx.effectful() {
+        wifi_devices_leaving_profile(&ctx, &wifi).await?
+    } else {
+        Vec::new()
+    };
 
     let bands = if ctx.effectful() {
         Some(band_channels(&iw_channels().await?))
@@ -1379,15 +1376,7 @@ pub async fn set<C: CtrlContext>(
                 ));
             }
         }
-        if auto_enable_radios_on_first_admin_password(&mut wifi, &cfgs)? {
-            crate::activity::log(
-                "wifi",
-                "auto-enabled-radios",
-                true,
-                "Auto-enabled radios for first admin password",
-                None,
-            );
-        }
+        let auto_enabled_radios = auto_enable_radios_on_first_admin_password(&mut wifi, &cfgs)?;
         let width_check = if country_changed {
             check_country_change_widths(&cfgs, &wifi.radios)
         } else if let Some(bands) = &bands {
@@ -1405,30 +1394,11 @@ pub async fn set<C: CtrlContext>(
             );
             return Err(err);
         }
-        let restart = match set_config(&ctx, &mut cfgs, &wifi, &lookup).and_then(|restart| {
-            crate::admin_access::check(had_direct_admin, &cfgs).map(|()| restart)
-        }) {
-            Err(Error {
-                kind: ErrorKind::CorruptedWifi,
-                ..
-            }) if ctx.effectful() => {
-                // try recreating the config from scratch — drop arena before await
-                let _ = tokio::fs::remove_file(ctx.uci_root().join("wireless")).await;
-                drop(cfgs);
-                drop(arena);
-                crate::run_quiet_async(tokio::process::Command::new("wifi").arg("config"))
-                    .await
-                    .map_err(|e| Error::new(eyre!("wifi config: {e}"), ErrorKind::Filesystem))?;
-                crate::activity::log(
-                    "wifi",
-                    "recovered",
-                    true,
-                    "Recovered corrupted WiFi config (auto-regenerated)",
-                    None,
-                );
-                continue;
-            }
-            Err(err) => {
+        let restart = set_config(&ctx, &mut cfgs, &wifi, &lookup)
+            .and_then(|restart| {
+                crate::admin_access::check(had_direct_admin, &cfgs).map(|()| restart)
+            })
+            .inspect_err(|err| {
                 crate::activity::log(
                     "wifi",
                     "updated",
@@ -1436,10 +1406,10 @@ pub async fn set<C: CtrlContext>(
                     "Failed to update WiFi settings",
                     Some(&err.to_string()),
                 );
-                return Err(err);
-            }
-            Ok(v) => v,
-        };
+            })?;
+        if preview {
+            return Ok(WifiSetResult { leaving_profile });
+        }
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
         match dump_result {
@@ -1458,6 +1428,15 @@ pub async fn set<C: CtrlContext>(
                 return Err(err.into());
             }
             Ok(()) => {
+                if auto_enabled_radios {
+                    crate::activity::log(
+                        "wifi",
+                        "auto-enabled-radios",
+                        true,
+                        "Auto-enabled radios for first admin password",
+                        None,
+                    );
+                }
                 if ctx.effectful() {
                     if country_changed {
                         // Blackouts defer Wi-Fi reloads, not regulatory-domain changes.
@@ -3600,6 +3579,112 @@ config wifi-iface 'default_radio1'
 
         let err = set(ctx, DeserializeStdin(wifi)).await.unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidValue);
+    }
+
+    #[tokio::test]
+    async fn preview_refuses_what_set_refuses_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_test_configs(dir.path());
+        write_wireless_config_with_htmode(dir.path(), "HT20", "NOHT");
+        let before = std::fs::read_to_string(dir.path().join("wireless")).unwrap();
+        let preview = |passwords: &[&str], radios| {
+            super::set(
+                ctx.clone(),
+                DeserializeStdin(super::WifiSetRequest {
+                    wifi: Wifi {
+                        ssid: "Renamed".into(),
+                        broadcast_separately: false,
+                        country: None,
+                        radios,
+                        passwords: passwords
+                            .iter()
+                            .enumerate()
+                            .map(|(i, password)| Password {
+                                label: format!("Password {i}"),
+                                profile: None,
+                                password: password.to_string(),
+                            })
+                            .collect(),
+                    },
+                    preview: true,
+                }),
+            )
+        };
+
+        let err = preview(&["short"], make_dual_radios()).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidValue);
+        let err = preview(&["adminpass1", "adminpass1"], make_dual_radios())
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::DuplicatePassword);
+        let mut radios = make_dual_radios();
+        radios.get_mut("default_radio1").unwrap().width = Some(40);
+        let err = preview(&["adminpass1"], radios).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidValue);
+
+        let result = preview(&["adminpass2"], make_dual_radios()).await.unwrap();
+        assert!(result.leaving_profile.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("wireless")).unwrap(),
+            before
+        );
+    }
+
+    async fn activity_after(id: i64) -> Vec<crate::activity::ActivityEntry> {
+        let params = crate::activity::ActivityListParams {
+            offset: None,
+            limit: Some(crate::activity::MAX_ENTRIES),
+        };
+        crate::activity::list(crate::ServerContext::default(), params)
+            .await
+            .unwrap()
+            .entries
+            .into_iter()
+            .filter(|e| e.id > id)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn auto_enabled_radios_is_logged_only_for_a_written_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_test_configs(dir.path());
+        write_wireless_config_unkeyed(dir.path());
+        let first_admin_password = |radios| Wifi {
+            ssid: "TestNet".into(),
+            broadcast_separately: false,
+            country: None,
+            radios,
+            passwords: BTreeSet::from([Password {
+                label: "Admin".into(),
+                profile: None,
+                password: "adminpass1".into(),
+            }]),
+        };
+        let auto_enabled = |entries: Vec<crate::activity::ActivityEntry>| {
+            entries
+                .iter()
+                .filter(|e| e.action == "auto-enabled-radios")
+                .count()
+        };
+        let start = activity_after(0).await.first().map_or(0, |e| e.id);
+
+        let mut radios = make_dual_radios_disabled();
+        radios.get_mut("default_radio1").unwrap().width = Some(40);
+        let err = set(ctx.clone(), DeserializeStdin(first_admin_password(radios)))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidValue);
+        assert_eq!(auto_enabled(activity_after(start).await), 0);
+
+        set(
+            ctx,
+            DeserializeStdin(first_admin_password(make_dual_radios_disabled())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(auto_enabled(activity_after(start).await), 1);
     }
 
     #[test]
