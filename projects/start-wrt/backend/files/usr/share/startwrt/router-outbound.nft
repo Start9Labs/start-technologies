@@ -2,13 +2,12 @@
 # VPN is the system gateway. Marks the router's own connections and keeps them off
 # the WAN. The ip rules in `outbound.rs` send marked packets to the VPN.
 #
-# WireGuard's own packets keep the socket of the packet inside them. The interface
-# `fwmark` tells them apart.
-#
-# Group 453 is OpenWrt's `dnsmasq`, which SmartDNS also runs under. Both bind the
-# queries of a VPN to its interface, and their other queries belong to the WAN.
-#
-# DHCP and NTP do not use the system VPN fallback.
+# 0x100 marks the router's own traffic. 0x200 marks what must use the WAN's own
+# routes: WireGuard's packets, which keep the socket of the packet inside them and
+# get the mark from the interface `fwmark`; DHCP; NTP, which a tunnel needs before
+# it can come up; and SmartDNS, the only resolver that may ask the WAN's servers.
+# SmartDNS runs as root in OpenWrt's `dnsmasq` group (453), and dnsmasq itself
+# as that group's user.
 
 chain startwrt_router_outbound {
 	type route hook output priority mangle; policy accept;
@@ -19,13 +18,12 @@ chain startwrt_router_outbound {
 	ip daddr 127.0.0.0/8 drop
 	ct direction reply return
 	fib daddr type != unicast return
+	meta skuid 0 meta skgid 453 meta mark set 0x200 return
 	udp dport { 67, 123, 547 } meta mark set 0x200 return
 	oifname "wg_*" return
-	ip daddr @router_outbound_local return
+	ip daddr @router_outbound_local oifname != { $wan_devices, "startwrt-none" } return
 
-	meta skgid 453 return
 	meta skuid >= 0 ct mark set ct mark or 0x100
-
 	ct mark and 0x100 == 0x100 meta mark set meta mark or 0x100
 }
 

@@ -561,7 +561,7 @@ fn owns_router_upstream(server: &str) -> bool {
     [
         dns::SMARTDNS_SYSTEM_PORT,
         dns::SMARTDNS_ROUTER_PORT,
-        dns::WAN_RESOLVER_PORT,
+        dns::SMARTDNS_WAN_PORT,
     ]
     .iter()
     .any(|port| upstream == dns::loopback_upstream(*port))
@@ -570,84 +570,38 @@ fn owns_router_upstream(server: &str) -> bool {
         })
 }
 
-/// The `server` entries of the router's own instance that StartWRT did not write.
-/// A `serversfile` counts as one.
-pub(crate) fn stock_dns_forwarders(cfgs: &Configs) -> Vec<String> {
-    let Some(section) = cfgs["dhcp"].sections.iter().find(|s| is_main_dnsmasq(s)) else {
-        return Vec::new();
-    };
-    let mut forwarders = section.words("server");
-    forwarders.retain(|server| !owns_router_upstream(server));
-    forwarders.extend(section.words("serversfile"));
-    forwarders
-}
-
-fn remove_wan_resolver(cfgs: &mut Configs) -> bool {
-    let before = cfgs["dhcp"].sections.len();
-    cfgs["dhcp"]
-        .sections
-        .retain(|section| section.name().as_deref() != Some(WAN_RESOLVER_DNSMASQ));
-    cfgs["dhcp"].sections.len() != before
-}
-
 fn remove_router_dns_forwarding(cfgs: &mut Configs) -> bool {
-    let resolver = remove_wan_resolver(cfgs);
-    let upstreams = main_dnsmasq(cfgs)
-        .is_some_and(|section| remove_smartdns_servers(section, owns_router_upstream));
-    resolver || upstreams
+    main_dnsmasq(cfgs).is_some_and(|section| remove_smartdns_servers(section, owns_router_upstream))
 }
 
-/// Router upstreams and the ISP listener needed by their WAN exceptions.
-fn router_upstreams(cfgs: &Configs) -> (Vec<String>, Option<WanResolver>) {
+/// The `server` entries that carry the router's own lookups. Empty leaves it on
+/// the ISP's resolvers.
+fn router_upstreams(cfgs: &Configs) -> Vec<String> {
     let system = outbound::system(&cfgs["startwrt"]);
+    let wan = dns::loopback_upstream(dns::wan_dns_port(cfgs));
     let mut upstreams = match dns::outbound_dns(cfgs, &system.gateway, &system.dns) {
-        dns::ProfileDns::Isp => return (Vec::new(), None),
-        dns::ProfileDns::System => {
-            return (
-                vec![dns::loopback_upstream(dns::SMARTDNS_SYSTEM_PORT)],
-                None,
-            );
-        }
+        dns::ProfileDns::Isp => return Vec::new(),
+        dns::ProfileDns::System => return vec![wan],
         dns::ProfileDns::Group { .. } => vec![dns::loopback_upstream(dns::SMARTDNS_ROUTER_PORT)],
         dns::ProfileDns::Vpn { servers, via } => dns::vpn_upstreams(&servers, &via),
     };
-    // Time and direct VPN bootstrap use WAN DNS regardless of router Static DNS.
-    let names = outbound::wan_resolved_names(cfgs);
-    if names.is_empty() {
-        return (upstreams, None);
-    }
-    let resolver = dns::get_system_dns_servers(cfgs)
-        .is_empty()
-        .then(|| WanResolver {
-            port: dns::WAN_RESOLVER_PORT,
-            listen_address: vec![Ipv4Addr::LOCALHOST.to_string()],
-            nonwildcard: "1".into(),
-            localuse: "0".into(),
-            rebind_protection: "0".into(),
-            leasefile: dnsmasq_leasefile("wan_resolver"),
-            dhcpscript: crate::device_ident::FINGERPRINT_SCRIPT_PATH.to_string(),
-        });
-    let bootstrap_port = resolver
-        .as_ref()
-        .map_or(dns::SMARTDNS_SYSTEM_PORT, |r| r.port);
-    let bootstrap = dns::loopback_upstream(bootstrap_port);
-    upstreams.extend(names.into_iter().map(|name| format!("/{name}/{bootstrap}")));
-    (upstreams, resolver)
+    upstreams.extend(
+        outbound::wan_resolved_names(cfgs)
+            .into_iter()
+            .map(|name| format!("/{name}/{wan}")),
+    );
+    upstreams
 }
 
-fn rewrite_router_dns_forwarding(cfgs: &mut Configs) -> Result<(), Error> {
-    let (upstreams, resolver) = router_upstreams(cfgs);
-    remove_wan_resolver(cfgs);
-    if let Some(resolver) = resolver {
-        cfgs["dhcp"].append(&resolver, Some(WAN_RESOLVER_DNSMASQ))?;
-    }
+fn rewrite_router_dns_forwarding(cfgs: &mut Configs) {
+    let upstreams = router_upstreams(cfgs);
     let Some(section) = main_dnsmasq(cfgs) else {
-        return Ok(());
+        return;
     };
     let mut current = section.words("server");
     current.retain(|server| owns_router_upstream(server));
     if current == upstreams {
-        return Ok(());
+        return;
     }
     remove_smartdns_servers(section, owns_router_upstream);
     if !upstreams.is_empty() {
@@ -656,7 +610,6 @@ fn rewrite_router_dns_forwarding(cfgs: &mut Configs) -> Result<(), Error> {
         }
         section.set_option("noresolv", "1");
     }
-    Ok(())
 }
 
 /// Releases the router and profiles from StartWRT's SmartDNS service.
@@ -679,7 +632,7 @@ pub(crate) fn remove_smartdns_forwarding(cfgs: &mut Configs) -> bool {
 /// outbound settings, or an outbound VPN's server.
 /// `cfgs` must hold [`DNS_FORWARDING_CONFIGS`].
 pub(crate) fn rewrite_all_dns_forwarding(cfgs: &mut Configs) -> Result<(), Error> {
-    rewrite_router_dns_forwarding(cfgs)?;
+    rewrite_router_dns_forwarding(cfgs);
 
     // Collect all profiles first to avoid borrow issues
     let profiles: Vec<Profile> = cfgs["startwrt"]
@@ -726,21 +679,6 @@ pub(crate) fn rewrite_all_dns_forwarding(cfgs: &mut Configs) -> Result<(), Error
 
 pub(crate) const DNS_FORWARDING_CONFIGS: &[&str] =
     &["startwrt", "network", "dhcp", "firewall", "system"];
-
-#[derive(TypedSection)]
-#[uci(ty = "dnsmasq")]
-struct WanResolver {
-    port: u16,
-    /// Naming loopback as the interface instead also takes its other addresses.
-    listen_address: Vec<String>,
-    nonwildcard: String,
-    localuse: String,
-    /// The main dnsmasq applies its rebind policy to replies.
-    rebind_protection: String,
-    leasefile: String,
-    /// `device_ident` adds this to every instance that lacks it.
-    dhcpscript: String,
-}
 
 pub async fn heal_dns_forwarding<C: CtrlContext>(ctx: C) -> Result<(), Error> {
     let (changed, interfaces) = rewrite_dns_forwarding_at(&ctx.uci_root()).await?;
@@ -958,9 +896,6 @@ fn reconcile_owned<'a, T: TypedSection<'a>>(
 }
 
 const PROFILE_DNSMASQ_PREFIX: &str = "dns_";
-/// Answers the router's `wan_resolved_names` from the ISP's resolvers. Shares
-/// the profiles' prefix, and no profile interface can hold this name.
-const WAN_RESOLVER_DNSMASQ: &str = "dns_wan_resolver";
 
 pub(crate) fn dnsmasq_section_name(interface: &str) -> String {
     format!("{PROFILE_DNSMASQ_PREFIX}{interface}")
@@ -986,20 +921,25 @@ pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> R
         });
     }
 
-    let servers: Vec<String> = match profile_dns(cfgs, profile) {
+    let resolution = profile_dns(cfgs, profile);
+    let isp = resolution == dns::ProfileDns::Isp;
+    let servers: Vec<String> = match resolution {
         dns::ProfileDns::Group { .. } => vec![dns::loopback_upstream(dns::smartdns_port_for_vlan(
             profile.id.vlan_tag,
         ))],
         dns::ProfileDns::Vpn { servers, via } => dns::vpn_upstreams(&servers, &via),
-        dns::ProfileDns::System => vec![dns::loopback_upstream(dns::SMARTDNS_SYSTEM_PORT)],
+        dns::ProfileDns::System => vec![dns::loopback_upstream(dns::wan_dns_port(cfgs))],
+        // While a VPN is the system gateway, only SmartDNS may ask over the WAN.
+        dns::ProfileDns::Isp if outbound::system(&cfgs["startwrt"]).gateway != DEFAULT_WAN_ZONE => {
+            vec![dns::loopback_upstream(dns::SMARTDNS_WAN_PORT)]
+        }
         dns::ProfileDns::Isp => vec![],
     };
 
     // Every profile has its own instance: its addn-hosts file is where the
     // names of devices it can reach are served. With no `server` list and
     // `noresolv` unset it forwards to resolv.conf.auto like the main one.
-    let isp = servers.is_empty();
-    let noresolv = (!isp).then(|| "1".to_string());
+    let noresolv = (!servers.is_empty()).then(|| "1".to_string());
     // A custom or VPN resolver may answer with private addresses.
     let filter_private = Some(if isp { "1" } else { "0" }.to_string());
     let mut server = servers;

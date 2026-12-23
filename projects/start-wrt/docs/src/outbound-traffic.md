@@ -37,7 +37,7 @@ Update checks, update downloads, dynamic DNS updates, and anything else the rout
 A selected VPN is a kill switch. If it goes down, the traffic assigned to it stops instead of moving to your WAN. With the router on a VPN, update checks and downloads fail until the VPN is back or you select another gateway. The same applies to IPv6 when the VPN does not carry it.
 
 > [!NOTE]
-> On a router where you installed StartWRT over OpenWrt, DNS forwarders you had added to dnsmasq are kept. If one points outside your local networks, the router refuses to use a VPN as its gateway until you remove it, because those lookups would bypass the VPN.
+> On a router where you installed StartWRT over OpenWrt, DNS forwarders you had added to dnsmasq are kept. While the router uses a VPN, their queries go through it too.
 
 You cannot disable or delete a VPN while the router or a profile uses it. Select another gateway for them first.
 

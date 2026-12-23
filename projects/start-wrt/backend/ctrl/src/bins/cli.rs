@@ -66,6 +66,14 @@ pub fn main(args: VecDeque<OsString>) {
             }
             return;
         }
+        Some("refresh-dns") => {
+            let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
+            if let Err(e) = rt.block_on(crate::dns::heal_smartdns_conf("/etc/config")) {
+                eprintln!("refresh-dns failed: {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some("release-network") => {
             let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
             if let Err(e) = rt.block_on(crate::adopt::run_release_network()) {

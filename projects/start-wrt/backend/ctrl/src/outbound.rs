@@ -157,12 +157,10 @@ fn local_networks(cfgs: &Configs) -> Vec<(Ipv4Addr, u8)> {
 
 /// Removes generated policy, returning whether network and firewall changed.
 pub(crate) fn remove_router_policy(cfgs: &mut Configs) -> (bool, bool) {
-    let owned = |section: &Section<'_>| {
-        match (section.ty().as_ref(), section.name().as_deref()) {
-            ("include", Some(ROUTER_POLICY_PREFIX)) | ("ipset", Some(LOCAL_SET)) => true,
-            ("rule" | "rule6", Some(name)) => name.starts_with(ROUTER_POLICY_PREFIX),
-            _ => false,
-        }
+    let owned = |section: &Section<'_>| match (section.ty().as_ref(), section.name().as_deref()) {
+        ("include", Some(ROUTER_POLICY_PREFIX)) | ("ipset", Some(LOCAL_SET)) => true,
+        ("rule" | "rule6", Some(name)) => name.starts_with(ROUTER_POLICY_PREFIX),
+        _ => false,
     };
     let mut remove = |name: &str| {
         let sections = &mut cfgs[name].sections;
@@ -173,15 +171,8 @@ pub(crate) fn remove_router_policy(cfgs: &mut Configs) -> (bool, bool) {
     (remove("network"), remove("firewall"))
 }
 
-/// Sends the router's own connections to the selected VPN.
-/// The firewall holds them off WAN without the policy routes.
-pub(crate) fn rewrite_router_policy(cfgs: &mut Configs) -> Result<(), Error> {
-    remove_router_policy(cfgs);
-    let gateway = system(&cfgs["startwrt"]).gateway;
-    if gateway == DEFAULT_WAN_ZONE {
-        return Ok(());
-    }
-    let table = routing_table(cfgs, &gateway)?;
+/// Keeps the router's own connections off the WAN, whatever routes exist.
+fn append_protection(cfgs: &mut Configs) -> Result<(), Error> {
     let entry = local_networks(cfgs)
         .into_iter()
         .map(|(subnet, prefix)| format!("{subnet}/{prefix}"))
@@ -203,7 +194,19 @@ pub(crate) fn rewrite_router_policy(cfgs: &mut Configs) -> Result<(), Error> {
         },
         Some(ROUTER_POLICY_PREFIX),
     )?;
+    Ok(())
+}
 
+/// Sends the router's own connections to the selected VPN.
+/// The firewall holds them off WAN without the policy routes.
+pub(crate) fn rewrite_router_policy(cfgs: &mut Configs) -> Result<(), Error> {
+    remove_router_policy(cfgs);
+    let gateway = system(&cfgs["startwrt"]).gateway;
+    if gateway == DEFAULT_WAN_ZONE {
+        return Ok(());
+    }
+    let table = routing_table(cfgs, &gateway)?;
+    append_protection(cfgs)?;
     let marked = || Some(ROUTER_MARK.to_string());
     let router = || Some("loopback".to_string());
     let refuse = || Some("unreachable".to_string());
@@ -258,45 +261,6 @@ fn routing_table(cfgs: &Configs, gateway: &str) -> Result<u32, Error> {
     })
 }
 
-/// Rejects a VPN while a DNS forwarder of the user's own would carry the router's
-/// lookups around it. dnsmasq's queries are exempt from the router's policy.
-fn guard_stock_forwarders(cfgs: &Configs, gateway: &str) -> Result<(), Error> {
-    if gateway == DEFAULT_WAN_ZONE {
-        return Ok(());
-    }
-    let local = local_networks(cfgs);
-    let stays = |server: &str| {
-        let upstream = server.rsplit('/').next().unwrap_or(server);
-        if upstream.is_empty() || upstream == "#" {
-            return true;
-        }
-        let address = upstream.split('#').next().unwrap_or(upstream);
-        match address.parse::<IpAddr>() {
-            Ok(ip) if ip.is_loopback() => true,
-            Ok(IpAddr::V4(ip)) => local.iter().any(|(subnet, prefix)| {
-                let mask = u32::MAX.checked_shl(32 - u32::from(*prefix)).unwrap_or(0);
-                u32::from(ip) & mask == u32::from(*subnet)
-            }),
-            _ => false,
-        }
-    };
-    let outside: Vec<String> = profiles::stock_dns_forwarders(cfgs)
-        .into_iter()
-        .filter(|server| !stays(server))
-        .collect();
-    if outside.is_empty() {
-        return Ok(());
-    }
-    Err(Error::new(
-        eyre!(
-            "The router's dnsmasq has DNS forwarders of its own that would bypass the VPN: {}. \
-             Remove them from /etc/config/dhcp, or in LuCI under Network > DHCP and DNS, first",
-            outside.join(", ")
-        ),
-        ErrorKind::InvalidValue,
-    ))
-}
-
 #[derive(TypedSection)]
 #[uci(ty = "timeserver")]
 struct TimeServer {
@@ -333,7 +297,6 @@ fn set_config<C: CtrlContext>(
     req: &SystemOutbound,
 ) -> Result<Change, Error> {
     crate::vpn_client::guard_outbound_available(cfgs, &req.gateway)?;
-    guard_stock_forwarders(cfgs, &req.gateway)?;
 
     let change = if system(&cfgs["startwrt"]).gateway == req.gateway {
         Change::Dns
@@ -367,11 +330,34 @@ enum Change {
     Dns,
 }
 
+/// Puts the protection of a VPN gateway in force before the gateway is saved. A
+/// saved VPN then never has router traffic on the WAN: a later failure leaves that
+/// traffic refused.
+async fn protect(uci_root: &Path) -> Result<(), Error> {
+    let mut retries = 4;
+    loop {
+        let arena = Arena::new();
+        let mut cfgs = parse_all(uci_root, &arena, &["network", "firewall"]).await?;
+        let before = profiles::sections_snapshot(&cfgs["firewall"]);
+        remove_router_policy(&mut cfgs);
+        append_protection(&mut cfgs)?;
+        if profiles::sections_snapshot(&cfgs["firewall"]) == before && held_off_wan().await {
+            return Ok(());
+        }
+        cfgs.remove("network");
+        match dump_all(uci_root, cfgs).await {
+            Err(uciedit::Error::Conflict { .. }) if retries > 0 => retries -= 1,
+            Err(e) => return Err(e.into()),
+            Ok(()) => return reload_router_firewall(Some("")).await,
+        }
+    }
+}
+
 async fn activate(uci_root: &Path, change: Change) -> Result<(), Error> {
     let lookup = saved_lookup(uci_root).await?;
-    let groups = dns::load_smartdns_groups(uci_root).await?;
+    // SmartDNS may ask the WAN's servers, so its configuration changes first.
+    dns::apply_smartdns_groups(dns::load_smartdns_groups(uci_root).await?).await?;
     reload_router_firewall(lookup.as_deref()).await?;
-    dns::apply_smartdns_groups(groups).await?;
     // A retry of a saved gateway must still install its missing routes.
     if change == Change::Gateway || !router_rules_match(lookup.as_deref()).await {
         profiles::reload_system_full().await?;
@@ -405,7 +391,10 @@ async fn reload_router_firewall(lookup: Option<&str>) -> Result<(), Error> {
 /// netifd applies its rules after the reload command returns.
 async fn confirm_active(lookup: Option<&str>) -> Result<(), Error> {
     for _ in 0..40 {
-        if held_off_wan().await == lookup.is_some() && router_rules_match(lookup).await {
+        if held_off_wan().await == lookup.is_some()
+            && router_rules_match(lookup).await
+            && !(lookup.is_some() && earlier_resolver_running().await)
+        {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -427,6 +416,15 @@ async fn held_off_wan() -> bool {
         .output()
         .await
         .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains(" drop"))
+}
+
+/// Whether a SmartDNS from before the VPN was selected still answers from the WAN's
+/// servers.
+async fn earlier_resolver_running() -> bool {
+    let bound = format!("0100007F:{:04X} ", dns::SMARTDNS_SYSTEM_PORT);
+    tokio::fs::read_to_string("/proc/net/udp")
+        .await
+        .is_ok_and(|sockets| sockets.contains(&bound))
 }
 
 async fn router_rules_match(lookup: Option<&str>) -> bool {
@@ -473,10 +471,6 @@ pub async fn heal_router_policy<C: CtrlContext>(ctx: C) -> Result<(), Error> {
     let changed = {
         let arena = Arena::new();
         let mut cfgs = parse_all(&uci_root, &arena, profiles::DNS_FORWARDING_CONFIGS).await?;
-        let gateway = system(&cfgs["startwrt"]).gateway;
-        if let Err(e) = guard_stock_forwarders(&cfgs, &gateway) {
-            tracing::error!("{e}");
-        }
         let snapshot = |cfgs: &Configs| {
             ["network", "firewall"].map(|name| profiles::sections_snapshot(&cfgs[name]))
         };
@@ -537,31 +531,60 @@ pub async fn set<C: CtrlContext>(
 }
 
 async fn apply<C: CtrlContext>(ctx: &C, req: &SystemOutbound) -> Result<(), Error> {
-    let mut retries = 4;
-    let change = loop {
-        let arena = Arena::new();
-        let mut cfgs = parse_all(ctx.uci_root(), &arena, profiles::DNS_FORWARDING_CONFIGS).await?;
-        let change = set_config(ctx, &mut cfgs, req)?;
-        if ctx.effectful() && req.gateway != DEFAULT_WAN_ZONE && !Path::new(NFT_PATH).is_file()
+    let uci_root = ctx.uci_root();
+    if ctx.effectful() && req.gateway != DEFAULT_WAN_ZONE {
         {
+            let arena = Arena::new();
+            let cfgs = parse_all(&uci_root, &arena, &["startwrt", "network"]).await?;
+            crate::vpn_client::guard_outbound_available(&cfgs, &req.gateway)?;
+        }
+        if let Err(e) = protect(&uci_root).await {
+            tracing::error!("{e}");
+            restore(ctx).await;
             return Err(Error::new(
-                eyre!("The firewall include required for a router VPN is missing: {NFT_PATH}"),
+                eyre!(
+                    "The firewall could not hold the router's traffic off the WAN, so its \
+                     outbound settings were not changed"
+                ),
                 ErrorKind::Network,
             ));
         }
-        match dump_all(ctx.uci_root(), cfgs).await {
-            Err(uciedit::Error::Conflict { .. }) if retries > 0 => retries -= 1,
-            Err(e) => return Err(e.into()),
-            Ok(()) => break change,
+    }
+    let change = match save(ctx, req).await {
+        Ok(change) => change,
+        Err(e) => {
+            restore(ctx).await;
+            return Err(e);
         }
     };
     if change == Change::Gateway {
         profiles::sync_schedule_crontab(ctx).await;
     }
     if ctx.effectful() {
-        activate(&ctx.uci_root(), change).await?;
+        activate(&uci_root, change).await?;
     }
     Ok(())
+}
+
+/// Returns the live policy to the saved gateway's.
+async fn restore<C: CtrlContext>(ctx: &C) {
+    if let Err(e) = heal_router_policy(ctx.clone()).await {
+        tracing::error!("Failed to restore the router's outbound policy: {e}");
+    }
+}
+
+async fn save<C: CtrlContext>(ctx: &C, req: &SystemOutbound) -> Result<Change, Error> {
+    let mut retries = 4;
+    loop {
+        let arena = Arena::new();
+        let mut cfgs = parse_all(ctx.uci_root(), &arena, profiles::DNS_FORWARDING_CONFIGS).await?;
+        let change = set_config(ctx, &mut cfgs, req)?;
+        match dump_all(ctx.uci_root(), cfgs).await {
+            Err(uciedit::Error::Conflict { .. }) if retries > 0 => retries -= 1,
+            Err(e) => return Err(e.into()),
+            Ok(()) => return Ok(change),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -897,7 +920,6 @@ config timeserver 'ntp'
                 "/se.vpn.example/127.0.0.1#5298",
             ]
         );
-        assert!(text(&ctx.0, "dhcp").contains("option port '5298'"));
 
         choose(&ctx, system_via("wan")).await;
         assert_eq!(router_upstreams(&ctx).await, untouched);
@@ -922,12 +944,13 @@ config timeserver 'ntp'
         assert!(noresolv);
         for server in [
             "127.0.0.1#5299",
-            "/0.openwrt.pool.ntp.org/127.0.0.1#5298",
-            "/se.vpn.example/127.0.0.1#5298",
+            "/0.openwrt.pool.ntp.org/127.0.0.1#5300",
+            "/se.vpn.example/127.0.0.1#5300",
         ] {
             assert!(servers.iter().any(|s| s == server), "missing {server}");
         }
-        assert!(text(&ctx.0, "dhcp").contains("option port '5298'"));
+        let groups = dns::load_smartdns_groups(ctx.uci_root()).await.unwrap();
+        assert!(groups.iter().any(|g| g.name == "isp" && g.port == 5300));
     }
 
     #[tokio::test]
@@ -966,35 +989,37 @@ config timeserver 'ntp'
         assert_eq!(router_upstreams(&ctx).await.0[1], "127.0.0.1#5299");
 
         let groups = dns::load_smartdns_groups(ctx.uci_root()).await.unwrap();
-        assert_eq!(groups.len(), 1, "followers use the VPN's own DNS");
-        assert_eq!(groups[0].port, 5299);
-        assert_eq!(groups[0].interface.as_deref(), Some("wg_test"));
+        let names: Vec<&str> = groups.iter().map(|group| &*group.name).collect();
+        assert_eq!(names, ["isp", "router"], "followers use the VPN's own DNS");
+        assert_eq!(groups[1].port, 5299);
+        assert_eq!(groups[1].interface.as_deref(), Some("wg_test"));
         assert!(text(&ctx.0, "dhcp").contains("10.2.0.1@wg_test"));
     }
 
     #[tokio::test]
-    async fn a_vpn_is_refused_while_a_stock_forwarder_would_bypass_it() {
-        for (server, refused) in [
-            ("9.9.9.9", true),
-            ("/corp.example/9.9.9.9#5353", true),
-            ("9.9.9.9@eth0", true),
-            ("dns.example", true),
-            ("/corp.example/192.168.101.53", false),
-            ("127.0.0.1#5353", false),
-            ("/corp.example/", false),
-            ("/corp.example/#", false),
-        ] {
-            let (_dir, ctx) = router();
-            let dhcp = text(&ctx.0, "dhcp").replace("/corp.example/192.168.0.53", server);
-            std::fs::write(ctx.0.join("dhcp"), &dhcp).unwrap();
-            let result = set(ctx.clone(), DeserializeStdin(system_via("wg_test"))).await;
-            assert_eq!(result.is_err(), refused, "{server}");
-            assert!(text(&ctx.0, "dhcp").contains(server), "{server} is kept");
-            if refused {
-                assert_eq!(text(&ctx.0, "dhcp"), dhcp);
-                choose(&ctx, system_via("wan")).await;
-            }
-        }
+    async fn only_smartdns_asks_the_isp_while_a_vpn_is_the_gateway() {
+        let (_dir, ctx) = router();
+        pin_guest(&ctx, Some("wan")).await;
+        let guest = |dhcp: &str| {
+            let arena = Arena::new();
+            let config = Config::parse_str(&arena, dhcp).unwrap();
+            let section = config
+                .sections
+                .iter()
+                .find(|s| s.name().as_deref() == Some("dns_guest"))
+                .unwrap();
+            (section.words("server"), section.words("noresolv"))
+        };
+        assert!(guest(&text(&ctx.0, "dhcp")).1.is_empty());
+
+        choose(&ctx, system_via("wg_test")).await;
+        let (servers, noresolv) = guest(&text(&ctx.0, "dhcp"));
+        assert_eq!(servers[0], "127.0.0.1#5298");
+        assert_eq!(noresolv, ["1"]);
+        let groups = dns::load_smartdns_groups(ctx.uci_root()).await.unwrap();
+        assert_eq!(groups[0].name, "isp");
+        assert_eq!(groups[0].port, 5298);
+        assert!(groups.iter().all(|group| group.port != 5300));
     }
 
     #[tokio::test]

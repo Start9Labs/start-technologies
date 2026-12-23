@@ -20,12 +20,17 @@ pub struct DnsServer {
 }
 rpc_toolkit::reflect_ts!(DnsServer);
 
-/// The WAN's own servers. Profile groups follow it, by VLAN tag.
+/// The WAN's servers, while the WAN is the system gateway. Profile groups follow
+/// it, by VLAN tag.
 pub const SMARTDNS_SYSTEM_PORT: u16 = 5300;
 /// Servers for the router's own lookups alone.
 pub(crate) const SMARTDNS_ROUTER_PORT: u16 = 5299;
-/// The dnsmasq instance that asks the ISP's resolvers for the router.
-pub(crate) const WAN_RESOLVER_PORT: u16 = 5298;
+/// The WAN's servers, while a VPN is the system gateway. A dnsmasq still running
+/// on the earlier configuration finds nothing on `SMARTDNS_SYSTEM_PORT`.
+pub(crate) const SMARTDNS_WAN_PORT: u16 = 5298;
+/// The WAN's servers when they are the ISP's. The WAN hotplug hook matches it.
+const ISP_GROUP: &str = "isp";
+const ISP_RESOLVERS: &str = "/tmp/resolv.conf.d/resolv.conf.auto";
 pub(crate) const SMARTDNS_UPSTREAM_PREFIX: &str = "127.0.0.1#";
 pub(crate) const SYSTEM_DNS_SECTION: &str = "system_dns";
 pub const SMARTDNS_CONF_PATH: &str = "/etc/smartdns/smartdns.conf";
@@ -61,6 +66,36 @@ pub fn smartdns_port_for_vlan(vlan_tag: u16) -> u16 {
 /// The dnsmasq `server` entry of a resolver on loopback.
 pub(crate) fn loopback_upstream(port: u16) -> String {
     format!("{SMARTDNS_UPSTREAM_PREFIX}{port}")
+}
+
+/// The port that answers from the WAN's servers.
+pub(crate) fn wan_dns_port(cfgs: &Configs) -> u16 {
+    if crate::outbound::system(&cfgs["startwrt"]).gateway == DEFAULT_WAN_ZONE {
+        SMARTDNS_SYSTEM_PORT
+    } else {
+        SMARTDNS_WAN_PORT
+    }
+}
+
+/// Whether SmartDNS asks the ISP's servers: for every user of the WAN while a VPN
+/// is the system gateway, and for the names the router's own servers must not
+/// resolve.
+fn serves_isp(cfgs: &Configs) -> bool {
+    let router = crate::outbound::system(&cfgs["startwrt"]);
+    router.gateway != DEFAULT_WAN_ZONE || !router.dns.is_empty()
+}
+
+/// The servers the ISP assigned. Skips link-local ones, which need a zone.
+fn isp_resolvers(resolv_conf: &str) -> Vec<DnsServer> {
+    resolv_conf
+        .lines()
+        .filter_map(|line| line.strip_prefix("nameserver "))
+        .filter_map(|address| address.trim().parse::<IpAddr>().ok())
+        .map(|address| DnsServer {
+            address: address.to_string(),
+            ssl: false,
+        })
+        .collect()
 }
 
 /// The dnsmasq `server` entries that ask `servers` through a VPN's tunnel.
@@ -260,8 +295,16 @@ pub fn collect_smartdns_groups(cfgs: &Configs) -> Vec<SmartDnsGroup> {
     if !system_servers.is_empty() {
         groups.push(SmartDnsGroup {
             name: "system".into(),
-            port: SMARTDNS_SYSTEM_PORT,
+            port: wan_dns_port(cfgs),
             servers: system_servers,
+            interface: None,
+        });
+    } else if serves_isp(cfgs) {
+        let resolv_conf = std::fs::read_to_string(ISP_RESOLVERS).unwrap_or_default();
+        groups.push(SmartDnsGroup {
+            name: ISP_GROUP.into(),
+            port: wan_dns_port(cfgs),
+            servers: isp_resolvers(&resolv_conf),
             interface: None,
         });
     }
@@ -358,6 +401,16 @@ pub async fn heal_smartdns_conf(uci_root: impl AsRef<Path>) -> Result<(), Error>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isp_resolvers_skip_link_local_servers() {
+        let servers = isp_resolvers(
+            "# Interface wan6\nnameserver 2001:db8::53\nnameserver fe80::1%eth1\n\
+             # Interface wan\nnameserver 192.0.2.53\nsearch lan\n",
+        );
+        let addresses: Vec<&str> = servers.iter().map(|s| &*s.address).collect();
+        assert_eq!(addresses, ["2001:db8::53", "192.0.2.53"]);
+    }
 
     #[test]
     fn test_smartdns_port_for_vlan() {

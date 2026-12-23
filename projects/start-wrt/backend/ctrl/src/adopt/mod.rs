@@ -1156,13 +1156,13 @@ async fn release_network_configuration(uci_root: &Path) -> Result<bool, Error> {
         )
         .await?;
         let custom = crate::dns::system_dns_settings(&cfgs).is_some();
-        let router_vpn = crate::outbound::system(&cfgs["startwrt"]).gateway
-            != crate::profiles::DEFAULT_WAN_ZONE;
+        let router_vpn =
+            crate::outbound::system(&cfgs["startwrt"]).gateway != crate::profiles::DEFAULT_WAN_ZONE;
         let dhcp_changed = crate::profiles::remove_smartdns_forwarding(&mut cfgs);
         let (rules_changed, firewall_changed) = crate::outbound::remove_router_policy(&mut cfgs);
-        let network_changed =
-            (custom && crate::wan::restore_suppressed_wan_dns(&mut cfgs["network"])?)
-                || rules_changed;
+        let network_changed = (custom
+            && crate::wan::restore_suppressed_wan_dns(&mut cfgs["network"])?)
+            || rules_changed;
         let reload = custom || router_vpn || network_changed;
         if !dhcp_changed && !network_changed && !firewall_changed {
             return Ok(reload);
