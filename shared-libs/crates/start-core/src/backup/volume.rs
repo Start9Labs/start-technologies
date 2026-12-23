@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Weak};
 use std::time::Instant;
 
 use chrono::Utc;
@@ -8,6 +9,7 @@ use clap::Parser;
 use imbl::OrdSet;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
+use tokio::sync::RwLock;
 
 use super::target::{BackupTargetId, BackupTargetSource, SharedVolumeBackupInfo, TargetMount};
 use super::{PackageBackupReport, VolumeBackupReport};
@@ -24,6 +26,7 @@ use crate::shared_volumes::{
     parse_id, source,
 };
 use crate::util::Invoke;
+use crate::util::sync::SyncMutex;
 
 pub(super) fn selected_ids(
     requested: Option<Vec<SharedVolumeId>>,
@@ -77,7 +80,23 @@ fn target_generation(id: &SharedVolumeId, saved: Option<&SharedVolumeBackupInfo>
     saved.map_or_else(|| id.to_string(), |info| info.generation.clone())
 }
 
+/// A managed backup update excludes restores of the same copy.
+fn backup_copy_lock(copy: &Path) -> Arc<RwLock<()>> {
+    static LOCKS: LazyLock<SyncMutex<BTreeMap<PathBuf, Weak<RwLock<()>>>>> =
+        LazyLock::new(SyncMutex::default);
+    LOCKS.mutate(|locks| {
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(lock) = locks.get(copy).and_then(Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(RwLock::new(()));
+        locks.insert(copy.to_owned(), Arc::downgrade(&lock));
+        lock
+    })
+}
+
 async fn update_copy(copy: &Path, source: &Path, owners: Owners) -> Result<(), Error> {
+    let _access = backup_copy_lock(copy).write_owned().await;
     tokio::fs::create_dir_all(copy).await?;
     mirror_folder(source, copy, owners).await?;
     sync_directory(copy).await
@@ -334,7 +353,10 @@ async fn restore_local_copy<F: Future<Output = Result<(), Error>>>(
     let mut incomplete = IncompleteRestore(Some(path.clone()));
     let result = async {
         source::set_volume_root_permissions(&path).await?;
-        mirror_folder(source, &path, Owners::Keep).await?;
+        {
+            let _access = backup_copy_lock(source).read_owned().await;
+            mirror_folder(source, &path, Owners::Keep).await?;
+        }
         source::set_volume_root_permissions(&path).await?;
         sync_directory(&path).await?;
         // Publication can commit after its caller cancels.
@@ -607,6 +629,27 @@ mod tests {
             std::fs::read_dir(copy.parent().unwrap()).unwrap().count(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn an_update_waits_for_restores_of_the_same_copy() {
+        let fixture = tempfile::tempdir().unwrap();
+        let copy = fixture.path().join("copy");
+        let source = fixture.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("file"), b"new contents").unwrap();
+
+        let restore = backup_copy_lock(&copy).read_owned().await;
+        let mut update = std::pin::pin!(update_copy(&copy, &source, Owners::Keep));
+        assert!(futures::poll!(update.as_mut()).is_pending());
+        assert!(backup_copy_lock(&copy).try_read_owned().is_err());
+        let other = fixture.path().join("other");
+        assert!(backup_copy_lock(&other).try_read_owned().is_ok());
+        assert!(!copy.exists());
+
+        drop(restore);
+        update.await.unwrap();
+        assert_eq!(std::fs::read(copy.join("file")).unwrap(), b"new contents");
     }
 
     #[tokio::test]
