@@ -30,7 +30,7 @@ The upstream OpenSSL linking exception applies to these modifications.
  	printf ("  --revoke-import\t\t\tRevoke the import request\n");
  	printf ("  --revoke-delete\t\t\tRevoke the delete request\n");
  	printf ("  --export, -x\t\t\t\tExport keys to files\n");
-@@ -446,107 +452,108 @@
+@@ -446,107 +452,114 @@
  }
  
  static int
@@ -198,11 +198,17 @@ The upstream OpenSSL linking exception applies to these modifications.
 +	pw_crypt_t pw_crypt;
 +	size_t size;
 +
-+	if (efi_get_variable_size (efi_guid_shim, get_req_var_name (ENROLL_MOK),
-+				   &size) < 0) {
++	uint8_t *data = NULL;
++	uint32_t attributes;
++
++	if (efi_get_variable (efi_guid_shim, get_req_var_name (ENROLL_MOK),
++			      &data, &size, &attributes) < 0) {
++		if (errno == ENOENT)
++			return 1;
 +		fprintf (stderr, "Failed to access pending MOK import\n");
 +		return -1;
 +	}
++	free (data);
 +	if (size == 0) {
 +		fprintf (stderr, "Empty pending MOK import\n");
 +		return -1;
@@ -948,7 +954,7 @@ The upstream OpenSSL linking exception applies to these modifications.
  \fBmokutil\fR [--revoke-import]
          ([--mokx | -X])
  .br
-@@ -109,6 +114,26 @@
+@@ -109,6 +114,29 @@
  Collect the following files and form a deleting request to shim. The files must be
  in DER format.
  .TP
@@ -956,6 +962,9 @@ The upstream OpenSSL linking exception applies to these modifications.
 +Update the password for a nonempty pending import request. All pending request
 +bytes remain unchanged, including unrecognized signature lists. A failed
 +firmware write requires retry; pending membership does not confirm authentication.
++Exit 0 indicates refreshed authentication, 1 an absent request, and 255 an error.
++Absence emits no output and leaves authentication unchanged, including an existing
++reset request. Empty or unreadable imports reject before authentication changes.
 +.TP
 +\fB--test-import\fR
 +Test byte-identical DER certificate membership in MokNew independently of enrolled

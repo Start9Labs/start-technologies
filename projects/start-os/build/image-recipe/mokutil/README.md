@@ -14,7 +14,12 @@ format error; successful observations emit no output. StartOS consumes this unde
 its MOK lease to distinguish live FDE authentication ownership from abandoned intent.
 
 `--refresh-import-auth` retains the complete opaque pending request while
-refreshing its native authentication. `--cancel-import certificate.der` removes
+refreshing its native authentication. Exit 0 means refreshed, 1 absent, and 255
+an error. Absence emits no output and changes no variable, including a preexisting
+reset request; an absent queue cannot create lone reset authentication. Empty or
+unreadable requests reject before authentication changes. The coordinator can
+hand remaining requests to another credential without importing another subject.
+`--cancel-import certificate.der` removes
 all byte-identical pending X509 entries for that certificate. Other entries,
 signature headers, opaque lists and variable attributes survive unchanged.
 Authentication remains unchanged while request bytes remain. An empty result

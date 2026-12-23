@@ -85,6 +85,91 @@ test('invalid authentication and absent/empty requests do not mutate firmware in
   assert.deepEqual(readFileSync(auth), previousAuth)
 })
 
+test('absent imports leave absent and existing reset authentication unchanged', t => {
+  const f = fixture(t)
+  const auth = variable(f.efivars, 'MokAuth')
+  const request = variable(f.efivars, 'MokNew')
+  const previousAuth = readFileSync(auth)
+  rmSync(request)
+  rmSync(f.hashFile)
+  for (const retainedReset of [true, false]) {
+    if (!retainedReset) rmSync(auth)
+    const result = f.run(['--refresh-import-auth', '--hash-file', f.hashFile])
+    assert.equal(result.status, 1, result.stderr)
+    assert.equal(result.stdout, '')
+    assert.equal(result.stderr, '')
+    assert.throws(() => readFileSync(request), { code: 'ENOENT' })
+    if (retainedReset) assert.deepEqual(readFileSync(auth), previousAuth)
+    else assert.throws(() => readFileSync(auth), { code: 'ENOENT' })
+  }
+})
+
+test('unreadable and empty imports reject authentication handoff without mutation', t => {
+  const f = fixture(t)
+  const auth = variable(f.efivars, 'MokAuth')
+  const request = variable(f.efivars, 'MokNew')
+  const previousAuth = readFileSync(auth)
+  rmSync(request)
+  mkdirSync(request)
+  writeFileSync(f.hashFile, newHash)
+  const unreadable = f.run(['--refresh-import-auth', '--hash-file', f.hashFile])
+  assert.equal(unreadable.status, 255, unreadable.stderr)
+  assert.deepEqual(readFileSync(auth), previousAuth)
+  rmSync(request, { recursive: true })
+  const empty = Buffer.from([7, 0, 0, 0])
+  writeFileSync(request, empty)
+  assert.equal(
+    f.run(['--refresh-import-auth', '--hash-file', f.hashFile]).status,
+    255,
+  )
+  assert.deepEqual(readFileSync(request), empty)
+  assert.deepEqual(readFileSync(auth), previousAuth)
+})
+
+test('withdrawal hands remaining imports to another credential without adding subjects', t => {
+  const f = fixture(t)
+  const request = variable(f.efivars, 'MokNew')
+  const auth = variable(f.efivars, 'MokAuth')
+  const enrolled = variable(f.efivars, 'MokListRT')
+  const enrolledBytes = readFileSync(request)
+  writeFileSync(enrolled, enrolledBytes)
+  const other = createCertificate(f.root, 'remaining')
+  const otherBytes = nativeRequest(f, ['--import', other])
+  writeFileSync(request, Buffer.concat([enrolledBytes, otherBytes]))
+  assert.equal(f.run(['--cancel-import', f.certificate]).status, 0)
+  const remaining = readFileSync(request)
+  assert.deepEqual(remaining.subarray(4), otherBytes)
+  const previousAuth = readFileSync(auth)
+  writeFileSync(f.hashFile, newHash)
+  assert.equal(
+    f.run(['--refresh-import-auth', '--hash-file', f.hashFile]).status,
+    0,
+  )
+  assert.deepEqual(readFileSync(request), remaining)
+  assert.notDeepEqual(readFileSync(auth), previousAuth)
+  const expected = fixture(t)
+  writeFileSync(expected.hashFile, newHash)
+  assert.equal(
+    expected.run(['--refresh-import-auth', '--hash-file', expected.hashFile])
+      .status,
+    0,
+  )
+  assert.deepEqual(
+    readFileSync(auth),
+    readFileSync(variable(expected.efivars, 'MokAuth')),
+  )
+  assert.equal(f.run(['--test-import', other]).status, 1)
+  assert.deepEqual(readFileSync(enrolled), enrolledBytes)
+  assert.equal(f.run(['--cancel-import', other]).status, 0)
+  assert.equal(
+    f.run(['--refresh-import-auth', '--hash-file', f.hashFile]).status,
+    1,
+  )
+  assert.throws(() => readFileSync(request), { code: 'ENOENT' })
+  assert.throws(() => readFileSync(auth), { code: 'ENOENT' })
+  assert.deepEqual(readFileSync(enrolled), enrolledBytes)
+})
+
 test('failed native authentication writes preserve shared imports; stock cleanup loses them', t => {
   for (const binary of ['mokutil', '/unpatched-mokutil']) {
     const f = fixture(t)
