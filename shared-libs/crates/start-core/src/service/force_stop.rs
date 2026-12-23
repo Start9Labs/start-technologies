@@ -16,7 +16,7 @@ pub(super) async fn force_stop(target: &mut impl ForceStopTarget) -> Result<(), 
         target.kill_subcontainers().await?;
         target.wait_stopped().await
     };
-    if tokio::time::timeout(Duration::from_secs(5), graceful)
+    if tokio::time::timeout(Duration::from_secs(30), graceful)
         .await
         .is_ok_and(|res| res.is_ok())
     {
@@ -34,7 +34,7 @@ mod tests {
     #[derive(Default)]
     struct Target {
         events: Vec<&'static str>,
-        stalled: bool,
+        stall_at: Option<&'static str>,
         fail_at: Option<&'static str>,
     }
     impl Target {
@@ -49,11 +49,15 @@ mod tests {
     }
     impl ForceStopTarget for Target {
         async fn kill_subcontainers(&mut self) -> Result<(), Error> {
-            self.record("subcontainers")
+            self.record("subcontainers")?;
+            if self.stall_at == Some("subcontainers") {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
         }
         async fn wait_stopped(&mut self) -> Result<(), Error> {
             self.record("stop")?;
-            if self.stalled {
+            if self.stall_at == Some("stop") {
                 std::future::pending::<()>().await;
             }
             Ok(())
@@ -77,24 +81,28 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn force_stop_stalled_runtime_recovers_after_five_seconds() {
-        let mut target = Target {
-            stalled: true,
-            ..Default::default()
-        };
-        let start = tokio::time::Instant::now();
-        force_stop(&mut target).await.unwrap();
-        assert_eq!(start.elapsed(), Duration::from_secs(5));
-        assert_eq!(
-            target.events,
-            ["subcontainers", "stop", "drain", "kill", "replace"]
-        );
+    async fn force_stop_first_stage_recovers_after_thirty_seconds() {
+        for stall_at in ["subcontainers", "stop"] {
+            let mut target = Target {
+                stall_at: Some(stall_at),
+                ..Default::default()
+            };
+            let start = tokio::time::Instant::now();
+            force_stop(&mut target).await.unwrap();
+            assert_eq!(start.elapsed(), Duration::from_secs(30));
+            let expected = if stall_at == "subcontainers" {
+                vec!["subcontainers", "drain", "kill", "replace"]
+            } else {
+                vec!["subcontainers", "stop", "drain", "kill", "replace"]
+            };
+            assert_eq!(target.events, expected);
+        }
     }
 
     #[tokio::test(start_paused = true)]
     async fn force_stop_failed_kill_never_replaces() {
         let mut target = Target {
-            stalled: true,
+            stall_at: Some("stop"),
             fail_at: Some("kill"),
             ..Default::default()
         };
