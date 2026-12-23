@@ -282,6 +282,9 @@ fs.inotify.max_user_watches=1048576
 # Headroom for nested user namespaces (rootless OCI engines inside service LXCs).
 user.max_user_namespaces=28633
 kernel.unprivileged_userns_clone=1
+# Every service LXC maps root to uid 100000, so all services share one kernel key quota.
+kernel.keys.maxkeys=2000
+kernel.keys.maxbytes=2000000
 # Outbound source ports stay below the service ports StartOS allocates.
 net.ipv4.ip_local_port_range=32768 49151
 EOF

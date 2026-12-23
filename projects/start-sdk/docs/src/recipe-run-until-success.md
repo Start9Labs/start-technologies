@@ -6,8 +6,4 @@ Some services can only be configured through their own API — they have no CLI 
 
 In `setupOnInit` (on install), build a daemon chain with `.addDaemon()` and `.addOneshot()` just like in `setupMain()`, then call `.runUntilSuccess(timeout)` instead of returning the chain. The daemon starts, its health check passes, then the dependent oneshot runs the bootstrap logic (typically HTTP calls to the service's API). Once the oneshot completes successfully, all processes are cleaned up automatically. The timeout (in milliseconds) controls how long to wait before giving up.
 
-**Reference:** [Initialization](init.md) · [Main](main.md)
-
-## Examples
-
-See `startos/init/` in: [nextcloud](https://github.com/Start9Labs/nextcloud-startos), [actual-budget](https://github.com/Start9Labs/actual-budget-startos), [immich](https://github.com/Start9Labs/immich-startos), [garage](https://github.com/Start9Labs/garage-startos)
+**Reference:** [runUntilSuccess Pattern](init.md#rununtilsuccess-pattern) · [Main](main.md)

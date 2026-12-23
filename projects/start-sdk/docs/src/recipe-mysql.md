@@ -8,6 +8,41 @@ Configure the database daemon with `--bind-address=127.0.0.1` and pass its datab
 
 **Reference:** [Main](main.md) · [Initialization](init.md) · [Backups](recipe-backups.md)
 
-## Examples
+## Example
 
-See `startos/main.ts` in: [ghost](https://github.com/Start9Labs/ghost-startos) (MySQL), [romm](https://github.com/Start9-Community/romm-startos) (MariaDB), and `startos/backups.ts` in [wordpress](https://github.com/Start9Labs/wordpress-startos) (MariaDB, copied volume)
+```typescript
+const mysqlSub = sdk.SubContainer.of(
+  effects,
+  { imageId: 'mysql' },
+  sdk.Mounts.of().mountVolume({
+    volume: sdk.volumes.db,
+    subpath: null,
+    mountpoint: '/var/lib/mysql',
+    readonly: false,
+  }),
+  'mysql-sub',
+)
+
+return sdk.Daemons.of(effects)
+  .addDaemon('mysql', {
+    subcontainer: mysqlSub,
+    exec: {
+      command: sdk.useEntrypoint(['--bind-address=127.0.0.1']),
+      env: { MYSQL_ROOT_PASSWORD: dbPassword, MYSQL_DATABASE: 'my-app' },
+    },
+    ready: {
+      display: null,
+      fn: async () => {
+        const { exitCode } = await mysqlSub.exec(['mysql', '-h', '127.0.0.1', '-u', 'root', '-e', 'SELECT 1'], {
+          env: { MYSQL_PWD: dbPassword },
+        })
+        return exitCode === 0 ? { result: 'success', message: null } : { result: 'starting', message: null }
+      },
+    },
+    requires: [],
+  })
+  .addDaemon('app', {
+    // ...
+    requires: ['mysql'],
+  })
+```

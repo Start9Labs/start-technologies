@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -231,6 +231,19 @@ pub(crate) struct ArpEntry {
     pub(crate) mac: String,
     pub(crate) interface: String,
     pub(crate) state: String,
+}
+
+impl ArpEntry {
+    pub(crate) fn ipv4(&self) -> Option<&str> {
+        (!self.ip.contains(':')).then_some(self.ip.as_str())
+    }
+
+    fn has_usable_nud_state(&self) -> bool {
+        matches!(
+            self.state.as_str(),
+            "REACHABLE" | "STALE" | "DELAY" | "PROBE"
+        )
+    }
 }
 
 pub(crate) struct DhcpLease {
@@ -711,50 +724,66 @@ fn parse_nlbw_json(output: &str) -> Vec<(String, u64, u64)> {
     results
 }
 
-/// Discover hostapd interfaces and their connected client MACs,
-/// along with radio band info.
-/// Returns (MAC→band_label, set of WiFi bridge-port names).
-async fn get_wifi_clients() -> (HashMap<String, String>, std::collections::HashSet<String>) {
-    // Maps MAC → connection type ("Wi-Fi 2.4GHz" or "Wi-Fi 5GHz")
-    let mut wifi_macs: HashMap<String, String> = HashMap::new();
-    let mut wifi_ports = std::collections::HashSet::new();
-
-    // 1. List hostapd interfaces via ubus
+/// The connection label of each station hostapd lists, by MAC, and the names
+/// of the access points hostapd serves.
+async fn get_wifi_clients() -> (HashMap<String, String>, HashSet<String>) {
+    let mut access_points = HashSet::new();
+    let mut stations = HashMap::new();
     let ubus_list = run_cmd("ubus", &["list"]).await;
-    let hostapd_ifaces: Vec<&str> = ubus_list
-        .lines()
-        .filter(|l| l.starts_with("hostapd."))
-        .collect();
-
-    // 2. Query each hostapd interface for its band and clients
-    for hostapd in hostapd_ifaces {
-        // hostapd.phy0-ap0 → phy0-ap0
-        let wlan_name = hostapd.strip_prefix("hostapd.").unwrap_or(hostapd);
-        wifi_ports.insert(wlan_name.to_string());
-        let status = run_cmd("ubus", &["call", hostapd, "get_status"]).await;
-        let band = wifi_band_label(
-            serde_json::from_str::<serde_json::Value>(&status)
-                .ok()
-                .and_then(|s| s.get("freq")?.as_u64()),
-        )
-        .to_string();
-
-        let output = run_cmd("ubus", &["call", hostapd, "get_clients"]).await;
-        if output.is_empty() {
+    for object in ubus_list.lines() {
+        let Some(access_point) = object.strip_prefix("hostapd.") else {
             continue;
-        }
+        };
+        access_points.insert(access_point.to_string());
+        let reply = run_cmd("ubus", &["call", object, "get_clients"]).await;
+        merge_station_bands(&mut stations, &reply);
+    }
+    let bands = stations
+        .into_iter()
+        .map(|(mac, (_, band))| (mac, band.to_string()))
+        .collect();
+    (bands, access_points)
+}
 
-        // Parse the JSON response: { "clients": { "MAC": { ... }, ... } }
-        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&output) {
-            if let Some(clients) = parsed.get("clients").and_then(|c| c.as_object()) {
-                for mac in clients.keys() {
-                    wifi_macs.insert(mac.to_uppercase(), band.clone());
-                }
-            }
+/// How far a station has joined an access point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Joined {
+    Listed,
+    Associated,
+    Authorized,
+}
+
+/// Keeps the band of the access point each station has joined furthest.
+fn merge_station_bands(stations: &mut HashMap<String, (Joined, &'static str)>, get_clients: &str) {
+    let Ok(reply) = serde_json::from_str::<serde_json::Value>(get_clients) else {
+        return;
+    };
+    let Some(clients) = reply.get("clients").and_then(|c| c.as_object()) else {
+        return;
+    };
+    let band = wifi_band_label(reply.get("freq").and_then(|freq| freq.as_u64()));
+    for (mac, station) in clients {
+        let joined = if station.get("authorized").and_then(|flag| flag.as_bool()) == Some(true) {
+            Joined::Authorized
+        } else if station.get("assoc").and_then(|flag| flag.as_bool()) == Some(true) {
+            Joined::Associated
+        } else {
+            Joined::Listed
+        };
+        let mac = mac.to_uppercase();
+        if stations.get(&mac).is_none_or(|(held, _)| joined > *held) {
+            stations.insert(mac, (joined, band));
         }
     }
+}
 
-    (wifi_macs, wifi_ports)
+/// Whether a bridge port carries an access point's stations: the access point
+/// itself or a profile VLAN of it, `<ap>-<name>`.
+fn serves_wifi_stations(port: &str, access_points: &HashSet<String>) -> bool {
+    access_points.contains(port)
+        || port
+            .match_indices('-')
+            .any(|(at, _)| access_points.contains(&port[..at]))
 }
 
 /// Connection label for an access point's operating frequency in MHz.
@@ -768,7 +797,10 @@ fn wifi_band_label(freq: Option<u64>) -> &'static str {
 }
 
 pub struct FdbEntry {
+    /// The port of the first entry.
     pub port: String,
+    /// Every port an entry names.
+    pub ports: BTreeSet<String>,
     /// Unset when no entry carries a VLAN or the entries disagree.
     pub vlan: Option<u16>,
     /// Every VLAN an entry carries.
@@ -820,9 +852,11 @@ pub(crate) fn parse_bridge_fdb(output: &str) -> HashMap<String, FdbEntry> {
                 .entry(parts[0].to_uppercase())
                 .or_insert_with(|| FdbEntry {
                     port: parts[2].to_string(),
+                    ports: BTreeSet::new(),
                     vlan: None,
                     vlans: BTreeSet::new(),
                 });
+            entry.ports.insert(parts[2].to_string());
             if let Some(vlan) = parts
                 .windows(2)
                 .find(|w| w[0] == "vlan")
@@ -1018,6 +1052,40 @@ async fn flush_device_from_network(mac: &str) {
 
 // --- Handlers ---
 
+/// A device's status and, while it is online, how it is connected.
+fn presence(
+    wifi_band: Option<&String>,
+    fdb: Option<&FdbEntry>,
+    access_points: &HashSet<String>,
+    unreachable: bool,
+    neighbors: &[&ArpEntry],
+) -> (DeviceStatus, Option<String>) {
+    if let Some(band) = wifi_band {
+        return (DeviceStatus::Online, Some(band.clone()));
+    }
+    let mut wifi_port = false;
+    let mut wired_port = false;
+    for port in fdb.into_iter().flat_map(|entry| &entry.ports) {
+        if serves_wifi_stations(port, access_points) {
+            wifi_port = true;
+        } else {
+            wired_port = true;
+        }
+    }
+    let neighbor_alive = neighbors.iter().any(|entry| entry.has_usable_nud_state());
+    // Either of mixed Wi-Fi and wired entries may be the stale one.
+    let ethernet = if wifi_port {
+        wired_port && neighbor_alive
+    } else {
+        wired_port || neighbor_alive
+    };
+    if ethernet && !unreachable {
+        (DeviceStatus::Online, Some("Ethernet".to_string()))
+    } else {
+        (DeviceStatus::Offline, None)
+    }
+}
+
 /// Identify non-WiFi MACs that need reachability verification.
 ///
 /// Returns:
@@ -1038,7 +1106,7 @@ fn non_wifi_probe_candidates(
     // Collect MACs that have any REACHABLE entry.
     let reachable_macs: std::collections::HashSet<&str> = arp_entries
         .iter()
-        .filter(|e| e.state == "REACHABLE" && !e.ip.contains(':'))
+        .filter(|e| e.state == "REACHABLE" && e.ipv4().is_some())
         .map(|e| e.mac.as_str())
         .collect();
 
@@ -1054,16 +1122,11 @@ fn non_wifi_probe_candidates(
         if wifi_clients.contains_key(&entry.mac) {
             continue;
         }
-        // Only consider alive states.
-        if !matches!(
-            entry.state.as_str(),
-            "REACHABLE" | "STALE" | "DELAY" | "PROBE"
-        ) {
+        if !entry.has_usable_nud_state() {
             continue;
         }
         alive_non_wifi_macs.insert(entry.mac.clone());
-        // Only probe IPv4 (ping6 would add complexity).
-        if entry.ip.contains(':') {
+        if entry.ipv4().is_none() {
             continue;
         }
         has_ipv4.insert(entry.mac.clone());
@@ -1254,7 +1317,7 @@ fn live_ipv6_candidates<'a>(
 ) -> Vec<&'a str> {
     arp_list
         .iter()
-        .filter(|e| e.ip.contains(':'))
+        .filter(|e| e.ipv4().is_none())
         .filter(|e| match verified {
             None => true,
             Some(live) => e.state == "REACHABLE" || live.contains(&e.ip),
@@ -1273,61 +1336,48 @@ fn ipv6_confirmed_macs(
 ) -> std::collections::HashSet<String> {
     arp_entries
         .iter()
-        .filter(|e| e.ip.contains(':') && ipv6_only.contains(&e.mac))
+        .filter(|e| e.ipv4().is_none() && ipv6_only.contains(&e.mac))
         .filter(|e| e.state == "REACHABLE" || verified.is_some_and(|live| live.contains(&e.ip)))
         .map(|e| e.mac.clone())
         .collect()
 }
 
-/// Among a MAC's IPv4 neighbor entries, pick the one most likely to be the
-/// device's current address. A device that just roamed to another VLAN leaves a
-/// stale entry on its old bridge; both entries share the MAC, so the list must
-/// not blindly take the first. Ranking (lower = better):
-///   0  REACHABLE      — kernel-confirmed this poll
-///   1  probe-confirmed — replied to our active ping (`live_ipv4s`)
-///   2  DELAY / PROBE  — kernel mid-resolution
-///   3  STALE
-///   4  anything else
-/// The rank deliberately puts a probe-confirmed STALE entry (1) above an
-/// unconfirmed DELAY one (2): the live ping is ground truth, neighbor state is
-/// not — a roamed device's *old* entry is often DELAY while the live one is
-/// only STALE, so ranking on neighbor state alone would pick the wrong address.
-/// Ties go to an entry on `learned_on` (see [`learned_bridge`]), then keep
-/// kernel order (first-listed); a genuinely multi-homed device with two live
-/// IPs is served correctly by either.
-///
-/// Residual window: if a just-roamed device still has a REACHABLE entry on its
-/// *old* bridge (not yet decayed), `non_wifi_probe_candidates` skips probing the
-/// new STALE entry, so the new IP is absent from `live_ipv4s` and the old
-/// REACHABLE entry wins (rank 0) until it ages to STALE — a few tens of seconds.
+/// The best IPv4 neighbor entry. An old REACHABLE entry can win until it ages.
 pub(crate) fn choose_ipv4_entry<'a>(
     arp_list: &[&'a ArpEntry],
     live_ipv4s: &std::collections::HashSet<String>,
     learned_on: Option<&str>,
 ) -> Option<&'a ArpEntry> {
-    fn rank(e: &ArpEntry, live: &std::collections::HashSet<String>) -> u8 {
-        if e.state == "REACHABLE" {
-            0
-        } else if live.contains(&e.ip) {
-            1
-        } else if matches!(e.state.as_str(), "DELAY" | "PROBE") {
-            2
-        } else if e.state == "STALE" {
-            3
-        } else {
-            4
-        }
-    }
-    arp_list
-        .iter()
-        .filter(|e| !e.ip.contains(':'))
-        .copied()
-        .min_by_key(|e| {
-            (
-                rank(e, live_ipv4s),
-                learned_on.is_some_and(|bridge| e.interface != bridge),
-            )
-        })
+    placement_entry(
+        arp_list.iter().copied().filter(|e| e.ipv4().is_some()),
+        live_ipv4s,
+        learned_on,
+    )
+}
+
+/// The best neighbor for placement: IPv4 first, then reachability.
+/// Unanswered IPv6 probes rank with STALE entries.
+/// Ties favor the learned bridge, then kernel order.
+pub(crate) fn placement_entry<'a>(
+    entries: impl IntoIterator<Item = &'a ArpEntry>,
+    live_ipv4s: &std::collections::HashSet<String>,
+    learned_on: Option<&str>,
+) -> Option<&'a ArpEntry> {
+    entries.into_iter().min_by_key(|e| {
+        let ipv4 = e.ipv4();
+        let reachability = match e.state.as_str() {
+            "REACHABLE" => 0,
+            _ if ipv4.is_some_and(|ip| live_ipv4s.contains(ip)) => 1,
+            "DELAY" | "PROBE" if ipv4.is_some() => 2,
+            "DELAY" | "PROBE" | "STALE" => 3,
+            _ => 4,
+        };
+        (
+            ipv4.is_none(),
+            reachability,
+            learned_on.is_some_and(|bridge| e.interface != bridge),
+        )
+    })
 }
 
 /// The bridge the device was last seen on: that of the VLAN the FDB learned
@@ -1359,26 +1409,15 @@ pub(crate) async fn live_device_vlan(mac: &str, networks: &[ProfileNetwork]) -> 
         .filter(|e| e.mac == mac)
         .collect();
     let live_ipv4s = verified_ipv4_neighbors(&arp).await;
-    let arp_list: Vec<&ArpEntry> = arp.iter().collect();
     let lease = leases.and_then(|mut l| l.remove(mac));
-    let chosen = choose_ipv4_entry(
-        &arp_list,
-        &live_ipv4s,
-        learned_bridge(fdb.get(mac), lease.as_deref(), networks),
-    );
-    let live_ipv4 = chosen.map(|e| e.ip.clone()).or(lease);
-    device_vlan(
-        chosen,
-        &arp_list,
-        fdb.get(mac),
-        live_ipv4.as_deref(),
-        networks,
-    )
+    let learned_on = learned_bridge(fdb.get(mac), lease.as_deref(), networks);
+    let placed = placement_entry(&arp, &live_ipv4s, learned_on);
+    let live_ipv4 = placed.and_then(ArpEntry::ipv4).or(lease.as_deref());
+    device_vlan(placed, fdb.get(mac), live_ipv4, networks)
 }
 
 fn device_vlan(
-    chosen_arp: Option<&ArpEntry>,
-    arp_list: &[&ArpEntry],
+    placed: Option<&ArpEntry>,
     fdb: Option<&FdbEntry>,
     ipv4: Option<&str>,
     profile_networks: &[ProfileNetwork],
@@ -1389,8 +1428,7 @@ fn device_vlan(
             .find(|p| p.device == device)
             .map(|p| p.vlan)
     };
-    chosen_arp
-        .or_else(|| arp_list.first().copied())
+    placed
         .and_then(|e| bridge_vlan(&e.interface))
         .or_else(|| fdb?.sole_vlan_on(profile_networks))
         .or_else(|| {
@@ -1450,7 +1488,7 @@ fn solicitations(
             e.mac == mac
                 && e.interface == profile.device
                 && e.ip.parse() == Ok(ip)
-                && matches!(e.state.as_str(), "REACHABLE" | "STALE" | "DELAY" | "PROBE")
+                && e.has_usable_nud_state()
         });
         out.push(Solicitation {
             ip,
@@ -1780,7 +1818,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
         get_bridge_fdb(),
     );
 
-    let (wifi_clients, wifi_ports) = wifi_result;
+    let (wifi_clients, access_points) = wifi_result;
     let fdb_by_mac = fdb_result;
     let initial_arp = parse_arp_output(&arp_output);
 
@@ -2032,45 +2070,23 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
         let lease = lease_by_mac.get(mac);
         let host = hosts_by_mac.get(mac);
 
-        // Status: hostapd is authoritative for WiFi — if the bridge FDB
-        // places a MAC on a WiFi port but hostapd doesn't list it, the
-        // device has disconnected even if its ARP entry or ping is alive
-        // (the WiFi driver hasn't fully cleaned up yet).
-        let on_wifi_port = fdb_by_mac
-            .get(mac)
-            .map_or(false, |e| wifi_ports.contains(&e.port));
-        let status = if on_wifi_port && !wifi_clients.contains_key(mac) {
-            DeviceStatus::Offline
-        } else if unreachable_macs.contains(mac) {
-            DeviceStatus::Offline
-        } else if arp_list
-            .iter()
-            .any(|e| matches!(e.state.as_str(), "REACHABLE" | "STALE" | "DELAY" | "PROBE"))
-        {
-            DeviceStatus::Online
-        } else if fdb_by_mac.contains_key(mac) {
-            // Present in the bridge FDB (L2 link up, frames seen) but with no
-            // live IP-neighbor entry. The FDB ages (~300 s default), so a
-            // just-unplugged device may linger as Online briefly — preferable
-            // to a physically-connected device never appearing at all.
-            DeviceStatus::Online
-        } else {
-            DeviceStatus::Offline
-        };
-
-        // A reservation in the profile's subnet outranks the live address the
-        // device holds until its lease renews.
-        let chosen_arp = choose_ipv4_entry(
+        let (status, connection) = presence(
+            wifi_clients.get(mac),
+            fdb_by_mac.get(mac),
+            &access_points,
+            unreachable_macs.contains(mac),
             &arp_list,
-            &live_ipv4s,
-            learned_bridge(
-                fdb_by_mac.get(mac),
-                lease.map(|l| l.ip.as_str()),
-                &profile_networks,
-            ),
         );
-        let live_ipv4 = chosen_arp
-            .map(|e| e.ip.clone())
+
+        let learned_on = learned_bridge(
+            fdb_by_mac.get(mac),
+            lease.map(|l| l.ip.as_str()),
+            &profile_networks,
+        );
+        let placed = placement_entry(arp_list.iter().copied(), &live_ipv4s, learned_on);
+        let live_ipv4 = placed
+            .and_then(ArpEntry::ipv4)
+            .map(str::to_string)
             .or_else(|| lease.map(|l| l.ip.clone()));
         let reserved = reservations_by_mac
             .get(mac)
@@ -2082,8 +2098,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
         let ipv6 = pick_ipv6(live_ipv6_candidates(&arp_list, live_ipv6s.as_ref()).into_iter());
 
         let vlan = device_vlan(
-            chosen_arp,
-            &arp_list,
+            placed,
             fdb_by_mac.get(mac),
             live_ipv4.as_deref(),
             &profile_networks,
@@ -2156,21 +2171,6 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
             lease_name: None,
             fingerprint: fp_by_mac.get(mac).cloned(),
         });
-
-        // Connection type — only label as "Ethernet" when the bridge FDB
-        // does NOT place the MAC on a WiFi port. This prevents recently
-        // disconnected WiFi clients from being mislabelled.
-        let connection = if matches!(status, DeviceStatus::Online) {
-            wifi_clients.get(mac).cloned().or_else(|| {
-                if !on_wifi_port && (!arp_list.is_empty() || fdb_by_mac.contains_key(mac)) {
-                    Some("Ethernet".to_string())
-                } else {
-                    None
-                }
-            })
-        } else {
-            None
-        };
 
         // Speed (only for online)
         let speed = if matches!(status, DeviceStatus::Online) {
@@ -3778,6 +3778,7 @@ config wireguard_wg_lan 'wg_lan_0'
         let live = std::collections::HashSet::new();
         let fdb = FdbEntry {
             port: "phy0-ap0-guest".into(),
+            ports: BTreeSet::from(["phy0-ap0-guest".into()]),
             vlan: Some(20),
             vlans: BTreeSet::from([20]),
         };
@@ -3787,6 +3788,7 @@ config wireguard_wg_lan 'wg_lan_0'
         // The FDB holds the MAC on both VLANs until the old entry ages out.
         let ambiguous = FdbEntry {
             port: "phy0-ap0-guest".into(),
+            ports: BTreeSet::from(["phy0-ap0-guest".into()]),
             vlan: None,
             vlans: BTreeSet::from([1, 20]),
         };
@@ -4060,6 +4062,7 @@ config host 'host_aabbccddeeff_2'
     fn fdb_entry(vlan: Option<u16>) -> FdbEntry {
         FdbEntry {
             port: "eth0".into(),
+            ports: BTreeSet::from(["eth0".into()]),
             vlan,
             vlans: vlan.into_iter().collect(),
         }
@@ -4086,11 +4089,9 @@ config host 'host_aabbccddeeff_2'
     #[test]
     fn device_vlan_prefers_neighbour_bridge() {
         let e = arp("192.168.20.5", "br-lan.20", "STALE");
-        let list = vec![&e];
         assert_eq!(
             device_vlan(
                 Some(&e),
-                &list,
                 Some(&fdb_entry(Some(1))),
                 Some("192.168.1.9"),
                 &profile_networks(),
@@ -4098,11 +4099,46 @@ config host 'host_aabbccddeeff_2'
             Some(20)
         );
         let v6 = arp("fe80::1", "br-lan.20", "STALE");
-        let list = vec![&v6];
+        let placed = placement_entry([&v6], &std::collections::HashSet::new(), None);
         assert_eq!(
-            device_vlan(None, &list, None, Some("192.168.1.9"), &profile_networks()),
+            device_vlan(placed, None, Some("192.168.1.9"), &profile_networks()),
             Some(20)
         );
+    }
+
+    #[test]
+    fn placement_without_ipv4_skips_a_stale_old_profile_entry() {
+        let networks = profile_networks();
+        let none = std::collections::HashSet::new();
+        let fdb = fdb_entry(Some(1));
+        let old = arp("fe80::1", "br-lan.20", "STALE");
+        let current = arp("fe80::1", "br-lan.1", "REACHABLE");
+        let placed = placement_entry([&old, &current], &none, None);
+        assert_eq!(device_vlan(placed, Some(&fdb), None, &networks), Some(1));
+        let current = arp("fe80::1", "br-lan.1", "STALE");
+        let learned_on = learned_bridge(Some(&fdb), None, &networks);
+        let placed = placement_entry([&old, &current], &none, learned_on);
+        assert_eq!(device_vlan(placed, Some(&fdb), None, &networks), Some(1));
+    }
+
+    #[test]
+    fn placement_keeps_the_learned_bridge_during_an_old_ipv6_probe() {
+        let current = arp("fe80::1", "br-lan.1", "STALE");
+        let none = std::collections::HashSet::new();
+        for state in ["DELAY", "PROBE"] {
+            let old = arp("fd20::1", "br-lan.20", state);
+            let placed = placement_entry([&current, &old], &none, Some("br-lan.1"));
+            assert_eq!(placed.map(|e| e.interface.as_str()), Some("br-lan.1"));
+        }
+    }
+
+    #[test]
+    fn placement_preserves_ipv4_preference() {
+        let ipv6 = arp("fe80::1", "br-lan.20", "REACHABLE");
+        let ipv4 = arp("192.168.1.2", "br-lan.1", "STALE");
+        let none = std::collections::HashSet::new();
+        let placed = placement_entry([&ipv6, &ipv4], &none, Some("br-lan.20"));
+        assert_eq!(placed.and_then(ArpEntry::ipv4), Some("192.168.1.2"));
     }
 
     #[test]
@@ -4110,7 +4146,6 @@ config host 'host_aabbccddeeff_2'
         assert_eq!(
             device_vlan(
                 None,
-                &[],
                 Some(&fdb_entry(Some(20))),
                 Some("192.168.1.9"),
                 &profile_networks(),
@@ -4118,7 +4153,7 @@ config host 'host_aabbccddeeff_2'
             Some(20)
         );
         assert_eq!(
-            device_vlan(None, &[], None, Some("192.168.20.175"), &profile_networks()),
+            device_vlan(None, None, Some("192.168.20.175"), &profile_networks()),
             Some(20)
         );
     }
@@ -4129,7 +4164,7 @@ config host 'host_aabbccddeeff_2'
         networks.truncate(1);
         networks[0].device = "br-lan".into();
         let e = arp("fe80::1", "br-lan", "REACHABLE");
-        assert_eq!(device_vlan(None, &[&e], None, None, &networks), Some(1));
+        assert_eq!(device_vlan(Some(&e), None, None, &networks), Some(1));
     }
 
     #[test]
@@ -4138,25 +4173,19 @@ config host 'host_aabbccddeeff_2'
         networks.truncate(1);
         networks[0].device = "br-lan".into();
         let entry = fdb_entry(None);
+        assert_eq!(device_vlan(None, Some(&entry), None, &networks), Some(1));
+        assert_eq!(device_vlan(None, None, None, &networks), None);
         assert_eq!(
-            device_vlan(None, &[], Some(&entry), None, &networks),
-            Some(1)
-        );
-        assert_eq!(device_vlan(None, &[], None, None, &networks), None);
-        assert_eq!(
-            device_vlan(None, &[], Some(&entry), None, &profile_networks()),
+            device_vlan(None, Some(&entry), None, &profile_networks()),
             None
         );
     }
 
     #[test]
     fn device_vlan_unplaced_is_none_not_admin() {
+        assert_eq!(device_vlan(None, None, None, &profile_networks()), None);
         assert_eq!(
-            device_vlan(None, &[], None, None, &profile_networks()),
-            None
-        );
-        assert_eq!(
-            device_vlan(None, &[], None, Some("10.0.0.4"), &profile_networks()),
+            device_vlan(None, None, Some("10.0.0.4"), &profile_networks()),
             None
         );
     }
@@ -4180,6 +4209,150 @@ aa:bb:cc:dd:ee:03 dev phy0-ap0-x vlan 30 master br-lan
         let three = &fdb["AA:BB:CC:DD:EE:03"];
         assert_eq!((three.port.as_str(), three.vlan), ("eth0", None));
         assert_eq!(three.vlans, BTreeSet::from([20, 30]));
+        assert_eq!(
+            three.ports,
+            BTreeSet::from(["eth0".into(), "phy0-ap0-x".into()])
+        );
+    }
+
+    fn get_clients(freq: u64, assoc: bool, authorized: bool) -> String {
+        format!(
+            r#"{{"freq": {freq}, "clients": {{"aa:bb:cc:dd:ee:01":
+                {{"auth": true, "assoc": {assoc}, "authorized": {authorized}, "aid": 1}}}}}}"#
+        )
+    }
+
+    fn assert_station_band(a: &str, b: &str, band: &str) {
+        for replies in [[a, b], [b, a]] {
+            let mut stations = HashMap::new();
+            for reply in replies {
+                merge_station_bands(&mut stations, reply);
+            }
+            assert_eq!(stations["AA:BB:CC:DD:EE:01"].1, band);
+        }
+    }
+
+    #[test]
+    fn roamed_station_takes_the_band_it_is_authorized_on() {
+        assert_station_band(
+            &get_clients(2412, true, true),
+            &get_clients(5180, false, false),
+            "Wi-Fi 2.4GHz",
+        );
+    }
+
+    #[test]
+    fn station_mid_roam_takes_the_band_it_is_joining() {
+        assert_station_band(
+            &get_clients(5180, true, false),
+            &get_clients(2412, false, false),
+            "Wi-Fi 5GHz",
+        );
+    }
+
+    #[test]
+    fn malformed_station_reply_adds_no_bands() {
+        let mut stations = HashMap::new();
+        merge_station_bands(&mut stations, "");
+        assert!(stations.is_empty());
+    }
+
+    fn access_points() -> HashSet<String> {
+        HashSet::from(["phy0-ap0".into(), "phy1-ap0".into()])
+    }
+
+    #[test]
+    fn wifi_station_ports_are_access_points_and_their_profile_vlans() {
+        let aps = access_points();
+        for port in ["phy0-ap0", "phy1-ap0", "phy0-ap0-guest", "phy1-ap0-a-b"] {
+            assert!(serves_wifi_stations(port, &aps), "{port}");
+        }
+        for port in [
+            "eth0",
+            "br-lan",
+            "phy0-ap0.sta1",
+            "phy0-ap01-guest",
+            "phy2-ap0-x",
+        ] {
+            assert!(!serves_wifi_stations(port, &aps), "{port}");
+        }
+    }
+
+    #[test]
+    fn departed_profile_station_is_offline() {
+        let fdb = parse_bridge_fdb("aa:bb:cc:dd:ee:01 dev phy0-ap0-guest vlan 20 master br-lan\n");
+        let failed = arp("192.168.20.9", "br-lan.20", "FAILED");
+        let (status, connection) = presence(
+            None,
+            fdb.get("AA:BB:CC:DD:EE:01"),
+            &access_points(),
+            false,
+            &[&failed],
+        );
+        assert!(matches!(status, DeviceStatus::Offline));
+        assert_eq!(connection, None);
+    }
+
+    #[test]
+    fn station_that_moved_to_a_wire_is_ethernet() {
+        let fdb = parse_bridge_fdb(
+            "aa:bb:cc:dd:ee:01 dev phy0-ap0-guest vlan 20 master br-lan\n\
+             aa:bb:cc:dd:ee:01 dev eth0 vlan 1 master br-lan\n",
+        );
+        let live = arp("192.168.1.9", "br-lan.1", "REACHABLE");
+        let (status, connection) = presence(
+            None,
+            fdb.get("AA:BB:CC:DD:EE:01"),
+            &access_points(),
+            false,
+            &[&live],
+        );
+        assert!(matches!(status, DeviceStatus::Online));
+        assert_eq!(connection.as_deref(), Some("Ethernet"));
+    }
+
+    #[test]
+    fn departed_station_with_a_stale_wired_entry_is_offline() {
+        let fdb = parse_bridge_fdb(
+            "aa:bb:cc:dd:ee:01 dev phy0-ap0-guest vlan 20 master br-lan\n\
+             aa:bb:cc:dd:ee:01 dev eth0 vlan 1 master br-lan\n",
+        );
+        let (status, connection) = presence(
+            None,
+            fdb.get("AA:BB:CC:DD:EE:01"),
+            &access_points(),
+            false,
+            &[],
+        );
+        assert!(matches!(status, DeviceStatus::Offline));
+        assert_eq!(connection, None);
+    }
+
+    #[test]
+    fn listed_station_is_online_on_its_band() {
+        let fdb = parse_bridge_fdb("aa:bb:cc:dd:ee:01 dev phy0-ap0-guest vlan 20 master br-lan\n");
+        let band = "Wi-Fi 2.4GHz".to_string();
+        let (status, connection) = presence(
+            Some(&band),
+            fdb.get("AA:BB:CC:DD:EE:01"),
+            &access_points(),
+            false,
+            &[],
+        );
+        assert!(matches!(status, DeviceStatus::Online));
+        assert_eq!(connection.as_deref(), Some("Wi-Fi 2.4GHz"));
+    }
+
+    #[test]
+    fn wired_device_is_online_until_it_stops_answering() {
+        let fdb = parse_bridge_fdb("aa:bb:cc:dd:ee:01 dev eth0 master br-lan\n");
+        let entry = fdb.get("AA:BB:CC:DD:EE:01");
+        let (status, connection) = presence(None, entry, &access_points(), false, &[]);
+        assert!(matches!(status, DeviceStatus::Online));
+        assert_eq!(connection.as_deref(), Some("Ethernet"));
+        let stale = arp("192.168.1.9", "br-lan", "STALE");
+        let (status, _) = presence(None, entry, &access_points(), true, &[&stale]);
+        assert!(matches!(status, DeviceStatus::Offline));
     }
 
     #[test]
@@ -4292,9 +4465,6 @@ aa:bb:cc:dd:ee:03 dev phy0-ap0-x vlan 30 master br-lan
         );
         networks[0].device = "br-lan".into();
         assert_eq!(untagged.vlans_on(&networks), BTreeSet::from([1]));
-        assert_eq!(
-            device_vlan(None, &[], Some(untagged), None, &networks),
-            Some(1)
-        );
+        assert_eq!(device_vlan(None, Some(untagged), None, &networks), Some(1));
     }
 }
