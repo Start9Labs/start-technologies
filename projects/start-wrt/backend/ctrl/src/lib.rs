@@ -71,7 +71,6 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use crate::error::ResultExt;
 use clap::Parser;
 use color_eyre::eyre::eyre;
 pub use error::{Error, ErrorKind};
@@ -82,6 +81,8 @@ use startos::middleware::auth::local::{is_loopback, local_auth_header};
 use startos::middleware::auth::signature::SigningContext;
 use startos::sign::{AnySigningKey, Signer};
 use tokio::runtime::Runtime;
+
+use crate::error::ResultExt;
 
 /// Non-ambiguous character set for generated passwords.
 ///

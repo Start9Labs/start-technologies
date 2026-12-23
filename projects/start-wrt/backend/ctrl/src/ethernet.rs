@@ -497,12 +497,14 @@ pub async fn set<C: CtrlContext>(
                     // this RPC's response if we blocked here.
                     let uci_root = ctx.uci_root();
                     tokio::spawn(async move {
-                        if let Err(e) = reload_bridge_ports().await {
-                            tracing::error!("Applying Ethernet port assignments failed: {e}");
-                            return;
-                        }
+                        let applied = reload_bridge_ports().await;
                         bounce_changed_ports(&old_ports, &ethernet).await;
-                        crate::admin_access::settle(&uci_root, true).await;
+                        match applied {
+                            Ok(()) => crate::admin_access::settle(&uci_root, true).await,
+                            Err(e) => {
+                                tracing::error!("Applying Ethernet port assignments failed: {e}")
+                            }
+                        }
                     });
                 } else {
                     crate::admin_access::settle(&ctx.uci_root(), false).await;

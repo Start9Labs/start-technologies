@@ -1466,8 +1466,7 @@ export const SystemInfoResponse: z.ZodObject<{
    */
   imageInstall: z.ZodBoolean
   /**
-   * Every profile manages the router until a Wi-Fi password or Ethernet port
-   * is assigned to Admin.
+   * Admin-only management is still awaiting activation.
    */
   awaitsAdmin: z.ZodBoolean
 }> = /* @__PURE__ */ object({
@@ -1486,12 +1485,10 @@ export const SystemInfoResponse: z.ZodObject<{
       'A StartWRT firmware image, which firmware updates and factory reset act on.',
   }),
   /**
-   * Every profile manages the router until a Wi-Fi password or Ethernet port
-   * is assigned to Admin.
+   * Admin-only management is still awaiting activation.
    */
   awaitsAdmin: z.boolean().meta({
-    description:
-      'Every profile manages the router until a Wi-Fi password or Ethernet port\nis assigned to Admin.',
+    description: 'Admin-only management is still awaiting activation.',
   }),
 }).meta({
   id: 'SystemInfoResponse',
