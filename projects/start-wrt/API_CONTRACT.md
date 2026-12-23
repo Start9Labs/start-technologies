@@ -486,9 +486,8 @@ struct WanIpv4SetRequest {
 // Response: null
 // Backend: updates UCI network.wan, restarts network; preserves the route metric.
 //   The default metric ranks equal-prefix WAN routes behind profile routes.
-//   Sets `peerdns` and `dns` on wan and wan6 by the system DNS rule, as
-//   wan.dns-set does: without custom system DNS, a Static WAN resolves through
-//   its gateway.
+//   Applies the system DNS rule to wan and preserves the wan6 resolver settings.
+//   Without custom system DNS, a Static WAN resolves through its gateway.
 ```
 
 ### `wan.ipv6-get`

@@ -486,6 +486,7 @@ pub async fn ipv4_set<C: CtrlContext>(
         let arena = Arena::new();
         let mut cfgs = parse_all(ctx.uci_root(), &arena, &["network", "startwrt"]).await?;
         let below_min = vpn_client::vpns_below_min_mtu(&cfgs);
+        let wan_dns = WanDns::read(&cfgs);
 
         let mut found = false;
         for section in &mut cfgs["network"].sections {
@@ -523,6 +524,7 @@ pub async fn ipv4_set<C: CtrlContext>(
                             iface.ipv6 = Some("1".to_string());
                         }
                     }
+                    wan_dns.apply(&mut iface);
                     section.set(&iface)?;
                     found = true;
                     break;
@@ -535,7 +537,6 @@ pub async fn ipv4_set<C: CtrlContext>(
                 ErrorKind::MissingWanInterface,
             ));
         }
-        sync_wan_dns(&mut cfgs)?;
 
         vpn_client::guard_mtus_fit(&cfgs, &below_min)?;
         vpn_client::apply_vpn_mtus(&mut cfgs, &arena);
@@ -2126,7 +2127,10 @@ config service 'wan'
             ipv4_set(ctx.clone(), DeserializeStdin(static_wan(gateway)))
                 .await
                 .unwrap();
-            assert_eq!(wan_resolvers(&ctx).await.1, vec![gateway.to_string()]);
+            assert_eq!(
+                interface_resolvers(&ctx, WAN_INTERFACE).await.1,
+                vec![gateway.to_string()]
+            );
         }
         let res = dns_get(ctx).await.unwrap();
         assert_eq!(res.mode, DnsMode::Isp);
@@ -2204,8 +2208,7 @@ config service 'wan'
         }
     }
 
-    /// The WAN interface's `peerdns` and `dns` options.
-    async fn wan_resolvers(ctx: &TestContext) -> (Option<String>, Vec<String>) {
+    async fn interface_resolvers(ctx: &TestContext, name: &str) -> (Option<String>, Vec<String>) {
         let arena = Arena::new();
         let cfgs = parse_all(ctx.uci_root(), &arena, &["network"])
             .await
@@ -2213,10 +2216,40 @@ config service 'wan'
         let iface = cfgs["network"]
             .sections
             .iter()
-            .find(|s| s.name().as_deref() == Some(WAN_INTERFACE))
+            .find(|s| s.name().as_deref() == Some(name))
             .and_then(|s| s.get_typed::<NetworkInterface>().unwrap())
             .unwrap();
         (iface.peerdns, iface.dns)
+    }
+
+    #[tokio::test]
+    async fn ipv4_set_preserves_wan6_resolvers() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("network"),
+            "\
+config interface 'wan'
+\toption device 'eth1'
+\toption proto 'dhcp'
+
+config interface 'wan6'
+\toption device '@wan'
+\toption proto 'dhcpv6'
+\toption peerdns '0'
+\tlist dns '2001:db8::53'
+",
+        )
+        .unwrap();
+        setup_startwrt(dir.path());
+        let ctx = TestContext(dir.path().to_path_buf());
+
+        ipv4_set(ctx.clone(), DeserializeStdin(static_wan("192.168.10.1")))
+            .await
+            .unwrap();
+        assert_eq!(
+            interface_resolvers(&ctx, WAN6_INTERFACE).await,
+            (Some("0".into()), vec!["2001:db8::53".into()])
+        );
     }
 
     #[tokio::test]
@@ -2232,17 +2265,23 @@ config service 'wan'
         dns_set(ctx.clone(), DeserializeStdin(dns_request(DnsMode::Custom)))
             .await
             .unwrap();
-        assert_eq!(wan_resolvers(&ctx).await, (Some("0".into()), vec![]));
+        assert_eq!(
+            interface_resolvers(&ctx, WAN_INTERFACE).await,
+            (Some("0".into()), vec![]),
+        );
         ipv4_set(ctx.clone(), DeserializeStdin(static_wan("192.168.10.254")))
             .await
             .unwrap();
-        assert_eq!(wan_resolvers(&ctx).await, (Some("0".into()), vec![]));
+        assert_eq!(
+            interface_resolvers(&ctx, WAN_INTERFACE).await,
+            (Some("0".into()), vec![]),
+        );
 
         dns_set(ctx.clone(), DeserializeStdin(dns_request(DnsMode::Isp)))
             .await
             .unwrap();
         assert_eq!(
-            wan_resolvers(&ctx).await.1,
+            interface_resolvers(&ctx, WAN_INTERFACE).await.1,
             vec!["192.168.10.254".to_string()]
         );
     }
@@ -2271,7 +2310,10 @@ config service 'wan'
         )
         .await
         .unwrap();
-        assert_eq!(wan_resolvers(&ctx).await, (Some("1".into()), vec![]));
+        assert_eq!(
+            interface_resolvers(&ctx, WAN_INTERFACE).await,
+            (Some("1".into()), vec![])
+        );
     }
 
     // ── IPv4 mode switching ──
