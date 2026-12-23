@@ -69,7 +69,7 @@ impl WebserverInfo {
         for (source, forward) in &forwards.0 {
             let enabled = match forward {
                 PortForward::Dnat { enabled, .. } => *enabled,
-                PortForward::Sni { fallback, .. } => fallback.0.values().any(|b| b.enabled),
+                PortForward::Sni { fallback, .. } => fallback.enabled_targets().next().is_some(),
             };
             if enabled
                 && forward.transport(source.clone()) != crate::net::transport::Transport::udp()

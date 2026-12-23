@@ -1,6 +1,7 @@
-use imbl_value::InternedString;
+use imbl_value::{InOMap, InternedString};
 
 use super::TunnelMigration;
+use crate::net::port_map::pcp::hostname::canonical_hostname;
 use crate::prelude::*;
 
 /// Converts each SNI route and fallback from one `{target, …}` object into a
@@ -24,15 +25,45 @@ impl TunnelMigration for SniBackendPools {
                 .get_mut("routes")
                 .and_then(|routes| routes.as_object_mut())
             {
-                for (_, route) in routes.iter_mut() {
-                    *route = pool(route)?;
-                }
+                *routes = migrate_routes(routes)?;
             }
             let fallback = forward.get("fallback").cloned().unwrap_or(Value::Null);
             forward.insert(InternedString::intern("fallback"), pool(&fallback)?);
         }
         Ok(())
     }
+}
+
+fn migrate_routes(routes: &InOMap) -> Result<InOMap, Error> {
+    let mut ordered: Vec<_> = routes.iter().collect();
+    ordered.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+    let mut canonical = InOMap::new();
+    for (name, legacy) in ordered {
+        let key = InternedString::intern(canonical_hostname(name));
+        let candidate = pool(legacy)?;
+        if let Some(held) = canonical.get(&key) {
+            tracing::warn!(hostname = %key, "collapsing equivalent SNI route names");
+            if !replaces_alias(held, &candidate) {
+                continue;
+            }
+        }
+        canonical.insert(key, candidate);
+    }
+    Ok(canonical)
+}
+
+/// Case aliases retain the route the singleton demux would restore.
+fn replaces_alias(held: &Value, candidate: &Value) -> bool {
+    let Some((device, candidate)) = candidate.as_object().and_then(|pool| pool.iter().next())
+    else {
+        return false;
+    };
+    if !candidate["enabled"].as_bool().unwrap_or(true) {
+        return false;
+    }
+    held.as_object()
+        .and_then(|pool| pool.iter().next())
+        .is_none_or(|(owner, held)| owner == device || !held["enabled"].as_bool().unwrap_or(true))
 }
 
 fn pool(legacy: &Value) -> Result<Value, Error> {
@@ -46,7 +77,7 @@ fn pool(legacy: &Value) -> Result<Value, Error> {
     let mut backend = route.clone();
     backend.remove("target");
     backend.insert(InternedString::intern("port"), target.port().into());
-    let mut pool = imbl_value::InOMap::new();
+    let mut pool = InOMap::new();
     pool.insert(
         InternedString::from_display(target.ip()),
         Value::Object(backend),
@@ -68,7 +99,9 @@ mod tests {
                 "192.0.2.1:443": {
                     "kind": "sni",
                     "routes": {
-                        "a.example.com": {"target": "10.59.0.2:8443", "label": "web", "enabled": false, "auto": true}
+                        "A.Example.com": {"target": "10.59.0.2:8443", "label": "web", "enabled": false, "auto": true},
+                        "B.Example.com": {"target": "10.60.0.2:443", "label": "active", "enabled": true, "auto": false},
+                        "b.example.com": {"target": "10.59.0.2:443", "label": "disabled", "enabled": false, "auto": true}
                     },
                     "fallback": {"target": "10.59.0.3:443", "label": null, "enabled": true, "auto": false}
                 },
@@ -84,7 +117,8 @@ mod tests {
             json!({
                 "kind": "sni",
                 "routes": {
-                    "a.example.com": {"10.59.0.2": {"port": 8443, "label": "web", "enabled": false, "auto": true}}
+                    "a.example.com": {"10.59.0.2": {"port": 8443, "label": "web", "enabled": false, "auto": true}},
+                    "b.example.com": {"10.60.0.2": {"port": 443, "label": "active", "enabled": true, "auto": false}}
                 },
                 "fallback": {"10.59.0.3": {"port": 443, "label": null, "enabled": true, "auto": false}}
             })

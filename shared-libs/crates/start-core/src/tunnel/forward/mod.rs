@@ -8,6 +8,7 @@ pub mod igd;
 pub mod lease;
 pub mod pcp;
 pub mod pinhole;
+pub(super) mod rekey;
 pub mod sni;
 
 use std::collections::BTreeSet;
@@ -94,28 +95,20 @@ fn select_peer_forwards(
     let mut sni_routes = Vec::new();
     let mut sni_fallbacks = Vec::new();
     for (source, entry) in forwards {
-        match entry {
-            PortForward::Dnat { target, auto, .. }
-                if target.ip() == &peer && (!auto_only || *auto) =>
-            {
-                dnat_sources.push(source.clone());
-            }
-            PortForward::Sni { routes, fallback } => {
-                let held = |backend: &crate::tunnel::db::SniBackend| !auto_only || backend.auto;
-                for (host, pool) in routes {
-                    if let Some(backend) = pool.get(&peer).filter(|b| held(b)) {
-                        sni_routes.push((
-                            source.address,
-                            SocketAddrV4::new(peer, backend.port),
-                            host.clone(),
-                        ));
-                    }
-                }
-                if let Some(backend) = fallback.get(&peer).filter(|b| held(b)) {
-                    sni_fallbacks.push((source.address, SocketAddrV4::new(peer, backend.port)));
+        if let PortForward::Dnat { target, auto, .. } = entry
+            && target.ip() == &peer
+            && (!auto_only || *auto)
+        {
+            dnat_sources.push(source.clone());
+        }
+        for (host, pool) in entry.sni_pools() {
+            if let Some(backend) = pool.get(&peer).filter(|b| !auto_only || b.auto) {
+                let target = SocketAddrV4::new(peer, backend.port);
+                match host {
+                    Some(host) => sni_routes.push((source.address, target, host.to_owned())),
+                    None => sni_fallbacks.push((source.address, target)),
                 }
             }
-            _ => {}
         }
     }
     (dnat_sources, sni_routes, sni_fallbacks)

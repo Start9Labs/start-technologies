@@ -18,7 +18,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
 use crate::net::port_map::pcp::hostname::{
-    RESULT_HOSTNAME_TAKEN, RESULT_UNSUPP_HOSTNAME, validate_hostname,
+    RESULT_HOSTNAME_TAKEN, RESULT_UNSUPP_HOSTNAME, canonical_hostname, validate_hostname,
 };
 use crate::net::port_map::server::{GatewayBackend, MAX_LIFETIME_SECONDS, MappingEntry};
 use crate::net::transport::TransportProtocol;
@@ -591,7 +591,7 @@ async fn add_hostname_mapping<B: GatewayBackend + ?Sized>(
     }
     let Some(hostname) = soap_raw_text(body, "NewHostname")
         .filter(|h| validate_hostname(h))
-        .map(|h| h.to_ascii_lowercase())
+        .map(|h| canonical_hostname(&h))
     else {
         return fault(402, "Invalid Args");
     };
@@ -653,7 +653,7 @@ async fn delete_hostname_mapping<B: GatewayBackend + ?Sized>(
     }
     let Some(hostname) = soap_raw_text(body, "NewHostname")
         .filter(|h| validate_hostname(h))
-        .map(|h| h.to_ascii_lowercase())
+        .map(|h| canonical_hostname(&h))
     else {
         return fault(402, "Invalid Args");
     };

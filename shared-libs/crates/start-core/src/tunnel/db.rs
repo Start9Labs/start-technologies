@@ -103,23 +103,16 @@ impl Model<TunnelDatabase> {
                 let keep = match v {
                     PortForward::Dnat { target, .. } => keep_targets.contains(target.ip()),
                     PortForward::Sni { routes, fallback } => {
-                        for (h, pool) in routes.iter() {
-                            for target in pool.targets() {
-                                if !keep_targets.contains(target.ip()) {
-                                    dropped_sni.push((k.address, h.clone(), target));
-                                }
-                            }
-                        }
-                        for pool in routes.values_mut() {
-                            pool.0.retain(|ip, _| keep_targets.contains(ip));
-                        }
-                        routes.retain(|_, pool| !pool.is_empty());
-                        for target in fallback.targets() {
-                            if !keep_targets.contains(target.ip()) {
-                                dropped_fallbacks.push((k.address, target));
-                            }
-                        }
-                        fallback.0.retain(|ip, _| keep_targets.contains(ip));
+                        routes.retain(|host, pool| {
+                            dropped_sni.extend(
+                                pool.remove_absent(&keep_targets)
+                                    .map(|target| (k.address, host.clone(), target)),
+                            );
+                            !pool.is_empty()
+                        });
+                        dropped_fallbacks.extend(
+                            fallback.remove_absent(&keep_targets).map(|target| (k.address, target)),
+                        );
                         !routes.is_empty() || !fallback.is_empty()
                     }
                 };
@@ -220,6 +213,34 @@ impl SniPool {
             .map(|(target, _)| target)
     }
 
+    /// Automatic joins require every member, including disabled ones, to share a subnet.
+    pub(super) fn admits_automatic(&self, device: Ipv4Addr, subnets: &[Ipv4Net]) -> bool {
+        let subnet = subnets.iter().find(|net| net.contains(&device));
+        self.0
+            .keys()
+            .all(|ip| subnet.is_some_and(|net| net.contains(ip)))
+    }
+
+    /// Rekeying cannot authorize new cross-subnet sharing for an automatic backend.
+    pub(super) fn admits_rekey(&self, incoming: &Self, subnets: &[Ipv4Net]) -> bool {
+        let admits = |held: &Self, moved: &Self| {
+            moved.0
+                .iter()
+                .filter(|(_, backend)| backend.auto)
+                .all(|(&device, _)| held.admits_automatic(device, subnets))
+        };
+        admits(self, incoming) && admits(incoming, self)
+    }
+
+    fn remove_absent<'a>(
+        &'a mut self,
+        devices: &'a BTreeSet<Ipv4Addr>,
+    ) -> impl Iterator<Item = SocketAddrV4> + 'a {
+        self.0
+            .extract_if(.., |ip, _| !devices.contains(ip))
+            .map(|(ip, backend)| SocketAddrV4::new(ip, backend.port))
+    }
+
     /// Removes the backend at exactly `target`, returning whether it was held.
     pub fn remove_target(&mut self, target: SocketAddrV4) -> bool {
         if self
@@ -295,6 +316,20 @@ pub struct DnsRecords(pub Vec<DnsRecordEntry>);
 rpc_toolkit::reflect_ts!(DnsRecords);
 
 impl PortForward {
+    pub(super) fn sni_pools(&self) -> impl Iterator<Item = (Option<&str>, &SniPool)> {
+        match self {
+            Self::Sni { routes, fallback } => Some((routes, fallback)),
+            Self::Dnat { .. } => None,
+        }
+        .into_iter()
+        .flat_map(|(routes, fallback)| {
+            routes
+                .iter()
+                .map(|(host, pool)| (Some(host.as_str()), pool))
+                .chain([(None, fallback)])
+        })
+    }
+
     pub fn transport(&self, key: ForwardAddress) -> Transport {
         match self {
             Self::Dnat { .. } => key.transport,

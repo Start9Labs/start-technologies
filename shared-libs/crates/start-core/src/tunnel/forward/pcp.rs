@@ -16,7 +16,7 @@ use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use tokio::net::UdpSocket;
 
 use crate::net::port_map::pcp::RESULT_NO_RESOURCES;
-use crate::net::port_map::pcp::hostname::RESULT_HOSTNAME_TAKEN;
+use crate::net::port_map::pcp::hostname::{RESULT_HOSTNAME_TAKEN, canonical_hostname};
 use crate::net::port_map::server::{GatewayBackend, MappingEntry, PCP_PORT, handle, handle6};
 use crate::net::transport::{Transport, TransportProtocol};
 use crate::prelude::*;
@@ -646,29 +646,41 @@ impl TunnelContext {
         auto_only: bool,
     ) {
         let _guard = self.forward_write_lock.lock().await;
-        let hostnames = hostnames.to_vec();
+        let hostnames: Vec<_> = hostnames.iter().map(|host| canonical_hostname(host)).collect();
+        self.remove_sni_routes_locked(source, target, &hostnames, auto_only)
+            .await;
+    }
+
+    pub(in crate::tunnel) async fn remove_sni_routes_locked(
+        &self,
+        source: SocketAddrV4,
+        target: SocketAddrV4,
+        hostnames: &[String],
+        auto_only: bool,
+    ) {
         let Some(removed) = self
             .db
             .mutate(|db| {
                 db.as_port_forwards_mut().mutate(|pf| {
+                    let key = ForwardAddress::from(source);
+                    let Some(PortForward::Sni { routes, fallback }) = pf.0.get_mut(&key) else {
+                        return Ok(Vec::new());
+                    };
                     let mut removed = Vec::new();
-                    let mut now_empty = false;
-                    if let Some(PortForward::Sni { routes, fallback }) =
-                        pf.0.get_mut(&source.into())
-                    {
-                        for (hostname, pool) in routes.iter_mut() {
-                            let owned = pool
-                                .get(target.ip())
-                                .is_some_and(|backend| !auto_only || backend.auto);
-                            if hostnames.contains(hostname) && owned && pool.remove_target(target) {
-                                removed.push(hostname.clone());
-                            }
+                    for hostname in hostnames {
+                        let Some(pool) = routes.get_mut(hostname) else { continue };
+                        let owned = pool
+                            .get(target.ip())
+                            .is_some_and(|backend| !auto_only || backend.auto);
+                        if owned && pool.remove_target(target) {
+                            removed.push(hostname.clone());
                         }
-                        routes.retain(|_, pool| !pool.is_empty());
-                        now_empty = routes.is_empty() && fallback.is_empty();
+                        if pool.is_empty() {
+                            routes.remove(hostname);
+                        }
                     }
-                    if now_empty {
-                        pf.0.remove(&source.into());
+                    if routes.is_empty() && fallback.is_empty() {
+                        pf.0.remove(&key);
                     }
                     Ok(removed)
                 })
@@ -684,11 +696,7 @@ impl TunnelContext {
         for hostname in removed {
             lease::forget(
                 self,
-                &LeaseKey::Sni {
-                    source,
-                    hostname,
-                    device: *target.ip(),
-                },
+                &LeaseKey::sni(source, Some(&hostname), *target.ip()),
             );
         }
     }
@@ -710,8 +718,7 @@ impl TunnelContext {
         } else {
             label
         };
-        // Reject conflicts before displacing a working DNAT.
-        let hostnames_owned = hostnames.to_vec();
+        let hostnames: Vec<_> = hostnames.iter().map(|host| canonical_hostname(host)).collect();
         let err_code = AtomicU8::new(RESULT_NO_RESOURCES);
         let persisted = self
             .db
@@ -723,7 +730,7 @@ impl TunnelContext {
                         &subnets,
                         source,
                         target,
-                        &hostnames_owned,
+                        &hostnames,
                         auto,
                         &default_label,
                     )
@@ -827,24 +834,17 @@ impl TunnelContext {
             if let Some(exp) = carried {
                 self.leases.mutate(|l| {
                     l.insert(
-                        LeaseKey::SniFallback {
-                            source,
-                            device: *dnat_target.ip(),
-                        },
+                        LeaseKey::sni(source, None, *dnat_target.ip()),
                         exp,
                     );
                 });
             }
         }
         if let Some(lt) = lifetime {
-            for h in hostnames {
+            for hostname in hostnames {
                 lease::stamp(
                     self,
-                    LeaseKey::Sni {
-                        source,
-                        hostname: h.clone(),
-                        device: *target.ip(),
-                    },
+                    LeaseKey::sni(source, Some(&hostname), *target.ip()),
                     lt,
                 );
             }
@@ -871,8 +871,7 @@ impl TunnelContext {
             .log_err();
     }
 
-    /// Persists a hostname-less fallback on an existing SNI port.
-    /// The same target reclaims it; a different target is rejected.
+    /// Persists a fallback backend on an existing SNI port.
     pub async fn persist_fallback_forward(
         &self,
         source: SocketAddrV4,
@@ -920,14 +919,7 @@ impl TunnelContext {
             }
         }
         if let Some(lt) = lifetime {
-            lease::stamp(
-                self,
-                LeaseKey::SniFallback {
-                    source,
-                    device: *target.ip(),
-                },
-                lt,
-            );
+            lease::stamp(self, LeaseKey::sni(source, None, *target.ip()), lt);
         }
         Ok(())
     }
@@ -973,40 +965,36 @@ impl TunnelContext {
         self.remove_sni_fallback_locked(source, target).await;
     }
 
-    pub(super) async fn remove_sni_fallback_locked(
+    pub(in crate::tunnel) async fn remove_sni_fallback_locked(
         &self,
         source: SocketAddrV4,
         target: SocketAddrV4,
     ) {
-        self.sni
-            .unregister_fallback(*source.ip(), source.port(), target);
-        lease::forget(
-            self,
-            &LeaseKey::SniFallback {
-                source,
-                device: *target.ip(),
-            },
-        );
-        self.db
+        let removed = self
+            .db
             .mutate(|db| {
                 db.as_port_forwards_mut().mutate(|pf| {
-                    use crate::tunnel::db::PortForward;
-                    let mut now_empty = false;
-                    if let Some(PortForward::Sni { routes, fallback }) =
-                        pf.0.get_mut(&source.into())
-                    {
-                        fallback.remove_target(target);
-                        now_empty = routes.is_empty() && fallback.is_empty();
+                    let key = ForwardAddress::from(source);
+                    let Some(PortForward::Sni { routes, fallback }) = pf.0.get_mut(&key) else {
+                        return Ok(false);
+                    };
+                    if !fallback.remove_target(target) {
+                        return Ok(false);
                     }
-                    if now_empty {
-                        pf.0.remove(&source.into());
+                    if routes.is_empty() && fallback.is_empty() {
+                        pf.0.remove(&key);
                     }
-                    Ok(())
+                    Ok(true)
                 })
             })
             .await
             .result
             .log_err();
+        if removed == Some(true) {
+            self.sni
+                .unregister_fallback(*source.ip(), source.port(), target);
+            lease::forget(self, &LeaseKey::sni(source, None, *target.ip()));
+        }
     }
 }
 
@@ -1133,9 +1121,7 @@ fn pool_conflict<'a>(
         return route_conflicts(existing, target, auto)
             .then_some(PoolConflict::SameDevice(existing));
     }
-    let subnet = subnets.iter().find(|net| net.contains(target.ip()));
-    let shares_subnet = |device: &Ipv4Addr| subnet.is_some_and(|net| net.contains(device));
-    (auto && !pool.0.keys().all(shares_subnet)).then_some(PoolConflict::OtherSubnet)
+    (auto && !pool.admits_automatic(*target.ip(), subnets)).then_some(PoolConflict::OtherSubnet)
 }
 
 /// A backend's owner repoints it. Any other change to its port conflicts.
@@ -2304,15 +2290,12 @@ mod tests {
 
         ctx.leases.peek(|l| {
             assert_eq!(l.get(&dnat_lease_key), Some(&expiry));
-            assert!(!l.contains_key(&super::LeaseKey::SniFallback {
-                source: src,
-                device: *target.ip(),
-            }));
-            assert!(!l.contains_key(&super::LeaseKey::Sni {
-                source: src,
-                hostname: "app.example.com".to_string(),
-                device: *target.ip(),
-            }));
+            assert!(!l.contains_key(&super::LeaseKey::sni(src, None, *target.ip())));
+            assert!(!l.contains_key(&super::LeaseKey::sni(
+                src,
+                Some("app.example.com"),
+                *target.ip(),
+            )));
         });
     }
 

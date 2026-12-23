@@ -20,7 +20,7 @@ use tokio::time::timeout;
 
 use crate::Error;
 use crate::net::port_map::pcp::RESULT_NO_RESOURCES;
-use crate::net::port_map::pcp::hostname::RESULT_HOSTNAME_TAKEN;
+use crate::net::port_map::pcp::hostname::{RESULT_HOSTNAME_TAKEN, canonical_hostname};
 use crate::net::web_server::{Accept, AcceptStream, TcpMetadata};
 use crate::util::future::NonDetachingJoinHandle;
 use crate::util::io::BackTrackingIO;
@@ -49,15 +49,6 @@ struct Pool {
     cursor: AtomicUsize,
 }
 
-impl Clone for Pool {
-    fn clone(&self) -> Self {
-        Self {
-            backends: self.backends.clone(),
-            cursor: AtomicUsize::new(self.cursor.load(Ordering::Relaxed)),
-        }
-    }
-}
-
 impl Pool {
     fn targets(&self) -> impl Iterator<Item = (SocketAddrV4, &Binding)> {
         self.backends
@@ -69,6 +60,15 @@ impl Pool {
         self.backends
             .get(target.ip())
             .is_some_and(|b| b.port == target.port())
+    }
+
+    fn restore(&mut self, device: Ipv4Addr, applied: &Binding, previous: Option<Binding>) {
+        if self.backends.get(&device) == Some(applied) {
+            match previous {
+                Some(binding) => self.backends.insert(device, binding),
+                None => self.backends.remove(&device),
+            };
+        }
     }
 
     /// Every backend, starting from the next one in round-robin order.
@@ -123,7 +123,7 @@ impl Accept for LocalHandoff {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 enum Fallback {
     /// Relayed with the client's source address preserved. Never empty.
     Relay(Pool),
@@ -231,8 +231,13 @@ pub type LocalPrefix = Arc<dyn Fn(Ipv4Addr) -> BoxFuture<'static, Option<u8>> + 
 pub struct SniRegistration {
     key: PortKey,
     device: Ipv4Addr,
-    previous: Vec<(String, Option<Binding>)>,
+    previous: PreviousBindings,
     applied: Binding,
+}
+
+enum PreviousBindings {
+    Hostnames(Vec<(String, Option<Binding>)>),
+    Fallback(Option<Binding>),
 }
 
 pub struct SniDemux {
@@ -414,12 +419,19 @@ impl SniDemux {
                 return Err(code);
             }
         };
-        let registration = SniRegistration {
+        self.bind_registration(SniRegistration {
             key,
             device,
-            previous,
+            previous: PreviousBindings::Hostnames(previous),
             applied,
-        };
+        })
+    }
+
+    fn bind_registration(
+        self: &Arc<Self>,
+        registration: SniRegistration,
+    ) -> Result<SniRegistration, u8> {
+        let key = registration.key;
         if let Err(e) = self.ensure_listener(key) {
             tracing::warn!(
                 "SNI demux bind on {}:{} failed; refusing the grant: {e}",
@@ -439,21 +451,22 @@ impl SniDemux {
             let Some(entry) = ports.get_mut(&registration.key) else {
                 return;
             };
-            for (name, previous) in registration.previous {
-                let Some(pool) = entry.hostnames.get_mut(&name) else {
-                    continue;
-                };
-                if pool.backends.get(&device) != Some(&registration.applied) {
-                    continue;
-                }
-                match previous {
-                    Some(binding) => {
-                        pool.backends.insert(device, binding);
+            match registration.previous {
+                PreviousBindings::Hostnames(previous) => {
+                    for (name, previous) in previous {
+                        if let Some(pool) = entry.hostnames.get_mut(&name) {
+                            pool.restore(device, &registration.applied, previous);
+                            if pool.backends.is_empty() {
+                                entry.hostnames.remove(&name);
+                            }
+                        }
                     }
-                    None => {
-                        pool.backends.remove(&device);
+                }
+                PreviousBindings::Fallback(previous) => {
+                    if let Some(Fallback::Relay(pool)) = &mut entry.fallback {
+                        pool.restore(device, &registration.applied, previous);
                         if pool.backends.is_empty() {
-                            entry.hostnames.remove(&name);
+                            entry.fallback = None;
                         }
                     }
                 }
@@ -499,6 +512,7 @@ impl SniDemux {
         self.add_fallback_backend(ext_ip, ext_port, target, |pool| {
             pool.backends.keys().all(|ip| ip == target.ip())
         })
+        .map(|_| ())
     }
 
     /// Adds the target to the port's source-preserving fallback pool.
@@ -509,6 +523,17 @@ impl SniDemux {
         ext_port: u16,
         target: SocketAddrV4,
     ) -> Result<(), u8> {
+        self.join_fallback_transaction(ext_ip, ext_port, target)
+            .map(|_| ())
+    }
+
+    /// Joins a fallback pool and retains the device's prior binding for rollback.
+    pub(in crate::tunnel) fn join_fallback_transaction(
+        self: &Arc<Self>,
+        ext_ip: Ipv4Addr,
+        ext_port: u16,
+        target: SocketAddrV4,
+    ) -> Result<SniRegistration, u8> {
         self.add_fallback_backend(ext_ip, ext_port, target, |_| true)
     }
 
@@ -518,25 +543,31 @@ impl SniDemux {
         ext_port: u16,
         target: SocketAddrV4,
         admits: impl Fn(&Pool) -> bool,
-    ) -> Result<(), u8> {
-        self.set_fallback((ext_ip, ext_port), |fallback| {
-            let mut pool = match fallback.take() {
-                None => Pool::default(),
-                Some(Fallback::Relay(pool)) if admits(&pool) => pool,
-                Some(held) => {
-                    *fallback = Some(held);
-                    return Err(RESULT_HOSTNAME_TAKEN);
-                }
+    ) -> Result<SniRegistration, u8> {
+        let key = (ext_ip, ext_port);
+        let device = *target.ip();
+        let applied = Binding {
+            port: target.port(),
+            expiry: None,
+        };
+        let previous = self.ports.mutate(|ports| {
+            let entry = ports.entry(key).or_default();
+            let Fallback::Relay(pool) = entry
+                .fallback
+                .get_or_insert_with(|| Fallback::Relay(Pool::default()))
+            else {
+                return Err(RESULT_HOSTNAME_TAKEN);
             };
-            pool.backends.insert(
-                *target.ip(),
-                Binding {
-                    port: target.port(),
-                    expiry: None,
-                },
-            );
-            *fallback = Some(Fallback::Relay(pool));
-            Ok(())
+            if !admits(pool) {
+                return Err(RESULT_HOSTNAME_TAKEN);
+            }
+            Ok(pool.backends.insert(device, applied.clone()))
+        })?;
+        self.bind_registration(SniRegistration {
+            key,
+            device,
+            previous: PreviousBindings::Fallback(previous),
+            applied,
         })
     }
 
@@ -549,34 +580,14 @@ impl SniDemux {
         sink: LocalSink,
         source: FallbackSource,
     ) -> Result<(), u8> {
-        self.set_fallback((ext_ip, ext_port), |fallback| {
-            if matches!(fallback, Some(Fallback::Relay(_))) {
-                return Err(RESULT_HOSTNAME_TAKEN);
-            }
-            *fallback = Some(Fallback::Local { sink, source });
-            Ok(())
-        })
-    }
-
-    /// Applies a fallback change, restoring the prior fallback when the
-    /// listener cannot bind.
-    fn set_fallback(
-        self: &Arc<Self>,
-        key: PortKey,
-        change: impl FnOnce(&mut Option<Fallback>) -> Result<(), u8>,
-    ) -> Result<(), u8> {
+        let key = (ext_ip, ext_port);
         let previous = self.ports.mutate(|ports| {
             let entry = ports.entry(key).or_default();
-            let previous = entry.fallback.clone();
-            change(&mut entry.fallback).map(|()| previous)
-        });
-        let previous = match previous {
-            Ok(previous) => previous,
-            Err(code) => {
-                self.reap_if_empty(key);
-                return Err(code);
+            if matches!(&entry.fallback, Some(Fallback::Relay(_))) {
+                return Err(RESULT_HOSTNAME_TAKEN);
             }
-        };
+            Ok(entry.fallback.replace(Fallback::Local { sink, source }))
+        })?;
         if let Err(e) = self.ensure_listener(key) {
             tracing::warn!(
                 "SNI demux bind on {}:{} failed; refusing the fallback: {e}",
@@ -941,7 +952,7 @@ fn record_complete(buf: &[u8]) -> bool {
 }
 
 fn lowercased(hostnames: &[String]) -> Vec<String> {
-    hostnames.iter().map(|h| h.to_ascii_lowercase()).collect()
+    hostnames.iter().map(|h| canonical_hostname(h)).collect()
 }
 
 /// Extract the (lowercased) SNI host_name from a buffered TLS ClientHello via
@@ -959,7 +970,7 @@ fn extract_sni(buf: &[u8]) -> Option<String> {
         Ok(Some(accepted)) => accepted
             .client_hello()
             .server_name()
-            .map(|s| s.to_ascii_lowercase()),
+            .map(canonical_hostname),
         _ => None,
     }
 }
@@ -1419,6 +1430,30 @@ mod tests {
                 .clone()
         });
         assert_eq!(after, before);
+    }
+
+    #[tokio::test]
+    async fn rollback_restores_only_the_selected_fallback_backend() {
+        let demux = SniDemux::new();
+        let ip = Ipv4Addr::LOCALHOST;
+        let port = 0;
+        let original = "10.59.0.2:443".parse().unwrap();
+        let other = "10.59.0.3:8443".parse().unwrap();
+        demux.join_fallback(ip, port, original).unwrap();
+        let registration = demux
+            .join_fallback_transaction(ip, port, "10.59.0.2:9443".parse().unwrap())
+            .unwrap();
+        demux.join_fallback(ip, port, other).unwrap();
+        demux.rollback(registration);
+        demux.ports.peek(|ports| {
+            let Some(Fallback::Relay(pool)) = &ports[&(ip, port)].fallback else {
+                panic!("missing fallback");
+            };
+            assert_eq!(
+                pool.targets().map(|(target, _)| target).collect::<Vec<_>>(),
+                [original, other],
+            );
+        });
     }
 
     fn pool(octets: &[u8]) -> Pool {
