@@ -181,9 +181,9 @@ Recognises a trunk (a port tagged in a profile VLAN and untagged in none; VLANs 
 
 The gateway of the router's own connections, which profiles without one of their own follow. `UciProfile::gateway` is the one place a profile's gateway is resolved; nothing else reads the stored `outbound`.
 
-`14-startwrt-router-outbound.nft` marks connections opened by userspace sockets on the router. Policy rules send marked packets to the VPN's chain table, which refuses them while the tunnel is down. WireGuard's own packets come from the kernel and stay unmarked. dnsmasq and SmartDNS are exempt by group: each query for a VPN is bound to its interface, and the others belong to the WAN. Time sync is exempt by port.
+`14-startwrt-router-outbound.nft` marks connections opened by userspace sockets on the router. The router's marked policy rules consult the VPN's chain table, then refuse traffic rather than consult the main table. The output classifier exempts local interfaces before marking. WireGuard's own packets come from the kernel and stay unmarked. dnsmasq and SmartDNS are exempt by group: each query for a VPN is bound to its interface, and the others belong to the WAN. Time sync is exempt by port.
 
-The router's dnsmasq forwards to the system gateway's DNS. `wan_resolved_names` lists the names that resolve over the WAN instead, through SmartDNS's `system` group or, with ISP DNS, the `dns_wan_resolver` dnsmasq instance on `127.0.0.1#5298`.
+The router's dnsmasq forwards to the system gateway's DNS or to the router's Static DNS. `wan_resolved_names` lists the names that use the WAN's DNS regardless of the router's DNS choice: SmartDNS's `system` group or, with ISP DNS, the `dns_wan_resolver` dnsmasq instance on `127.0.0.1#5298`.
 
 ### auth.rs — Authentication
 

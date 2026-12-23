@@ -500,9 +500,6 @@ pub struct NetworkRule {
     pub action: Option<String>,
     #[uci(default)]
     pub priority: Option<u32>,
-    /// Set to 0 to fall through on default-route-only matches in the looked-up table.
-    #[uci(default)]
-    pub suppress_prefixlength: Option<u32>,
 }
 
 #[derive(Debug, TypedSection, Default)]

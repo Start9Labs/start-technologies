@@ -25,11 +25,9 @@ const PINNED_WAN: &str = "direct";
 /// Set by `14-startwrt-router-outbound.nft` on the router's own connections.
 const ROUTER_MARK: &str = "0x100/0x100";
 /// After the VPN chain rules and before the DNAT-return rule.
-const ROUTER_LOCAL_PRIORITY: u32 = 95;
 const ROUTER_TABLE_PRIORITY: u32 = 96;
 const ROUTER_REJECT_PRIORITY: u32 = 97;
 const ROUTER_RULE_PREFIX: &str = "router_outbound";
-const MAIN_TABLE: u32 = 254;
 
 #[derive(Debug, Default, TypedSection)]
 #[uci(ty = "system_outbound")]
@@ -119,37 +117,23 @@ pub(crate) fn rewrite_router_rules(cfgs: &mut Configs) -> Result<(), Error> {
     })?;
     let mark = Some(ROUTER_MARK.to_string());
     let unreachable = Some("unreachable".to_string());
+    // Marked traffic must not consult WAN routes in the main table.
     // Two reject priorities keep one installed while netifd replaces its rules.
     let rules = [
-        (
-            "local",
-            Some(MAIN_TABLE),
-            Some(0),
-            None,
-            ROUTER_LOCAL_PRIORITY,
-        ),
-        ("table", Some(table), None, None, ROUTER_TABLE_PRIORITY),
-        (
-            "block",
-            None,
-            None,
-            unreachable.clone(),
-            ROUTER_REJECT_PRIORITY,
-        ),
+        ("table", Some(table), None, ROUTER_TABLE_PRIORITY),
+        ("block", None, unreachable.clone(), ROUTER_REJECT_PRIORITY),
         (
             "block_backup",
-            None,
             None,
             unreachable,
             ROUTER_REJECT_PRIORITY + 1,
         ),
     ];
-    for (role, lookup, suppress_prefixlength, action, priority) in rules {
+    for (role, lookup, action, priority) in rules {
         cfgs["network"].append(
             &NetworkRule {
                 mark: mark.clone(),
                 lookup,
-                suppress_prefixlength,
                 action: action.clone(),
                 priority: Some(priority),
                 ..Default::default()
@@ -160,7 +144,6 @@ pub(crate) fn rewrite_router_rules(cfgs: &mut Configs) -> Result<(), Error> {
             &NetworkRule6 {
                 mark: mark.clone(),
                 lookup,
-                suppress_prefixlength,
                 action,
                 priority: Some(priority),
                 ..Default::default()
@@ -533,25 +516,34 @@ config timeserver 'ntp'
         let cfgs = parse_all(ctx.uci_root(), &arena, &["network"])
             .await
             .unwrap();
-        let mut v4: Vec<NetworkRule> = cfgs["network"]
+        let rules = cfgs["network"]
             .sections
             .iter()
-            .filter(|s| s.name().is_some_and(|n| n.starts_with(ROUTER_RULE_PREFIX)))
-            .filter_map(|s| s.get().ok())
+            .filter(|s| s.name().is_some_and(|n| n.starts_with(ROUTER_RULE_PREFIX)));
+        let mut v4: Vec<_> = rules
+            .clone()
+            .filter_map(|s| s.get::<NetworkRule>().ok())
+            .map(|r| (r.priority, r.mark, r.lookup, r.action))
             .collect();
-        v4.sort_by_key(|rule| rule.priority);
-        assert!(v4
-            .iter()
-            .all(|rule| rule.mark.as_deref() == Some(ROUTER_MARK)));
-        assert_eq!(v4[0].suppress_prefixlength, Some(0));
-        assert_eq!(v4[1].lookup, Some(6007));
-        assert_eq!(v4[2].action.as_deref(), Some("unreachable"));
-        let v6 = cfgs["network"]
-            .sections
-            .iter()
-            .filter(|s| s.ty() == "rule6" && s.name().is_some_and(|n| n.starts_with("router_")))
-            .count();
-        assert_eq!(v6, v4.len(), "IPv6 is refused where IPv4 is");
+        let mut v6: Vec<_> = rules
+            .filter_map(|s| s.get::<NetworkRule6>().ok())
+            .map(|r| (r.priority, r.mark, r.lookup, r.action))
+            .collect();
+        v4.sort();
+        v6.sort();
+        assert_eq!(v4, v6);
+        let [(Some(table_priority), Some(mark), Some(6007), None), rejects @ ..] = v4.as_slice()
+        else {
+            panic!("The first rule must look up the VPN table: {v4:?}");
+        };
+        assert_eq!(mark.as_str(), ROUTER_MARK);
+        assert!(!rejects.is_empty());
+        for (priority, mark, lookup, action) in rejects {
+            assert!(priority.is_some_and(|priority| priority > *table_priority));
+            assert_eq!(mark.as_deref(), Some(ROUTER_MARK));
+            assert_eq!(lookup, &None, "marked traffic cannot look up the main table");
+            assert_eq!(action.as_deref(), Some("unreachable"));
+        }
         assert!(text(&ctx.0, "firewall").contains("vpn_wg_test"));
 
         choose(&ctx, system_via("wan")).await;
@@ -580,6 +572,32 @@ config timeserver 'ntp'
         choose(&ctx, system_via("wan")).await;
         assert_eq!(router_upstreams(&ctx).await, untouched);
         assert!(!text(&ctx.0, "dhcp").contains("5298"));
+    }
+
+    #[tokio::test]
+    async fn router_static_dns_on_wan_does_not_override_time_or_vpn_bootstrap() {
+        let (_dir, ctx) = router();
+        choose(
+            &ctx,
+            SystemOutbound {
+                gateway: "wan".into(),
+                dns: vec![DnsServer {
+                    address: "9.9.9.9".into(),
+                    ssl: true,
+                }],
+            },
+        )
+        .await;
+        let (servers, noresolv) = router_upstreams(&ctx).await;
+        assert!(noresolv);
+        for server in [
+            "127.0.0.1#5299",
+            "/0.openwrt.pool.ntp.org/127.0.0.1#5298",
+            "/se.vpn.example/127.0.0.1#5298",
+        ] {
+            assert!(servers.iter().any(|s| s == server), "missing {server}");
+        }
+        assert!(text(&ctx.0, "dhcp").contains("option port '5298'"));
     }
 
     #[tokio::test]
