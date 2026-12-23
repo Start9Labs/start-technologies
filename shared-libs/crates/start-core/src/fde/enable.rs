@@ -1,5 +1,6 @@
 //! Pending enablement retains DEFAULT until durable compatible EFI activation.
 //! Initial administrator installation is distinct from account password replacement.
+//! Pausing committed setup preserves current administrator credentials and original DEFAULT authority.
 
 use serde::{Deserialize, Serialize};
 
