@@ -24,4 +24,4 @@ A binding gated with `proxy.auth` challenges every client on every address, the 
 
 The gated service: [llama-cpp](https://github.com/Start9Labs/llama-cpp-startos) — `startos/interfaces.ts` (Basic-gated Web UI host, Bearer-gated API host on the same port), `startos/init/initializeService.ts`, `startos/fileModels/credentials.json.ts`, `startos/actions/apiKey.ts`. [vllm](https://github.com/Start9Labs/vllm-startos) publishes its key the same way.
 
-A dependent: [DeepSeek Harness](https://github.com/Start9-Community/DeepseekHarnessStart9) — `startos/backends.ts` (`resolveBaseUrl`, `readPublicApiKey`).
+A dependent: [DeepSeek Harness](https://github.com/Start9-Community/deepseek-harness-startos) — `startos/backends.ts` (`resolveBaseUrl`, `readPublicApiKey`).
