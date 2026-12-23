@@ -10,7 +10,7 @@ Create an action with `sdk.Action.withoutInput()` that generates a new password 
 
 ## Example
 
-The handler of a no-input action, for an app that ships a reset command:
+The handler of a no-input action, for an app whose reset command reads the new password from stdin. Keep the password out of command-line arguments, which can appear in process listings and execution errors:
 
 ```typescript
 async ({ effects }) => {
@@ -26,7 +26,7 @@ async ({ effects }) => {
       readonly: false,
     }),
     'reset-password',
-    sub => sub.execFail(['my-app', 'reset-password', '--user', 'admin', '--password', password]),
+    sub => sub.execFail(['my-app', 'reset-password', '--user', 'admin', '--password-stdin'], { input: `${password}\n` }),
   )
 
   return {
