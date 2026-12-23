@@ -26,6 +26,7 @@ use crate::shared_volumes::{
     parse_id, source,
 };
 use crate::util::Invoke;
+use crate::util::io::delete_dir;
 use crate::util::sync::SyncMutex;
 
 pub(super) fn selected_ids(
@@ -102,6 +103,18 @@ async fn update_copy(copy: &Path, source: &Path, owners: Owners) -> Result<(), E
     sync_directory(copy).await
 }
 
+/// Reclaims copies StartOS 0.4.3 left when a backup was interrupted.
+async fn remove_abandoned_copies(copy: &Path) -> Result<(), Error> {
+    let data = copy.parent().or_not_found("volume data directory")?;
+    let mut entries = tokio::fs::read_dir(data).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        if entry.path() != copy {
+            delete_dir(entry.path()).await?;
+        }
+    }
+    Ok(())
+}
+
 fn generation_path(data: &Path, generation: &str) -> Result<PathBuf, Error> {
     let generation = generation.parse::<Guid>().map_err(|_| {
         Error::new(
@@ -174,6 +187,7 @@ pub(super) async fn backup_volume(
         let generation = target_generation(id, backup.metadata.shared_volume_backups.get(id));
         let copy = generation_path(&backup.shared_volume_data(id), &generation)?;
         update_copy(&copy, source.path(), owners).await?;
+        remove_abandoned_copies(&copy).await.log_err();
         Ok(generation)
     }
     .await;
@@ -629,6 +643,25 @@ mod tests {
             std::fs::read_dir(copy.parent().unwrap()).unwrap().count(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn abandoned_copies_are_removed_without_touching_the_recorded_copy_or_other_volumes() {
+        let fixture = tempfile::tempdir().unwrap();
+        let data = fixture.path().join("volume/data");
+        let copy = generation_path(&data, Guid::new().as_ref()).unwrap();
+        let staging = data.join(format!(".{}.staging", Guid::new()));
+        let unpublished = generation_path(&data, Guid::new().as_ref()).unwrap();
+        let other = fixture.path().join("other/data/copy");
+        for path in [&copy, &staging, &unpublished, &other] {
+            std::fs::create_dir_all(path).unwrap();
+            std::fs::write(path.join("file"), b"contents").unwrap();
+        }
+        remove_abandoned_copies(&copy).await.unwrap();
+        assert_eq!(std::fs::read(copy.join("file")).unwrap(), b"contents");
+        assert!(!staging.exists());
+        assert!(!unpublished.exists());
+        assert!(other.join("file").exists());
     }
 
     #[tokio::test]
