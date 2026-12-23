@@ -1,12 +1,16 @@
 //! Once enforced, a StartWRT save preserves a direct Admin assignment.
 //! A tagged uplink or inbound VPN is not a direct assignment.
-//! The cutover stays pending until an Admin path is ready and fw4 reloads.
+//! The cutover stays pending until a direct Admin path is live and fw4 enforces it.
+
+mod live;
 
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::Path;
 
-use uciedit::openwrt::{NetworkInterface, WifiDevice, WifiInterface, WifiStation, WifiVlan};
+use uciedit::openwrt::{
+    FirewallTarget, NetworkInterface, WifiDevice, WifiInterface, WifiStation, WifiVlan,
+};
 use uciedit::{Arena, Config, Configs, Section, TypedSection};
 
 use crate::ethernet::{find_lan_bridge, is_wired_port, lan_bridge_vlans, port_vlans};
@@ -38,7 +42,7 @@ pub(crate) fn awaits_admin(startwrt: &Config<'_>) -> bool {
 }
 
 pub(crate) fn has_direct_admin(cfgs: &Configs) -> Result<bool, Error> {
-    Ok(has_admin_password(cfgs) || has_admin_port(cfgs)?)
+    Ok(!admin_wifi(cfgs).is_empty() || admin_ports(cfgs)?.is_some())
 }
 
 /// Refuses a save that removes the last direct Admin assignment.
@@ -61,7 +65,7 @@ pub(crate) fn check(had_direct_admin: bool, cfgs: &Configs) -> Result<(), Error>
 pub(crate) fn restrict_or_await(cfgs: &mut Configs) -> Result<bool, Error> {
     if has_direct_admin(cfgs)? {
         let restricted = restrict_router_access(cfgs)?;
-        return Ok(stop_awaiting(&mut cfgs["startwrt"]) || restricted);
+        return Ok(stop_awaiting(&mut cfgs["startwrt"]) || restricted.changed);
     }
     await_unless_assigned(cfgs)
 }
@@ -87,20 +91,26 @@ fn stop_awaiting(startwrt: &mut Config<'_>) -> bool {
     startwrt.sections.len() != before
 }
 
-/// The caller applies the assignment before settling the cutover.
 pub(crate) async fn settle(uci_root: &Path, effectful: bool) {
     let now = if effectful {
         Some(crate::profiles::chrono_now().await)
     } else {
         None
     };
-    let reload = || async move {
+    let ready = |paths| async move {
         if effectful {
-            crate::run_init_script(Path::new("/etc/init.d/firewall"), "reload").await?;
+            live::has_direct_admin(paths).await
+        } else {
+            Ok(true)
+        }
+    };
+    let reload = |inputs| async move {
+        if effectful {
+            live::reload_firewall(inputs).await?;
         }
         Ok(())
     };
-    match enforce_once_assigned(uci_root, now, reload).await {
+    match enforce_once_assigned(uci_root, now, ready, reload).await {
         Ok(false) => (),
         Ok(true) => crate::activity::log(
             "system",
@@ -113,50 +123,83 @@ pub(crate) async fn settle(uci_root: &Path, effectful: bool) {
     }
 }
 
-fn ready_to_enforce(cfgs: &Configs, now: Option<(usize, u32)>) -> Result<bool, Error> {
-    match now {
-        Some(now) if crate::wifi::blackout_at(&cfgs["startwrt"], now)? => has_admin_port(cfgs),
-        _ => has_direct_admin(cfgs),
+struct AdminPaths {
+    ethernet: Option<AdminPorts>,
+    wifi: Vec<AdminAccessPoint>,
+    admin_vlan: String,
+}
+
+impl AdminPaths {
+    fn read(cfgs: &Configs, now: Option<(usize, u32)>) -> Result<Self, Error> {
+        let wifi = match now {
+            Some(now) if crate::wifi::blackout_at(&cfgs["startwrt"], now)? => Vec::new(),
+            _ => admin_wifi(cfgs),
+        };
+        Ok(Self {
+            ethernet: admin_ports(cfgs)?,
+            wifi,
+            admin_vlan: admin_vlan(&cfgs["startwrt"]).to_string(),
+        })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.ethernet.is_none() && self.wifi.is_empty()
     }
 }
 
-/// Whether the cutover completed. Conflicts recheck the staged firewall.
-async fn enforce_once_assigned<R: Future<Output = Result<(), Error>>>(
+async fn enforce_once_assigned<A, R>(
     uci_root: &Path,
     now: Option<(usize, u32)>,
-    reload: impl Fn() -> R,
-) -> Result<bool, Error> {
+    ready: impl Fn(AdminPaths) -> A,
+    reload: impl Fn(Vec<(String, FirewallTarget)>) -> R,
+) -> Result<bool, Error>
+where
+    A: Future<Output = Result<bool, Error>>,
+    R: Future<Output = Result<(), Error>>,
+{
     let mut retries = 4;
     loop {
         let bytes = uciedit::read_all(uci_root, CONFIGS).await?;
-        let (frozen, firewall_changed) = {
+        let (frozen, access, paths) = {
             let arena = Arena::new();
             let mut cfgs = bytes.parse(&arena)?;
-            if !awaits_admin(&cfgs["startwrt"]) || !ready_to_enforce(&cfgs, now)? {
+            if !awaits_admin(&cfgs["startwrt"]) {
                 return Ok(false);
             }
-            let firewall_changed = restrict_router_access(&mut cfgs)?;
-            if !firewall_changed {
+            let paths = AdminPaths::read(&cfgs, now)?;
+            if paths.is_empty() {
+                return Ok(false);
+            }
+            let access = restrict_router_access(&mut cfgs)?;
+            if !access.changed {
                 stop_awaiting(&mut cfgs["startwrt"]);
             }
-            (cfgs.freeze(), firewall_changed)
+            (cfgs.freeze(), access, paths)
         };
-        if !firewall_changed {
-            reload().await?;
+        if !ready(paths).await? {
+            return Ok(false);
+        }
+        if !access.changed {
+            reload(access.non_admin_input).await?;
         }
         match uciedit::write_all(uci_root, frozen).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => retries -= 1,
             Err(e) => return Err(e.into()),
-            Ok(()) if !firewall_changed => return Ok(true),
+            Ok(()) if !access.changed => return Ok(true),
             Ok(()) => (),
         }
     }
 }
 
-/// Whether a LAN port carries the Admin profile untagged.
-fn has_admin_port(cfgs: &Configs) -> Result<bool, Error> {
+struct AdminPorts {
+    bridge: String,
+    vlan: Option<u16>,
+    ports: Vec<String>,
+}
+
+fn admin_ports(cfgs: &Configs) -> Result<Option<AdminPorts>, Error> {
     let Some(bridge) = find_lan_bridge(cfgs)? else {
-        return Ok(false);
+        return Ok(None);
     };
     let device_of = |name: &str| {
         cfgs["network"]
@@ -166,27 +209,70 @@ fn has_admin_port(cfgs: &Configs) -> Result<bool, Error> {
             .and_then(|s| s.option("device").map(|device| device.into_owned()))
     };
     let wan = device_of(WAN_INTERFACE);
-    let mut ports = bridge
+    let ports = bridge
         .ports
-        .iter()
-        .filter(|port| is_wired_port(port) && wan.as_ref() != Some(*port));
-    if lan_bridge_vlans(cfgs)?.is_empty() {
-        // Without VLAN filtering, only a LAN on the bridge itself is untagged.
-        let untagged = device_of(LAN_INTERFACE).as_ref() == Some(&bridge.name);
-        return Ok(untagged && ports.next().is_some());
-    }
-    let admin = admin_vlan(&cfgs["startwrt"]);
-    let vlans = port_vlans(cfgs)?;
-    let trunks = crate::trunk::trunk_ports(
-        cfgs,
-        &bridge.name,
-        &profile_vlans(&ServerContext::default(), cfgs)?,
-    )?;
-    Ok(ports.any(|port| vlans.get(port) == Some(&admin) && !trunks.contains(port)))
+        .into_iter()
+        .filter(|port| is_wired_port(port) && wan.as_ref() != Some(port));
+    let (vlan, ports): (_, Vec<_>) = if lan_bridge_vlans(cfgs)?.is_empty() {
+        if device_of(LAN_INTERFACE).as_ref() != Some(&bridge.name) {
+            return Ok(None);
+        }
+        (None, ports.collect())
+    } else {
+        let admin = admin_vlan(&cfgs["startwrt"]);
+        let vlans = port_vlans(cfgs)?;
+        let trunks = crate::trunk::trunk_ports(
+            cfgs,
+            &bridge.name,
+            &profile_vlans(&ServerContext::default(), cfgs)?,
+        )?;
+        let ports = ports
+            .filter(|port| vlans.get(port) == Some(&admin) && !trunks.contains(port))
+            .collect();
+        (Some(admin), ports)
+    };
+    Ok((!ports.is_empty()).then_some(AdminPorts {
+        bridge: bridge.name,
+        vlan,
+        ports,
+    }))
 }
 
-/// Whether an enabled access point has a password that joins the Admin profile.
-fn has_admin_password(cfgs: &Configs) -> bool {
+struct AdminAccessPoint {
+    radio: String,
+    section: Option<String>,
+    keys: BTreeSet<String>,
+}
+
+struct WifiMembership {
+    joins_lan: bool,
+    requires_vlan: bool,
+    key: Option<String>,
+    vid: Option<String>,
+}
+
+fn keys_on_admin(
+    ap: WifiMembership,
+    mut vlans: impl Iterator<Item = WifiMembership>,
+    stations: impl Iterator<Item = WifiMembership>,
+    admin: &str,
+) -> BTreeSet<String> {
+    let untagged = ap.joins_lan && !ap.requires_vlan;
+    let tagged = vlans.any(|s| s.joins_lan && s.vid.as_deref() == Some(admin));
+    ap.key
+        .filter(|_| untagged)
+        .into_iter()
+        .chain(stations.filter_map(|s| {
+            let joins_admin = match s.vid.as_deref() {
+                None => untagged,
+                Some(vid) => tagged && vid == admin,
+            };
+            s.key.filter(|_| joins_admin)
+        }))
+        .collect()
+}
+
+fn admin_wifi(cfgs: &Configs) -> Vec<AdminAccessPoint> {
     let wireless = &cfgs["wireless"].sections;
     let admin = admin_vlan(&cfgs["startwrt"]).to_string();
     let enabled = |section: &Section<'_>| {
@@ -206,9 +292,9 @@ fn has_admin_password(cfgs: &Configs) -> bool {
             s.ty() == WifiInterface::TY
                 && enabled(s)
                 && s.option("mode").is_none_or(|mode| mode == "ap")
-                && s.option("device").is_some_and(|d| radios.contains(&d))
         })
-        .any(|ap| {
+        .filter_map(|ap| {
+            let radio = ap.option("device").filter(|d| radios.contains(d))?;
             let name = ap.name();
             let selects_ap = |section: &Section<'_>| {
                 let aps = section.words("iface");
@@ -217,25 +303,34 @@ fn has_admin_password(cfgs: &Configs) -> bool {
                         .iter()
                         .any(|iface| Some(iface.as_str()) == name.as_deref())
             };
-            let joins_lan = |s: &Section<'_>| s.words("network").iter().any(|n| n == LAN_INTERFACE);
-            // `2` drops a password that names no VLAN.
-            let untagged = joins_lan(ap) && ap.option("dynamic_vlan").as_deref() != Some("2");
-            let tagged = wireless.iter().any(|s| {
-                s.ty() == WifiVlan::TY
-                    && selects_ap(s)
-                    && joins_lan(s)
-                    && s.option("vid").as_deref() == Some(admin.as_str())
-            });
-            (untagged && ap.option("key").is_some())
-                || wireless.iter().any(|s| {
-                    s.ty() == WifiStation::TY
-                        && selects_ap(s)
-                        && match s.option("vid") {
-                            None => untagged,
-                            Some(vid) => tagged && vid == admin,
-                        }
-                })
+            let memberships = |kind: &'static str| {
+                wireless
+                    .iter()
+                    .filter(move |s| s.ty() == kind && selects_ap(s))
+                    .map(config_membership)
+            };
+            let keys = keys_on_admin(
+                config_membership(ap),
+                memberships(WifiVlan::TY),
+                memberships(WifiStation::TY),
+                &admin,
+            );
+            (!keys.is_empty()).then(|| AdminAccessPoint {
+                radio: radio.into_owned(),
+                section: name.map(|name| name.into_owned()),
+                keys,
+            })
         })
+        .collect()
+}
+
+fn config_membership(section: &Section<'_>) -> WifiMembership {
+    WifiMembership {
+        joins_lan: section.words("network").iter().any(|n| n == LAN_INTERFACE),
+        requires_vlan: section.option("dynamic_vlan").as_deref() == Some("2"),
+        key: section.option("key").map(|s| s.into_owned()),
+        vid: section.option("vid").map(|s| s.into_owned()),
+    }
 }
 
 #[cfg(test)]
@@ -663,17 +758,25 @@ config wifi-iface 'default_radio0'
             "config wifi_blackout 'blackout'\n\tlist windows '01:00|02:00|1'\n",
         );
 
-        let during = enforce_once_assigned(router.0.path(), Some((1, 75)), || async {
-            panic!("a blackout must defer the firewall reload");
-        })
+        let during = enforce_once_assigned(
+            router.0.path(),
+            Some((1, 75)),
+            |_| async { panic!("Wi-Fi alone must defer readiness during a blackout") },
+            |_| async { panic!("a blackout must defer the firewall reload") },
+        )
         .await
         .unwrap();
         assert!(!during);
         assert_eq!(router.guest_access().await, (FirewallTarget::ACCEPT, true));
 
-        let after = enforce_once_assigned(router.0.path(), Some((1, 120)), || async { Ok(()) })
-            .await
-            .unwrap();
+        let after = enforce_once_assigned(
+            router.0.path(),
+            Some((1, 120)),
+            |_| async { Ok(true) },
+            |_| async { Ok(()) },
+        )
+        .await
+        .unwrap();
         assert!(after);
         assert_eq!(router.guest_access().await, (FirewallTarget::REJECT, false));
     }
@@ -690,15 +793,44 @@ config wifi-iface 'default_radio0'
             "startwrt",
             "config wifi_blackout 'blackout'\n\tlist windows '01:00|02:00|1'\n",
         );
-        let during = enforce_once_assigned(router.0.path(), Some((1, 75)), || async { Ok(()) })
-            .await
-            .unwrap();
+        let during = enforce_once_assigned(
+            router.0.path(),
+            Some((1, 75)),
+            |paths| async move { Ok(paths.ethernet.is_some() && paths.wifi.is_empty()) },
+            |_| async { Ok(()) },
+        )
+        .await
+        .unwrap();
         assert!(during);
         assert_eq!(router.guest_access().await, (FirewallTarget::REJECT, false));
     }
 
     #[tokio::test]
-    async fn a_failed_firewall_reload_leaves_activation_pending() {
+    async fn a_saved_port_without_a_live_admin_path_leaves_the_firewall_open() {
+        let router = Router::upgraded_without_admin().await;
+        std::fs::write(
+            router.0.path().join("network"),
+            network("\tlist ports 'eth0:u*'\n", "\tlist ports 'eth2:u*'\n"),
+        )
+        .unwrap();
+
+        let done = enforce_once_assigned(
+            router.0.path(),
+            None,
+            |paths| async move {
+                assert!(paths.ethernet.is_some());
+                Ok(false)
+            },
+            |_| async { panic!("a saved assignment must not trigger a firewall reload") },
+        )
+        .await
+        .unwrap();
+        assert!(!done);
+        assert_eq!(router.guest_access().await, (FirewallTarget::ACCEPT, true));
+    }
+
+    #[tokio::test]
+    async fn an_unapplied_firewall_leaves_activation_pending() {
         let router = Router::upgraded_without_admin().await;
         std::fs::write(
             router.0.path().join("wireless"),
@@ -706,21 +838,45 @@ config wifi-iface 'default_radio0'
         )
         .unwrap();
 
-        let result = enforce_once_assigned(router.0.path(), None, || async {
-            assert_eq!(router.guest_access().await, (FirewallTarget::REJECT, true));
-            Err(Error::new(
-                eyre!("firewall reload failed"),
-                ErrorKind::Network,
-            ))
-        })
+        let result = enforce_once_assigned(
+            router.0.path(),
+            None,
+            |_| async { Ok(true) },
+            |inputs| {
+                let router = &router;
+                async move {
+                    assert_eq!(router.guest_access().await, (FirewallTarget::REJECT, true));
+                    live::verify_zone_inputs(
+                        json!({"nftables": [{"rule": {
+                            "chain": "input_vlan_guest",
+                            "expr": [{"jump": {"target": "accept_from_vlan_guest"}}],
+                        }}]}),
+                        &inputs,
+                    )
+                }
+            },
+        )
         .await;
         assert_eq!(result.unwrap_err().kind, ErrorKind::Network);
         assert_eq!(router.guest_access().await, (FirewallTarget::REJECT, true));
 
         assert!(
-            enforce_once_assigned(router.0.path(), None, || async { Ok(()) })
-                .await
-                .unwrap()
+            enforce_once_assigned(
+                router.0.path(),
+                None,
+                |_| async { Ok(true) },
+                |inputs| async move {
+                    live::verify_zone_inputs(
+                        json!({"nftables": [{"rule": {
+                            "chain": "input_vlan_guest",
+                            "expr": [{"jump": {"target": "reject_from_vlan_guest"}}],
+                        }}]}),
+                        &inputs,
+                    )
+                },
+            )
+            .await
+            .unwrap()
         );
         assert_eq!(router.guest_access().await, (FirewallTarget::REJECT, false));
     }

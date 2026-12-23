@@ -2060,7 +2060,7 @@ async fn run_wifi(arg: Option<&str>) -> Result<(), Error> {
 /// Applies config to live netifd without forcing radios up.
 pub(crate) async fn reload_wifi_if_netifd_ready() -> Result<(), Error> {
     let _lock = lock_radios().await?;
-    if query_wireless_status()
+    if query_wireless_status::<RadioStatus>()
         .await?
         .is_some_and(|radios| !radios.is_empty())
     {
@@ -2128,7 +2128,7 @@ async fn apply_blackout_locked(uci_root: &Path) -> Result<bool, Error> {
     } else {
         read_enabled_radios(uci_root).await?
     };
-    let action = match settled_wireless_status().await {
+    let action = match settled_radios(|radio: &RadioStatus| radio.pending).await {
         Some(radios) => radio_action(&radios, inside, &enabled),
         None => inside.then_some("down"),
     };
@@ -2171,6 +2171,29 @@ impl RadioStatus {
     }
 }
 
+#[derive(Deserialize)]
+pub(crate) struct RadioInterfaces {
+    #[serde(flatten)]
+    status: RadioStatus,
+    #[serde(default)]
+    interfaces: Vec<serde_json::Value>,
+}
+
+impl RadioInterfaces {
+    pub(crate) fn active(&self) -> impl Iterator<Item = &serde_json::Value> {
+        self.interfaces.iter().filter(|interface| {
+            self.status.enabled()
+                && self.status.up
+                && !self.status.pending
+                && interface["ifname"].as_str().is_some_and(|name| !name.is_empty())
+        })
+    }
+}
+
+pub(crate) async fn settled_radio_interfaces() -> Option<BTreeMap<String, RadioInterfaces>> {
+    settled_radios(|radio: &RadioInterfaces| radio.status.pending).await
+}
+
 /// A disabled radio reports `up` while broadcasting nothing.
 fn any_radio_on(radios: &BTreeMap<String, RadioStatus>) -> bool {
     radios.values().any(|r| r.enabled() && (r.up || r.pending))
@@ -2183,7 +2206,10 @@ struct RadioStatusConfig {
 }
 
 /// `None` before netifd registers its wireless object.
-async fn query_wireless_status() -> Result<Option<BTreeMap<String, RadioStatus>>, Error> {
+async fn query_wireless_status<T>() -> Result<Option<BTreeMap<String, T>>, Error>
+where
+    T: serde::de::DeserializeOwned,
+{
     const UBUS_STATUS_NOT_FOUND: i32 = 4;
 
     let out = tokio::process::Command::new("ubus")
@@ -2208,15 +2234,17 @@ async fn wireless_status() -> Option<BTreeMap<String, RadioStatus>> {
 }
 
 /// Waits up to 5 s for every radio to finish setup or teardown.
-async fn settled_wireless_status() -> Option<BTreeMap<String, RadioStatus>> {
+async fn settled_radios<T: serde::de::DeserializeOwned>(
+    is_pending: impl Fn(&T) -> bool,
+) -> Option<BTreeMap<String, T>> {
     for _ in 0..20 {
-        let radios = wireless_status().await?;
-        if !radios.values().any(|r| r.pending) {
+        let radios = query_wireless_status().await.ok().flatten()?;
+        if !radios.values().any(&is_pending) {
             return Some(radios);
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
-    wireless_status().await
+    query_wireless_status().await.ok().flatten()
 }
 
 /// Enablement comes from UCI; blackout saves can leave netifd's config stale.
