@@ -2309,6 +2309,8 @@ async fn run_sweep(pc: Arc<PortControl>) {
             tracing::warn!("port-control sweep failed: {e}");
         }
         pc.sni_maintain().await;
+        // A radio can take longer to start than the save that enabled it waits.
+        crate::admin_access::settle(&pc.uci_root, true).await;
     }
 }
 

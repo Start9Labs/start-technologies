@@ -860,24 +860,22 @@ config wifi-iface 'default_radio0'
         assert_eq!(result.unwrap_err().kind, ErrorKind::Network);
         assert_eq!(router.guest_access().await, (FirewallTarget::REJECT, true));
 
-        assert!(
-            enforce_once_assigned(
-                router.0.path(),
-                None,
-                |_| async { Ok(true) },
-                |inputs| async move {
-                    live::verify_zone_inputs(
-                        json!({"nftables": [{"rule": {
-                            "chain": "input_vlan_guest",
-                            "expr": [{"jump": {"target": "reject_from_vlan_guest"}}],
-                        }}]}),
-                        &inputs,
-                    )
-                },
-            )
-            .await
-            .unwrap()
-        );
+        assert!(enforce_once_assigned(
+            router.0.path(),
+            None,
+            |_| async { Ok(true) },
+            |inputs| async move {
+                live::verify_zone_inputs(
+                    json!({"nftables": [{"rule": {
+                        "chain": "input_vlan_guest",
+                        "expr": [{"jump": {"target": "reject_from_vlan_guest"}}],
+                    }}]}),
+                    &inputs,
+                )
+            },
+        )
+        .await
+        .unwrap());
         assert_eq!(router.guest_access().await, (FirewallTarget::REJECT, false));
     }
 

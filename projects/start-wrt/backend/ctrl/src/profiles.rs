@@ -722,7 +722,9 @@ pub(crate) struct RouterAccessRestrictions {
 }
 
 /// A zone input other than `ACCEPT` is a later choice and stays.
-pub(crate) fn restrict_router_access(cfgs: &mut Configs) -> Result<RouterAccessRestrictions, Error> {
+pub(crate) fn restrict_router_access(
+    cfgs: &mut Configs,
+) -> Result<RouterAccessRestrictions, Error> {
     let mut profiles = Vec::new();
     for section in &cfgs["startwrt"].sections {
         if let Some(profile) = section.get_typed::<UciProfile>()? {

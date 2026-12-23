@@ -35,13 +35,9 @@ pub(super) async fn has_direct_admin(paths: AdminPaths) -> Result<bool, Error> {
 }
 
 async fn has_admin_port(ports: AdminPorts) -> Result<bool, Error> {
-    let live_members = crate::usb_ports::Sys::host().members(&ports.bridge);
-    let mut members = ports
-        .ports
-        .iter()
-        .filter(|port| live_members.contains(port))
-        .peekable();
-    if members.peek().is_none() {
+    let mut members = crate::usb_ports::Sys::host().members(&ports.bridge);
+    members.retain(|member| ports.ports.contains(member));
+    if members.is_empty() {
         return Ok(false);
     }
     let Some(vlan) = ports.vlan else {
@@ -51,8 +47,9 @@ async fn has_admin_port(ports: AdminPorts) -> Result<bool, Error> {
         .args(["-j", "vlan", "show"])
         .invoke(ErrorKind::Network.into())
         .await?;
-    let bridge_ports: Vec<BridgePort> = serde_json::from_slice(&out).with_kind(ErrorKind::Network)?;
-    Ok(members.any(|member| {
+    let bridge_ports: Vec<BridgePort> =
+        serde_json::from_slice(&out).with_kind(ErrorKind::Network)?;
+    Ok(members.iter().any(|member| {
         bridge_ports
             .iter()
             .any(|port| &port.ifname == member && port.admits_untagged(vlan))

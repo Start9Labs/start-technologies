@@ -2185,7 +2185,9 @@ impl RadioInterfaces {
             self.status.enabled()
                 && self.status.up
                 && !self.status.pending
-                && interface["ifname"].as_str().is_some_and(|name| !name.is_empty())
+                && interface["ifname"]
+                    .as_str()
+                    .is_some_and(|name| !name.is_empty())
         })
     }
 }
