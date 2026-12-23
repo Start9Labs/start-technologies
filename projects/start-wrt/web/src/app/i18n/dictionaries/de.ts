@@ -628,6 +628,6 @@ export default {
   678: 'Beim Bestätigen ändert sich die LAN-Adresse, daher bricht diese Verbindung ab. Verbinden Sie sich danach erneut mit dem Netzwerk und öffnen Sie die unten stehende Adresse.',
   679: 'Der Router hat die Änderungen nicht vollständig angewendet. Prüfen Sie sie erneut und bestätigen Sie dann.',
   680: 'Kein WLAN-Funkmodul erkannt',
-  681: 'Dem Admin-Profil ist weder ein WLAN-Passwort noch ein Ethernet-Port zugewiesen, daher kann jedes Gerät in Ihrem Netzwerk diese Oberfläche öffnen.',
-  682: 'Fügen Sie ein WLAN-Passwort für Admin hinzu oder weisen Sie Admin einen Ethernet-Port zu. Danach können nur noch Admin-Geräte den Router verwalten.',
+  681: 'Die Beschränkung der Verwaltung auf Admin ist noch nicht aktiv. Andere Profile können diese Oberfläche möglicherweise öffnen.',
+  682: 'Weisen Sie Admin direkt einen Ethernet-Port zu oder aktivieren Sie WLAN mit einem Admin-Passwort. Wenn nur WLAN verfügbar ist, wartet der Router das Ende der Abschaltzeit ab.',
 } satisfies i18n

@@ -1787,9 +1787,12 @@ pub(crate) fn windows_to_minutes(
 async fn read_blackout_windows(uci_root: impl AsRef<Path>) -> Result<Vec<String>, Error> {
     let bytes = uciedit::read_all(uci_root, &["startwrt"]).await?;
     let arena = Arena::new();
-    let cfgs = bytes.parse(&arena)?;
+    blackout_windows(&bytes.parse(&arena)?["startwrt"])
+}
+
+fn blackout_windows(config: &Config) -> Result<Vec<String>, Error> {
     let mut raw = Vec::new();
-    cfgs["startwrt"].try_each(|name, b: UciWifiBlackout| {
+    config.try_each(|name, b: UciWifiBlackout| {
         if name == Some("blackout") {
             raw = b.windows;
         }
@@ -1918,7 +1921,7 @@ pub async fn blackout_set<C: CtrlContext>(
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/cron").arg("restart"))
             .await
             .map_err(|e| Error::new(eyre!("restarting cron: {e}"), ErrorKind::Filesystem))?;
-        apply_blackout(ctx.uci_root()).await?;
+        blackout_apply(ctx).await?;
     }
 
     crate::activity::log(
@@ -1934,8 +1937,9 @@ pub async fn blackout_set<C: CtrlContext>(
 /// Cron's entry point at each window boundary.
 #[instrument(skip_all)]
 pub async fn blackout_apply<C: CtrlContext>(ctx: C) -> Result<(), Error> {
-    if ctx.effectful() {
-        apply_blackout(ctx.uci_root()).await?;
+    let uci_root = ctx.uci_root();
+    if ctx.effectful() && !apply_blackout(&uci_root).await? {
+        crate::admin_access::settle(&uci_root, true).await;
     }
     Ok(())
 }
@@ -2033,16 +2037,14 @@ pub(crate) async fn reload_wifi(
         apply_blackout_locked(uci_root.as_ref()).await?;
         return Ok(());
     }
-    run_wifi_reload(reload).await?;
+    run_wifi((reload == WifiReload::Reload).then_some("reload")).await?;
     apply_blackout_locked(uci_root.as_ref()).await?;
     Ok(())
 }
 
-async fn run_wifi_reload(reload: WifiReload) -> Result<(), Error> {
+async fn run_wifi(arg: Option<&str>) -> Result<(), Error> {
     let mut cmd = tokio::process::Command::new("wifi");
-    if reload == WifiReload::Reload {
-        cmd.arg("reload");
-    }
+    cmd.args(arg);
     let status = crate::run_quiet_async(&mut cmd)
         .await
         .map_err(|e| Error::new(eyre!("wifi: {e}"), ErrorKind::Network))?;
@@ -2062,7 +2064,7 @@ pub(crate) async fn reload_wifi_if_netifd_ready() -> Result<(), Error> {
         .await?
         .is_some_and(|radios| !radios.is_empty())
     {
-        run_wifi_reload(WifiReload::Reload).await?;
+        run_wifi(Some("reload")).await?;
     }
     Ok(())
 }
@@ -2100,8 +2102,14 @@ async fn wait_for_radio_setup() {
 }
 
 async fn inside_window(uci_root: &Path) -> Result<bool, Error> {
-    let windows = parse_windows(&read_blackout_windows(uci_root).await?);
-    let (day, minute) = crate::profiles::chrono_now().await;
+    let now = crate::profiles::chrono_now().await;
+    let bytes = uciedit::read_all(uci_root, &["startwrt"]).await?;
+    let arena = Arena::new();
+    blackout_at(&bytes.parse(&arena)?["startwrt"], now)
+}
+
+pub(crate) fn blackout_at(config: &Config, (day, minute): (usize, u32)) -> Result<bool, Error> {
+    let windows = parse_windows(&blackout_windows(config)?);
     Ok(windows_contain_now(&windows, day, minute))
 }
 
@@ -2125,9 +2133,7 @@ async fn apply_blackout_locked(uci_root: &Path) -> Result<bool, Error> {
         None => inside.then_some("down"),
     };
     if let Some(action) = action {
-        crate::run_quiet_async(tokio::process::Command::new("wifi").arg(action))
-            .await
-            .map_err(|e| Error::new(eyre!("wifi {action}: {e}"), ErrorKind::Network))?;
+        run_wifi(Some(action)).await?;
     }
     Ok(inside)
 }

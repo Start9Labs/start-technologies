@@ -232,8 +232,7 @@ struct SystemInfoResponse {
     remote_access: String,  // wire: `remoteAccess`; "never" (default) | "behind-nat" | "always"
     timezone: String,  // IANA timezone name (e.g. "America/New_York")
     image_install: bool,  // wire: `imageInstall`; true only on a StartWRT firmware image
-    awaits_admin: bool,  // wire: `awaitsAdmin`; true while every profile can manage the router because
-                         // no Wi-Fi password or Ethernet port is assigned directly to Admin
+    awaits_admin: bool,  // wire: `awaitsAdmin`; Admin-only management still awaits activation.
 }
 ```
 
@@ -881,9 +880,10 @@ struct EthernetSetResult {
 // Errors: `InvalidTrunkPort` (1027) for a trunk with a profile, on the WAN
 // port, or on a USB port. `AdminAccessRequired` (1029) for a layout that leaves
 // Admin without the last Wi-Fi password or untagged port it had; a password
-// counts only while its radio is enabled, and a trunk never counts. The first
-// such assignment on a router awaiting one (`system.info`'s `awaitsAdmin`)
-// limits router management to Admin.
+// counts only while its radio is enabled, and a trunk never counts. On a
+// router awaiting activation (`system.info`'s `awaitsAdmin`), the first
+// applied direct assignment and a successful firewall reload enable the
+// restriction. A Wi-Fi-only cutover waits out an active blackout.
 ```
 
 Note: `ProfileId` and `ProfileIdOpt` are shared types defined at the top of the contract.

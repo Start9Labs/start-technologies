@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
 use std::time::Duration;
 
 use rpc_toolkit::{from_fn_async_local, HandlerExt, ParentHandler};
@@ -201,8 +202,12 @@ pub async fn remove_usb_port<C: CtrlContext>(
             if ctx.effectful() {
                 // netifd would give a later port of the same name this one's VLAN.
                 // A dropped request leaves the reload running.
-                if let Err(e) = tokio::spawn(reload_bridge_ports()).await {
-                    tracing::warn!("Network reload after removing {} failed: {e}", req.port);
+                match tokio::spawn(reload_bridge_ports()).await {
+                    Ok(Ok(())) => (),
+                    Ok(Err(e)) => {
+                        tracing::warn!("Network reload after removing {} failed: {e}", req.port)
+                    }
+                    Err(e) => tracing::warn!("Network reload task failed: {e}"),
                 }
             }
         }
@@ -492,7 +497,10 @@ pub async fn set<C: CtrlContext>(
                     // this RPC's response if we blocked here.
                     let uci_root = ctx.uci_root();
                     tokio::spawn(async move {
-                        reload_bridge_ports().await;
+                        if let Err(e) = reload_bridge_ports().await {
+                            tracing::error!("Applying Ethernet port assignments failed: {e}");
+                            return;
+                        }
                         bounce_changed_ports(&old_ports, &ethernet).await;
                         crate::admin_access::settle(&uci_root, true).await;
                     });
@@ -505,8 +513,7 @@ pub async fn set<C: CtrlContext>(
     }
 }
 
-/// Applies rewritten LAN bridge ports and VLANs.
-async fn reload_bridge_ports() {
+async fn reload_bridge_ports() -> Result<(), Error> {
     // `network reload` is sufficient and correct: netifd
     // reprograms an existing bridge member's VLAN/PVID live
     // via RTM_SETLINK/RTM_DELLINK netlink (no teardown, no
@@ -537,16 +544,10 @@ async fn reload_bridge_ports() {
     // it can't re-trigger the lockout above; WiFi clients
     // just briefly reassociate.  Run sequentially so it
     // doesn't race the network reload.
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/network").arg("reload"))
-            .await;
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("reload"))
-            .await;
-    if let Err(e) = crate::wifi::reload_wifi("/etc/config", crate::wifi::WifiReload::Restart).await
-    {
-        tracing::warn!("WiFi restart failed: {e}");
-    }
+    let network = crate::run_init_script(Path::new("/etc/init.d/network"), "reload").await;
+    let firewall = crate::run_init_script(Path::new("/etc/init.d/firewall"), "reload").await;
+    let wifi = crate::wifi::reload_wifi("/etc/config", crate::wifi::WifiReload::Restart).await;
+    network.and(firewall).and(wifi)
 }
 
 /// Bounce (link down/up) any ports whose VLAN assignment changed, so that

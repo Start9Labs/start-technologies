@@ -11,12 +11,12 @@ import { SystemService } from 'src/app/services/system.service'
       <div tuiNotification appearance="warning">
         <div tuiTitle>
           {{
-            'No Wi-Fi password or Ethernet port is assigned to the Admin profile, so every device on your network can open this interface.'
+            'Admin-only management is still pending. Other profiles may be able to open this interface.'
               | i18n
           }}
           <div tuiSubtitle>
             {{
-              'Add an Admin Wi-Fi password or assign an Ethernet port to Admin. From then on, only Admin devices can manage the router.'
+              'Assign an Ethernet port directly to Admin or enable Wi-Fi with an Admin password. A Wi-Fi-only setup waits for blackouts to end.'
                 | i18n
             }}
           </div>

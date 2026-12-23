@@ -1126,7 +1126,6 @@ pub async fn delete<C: CtrlContext>(
                     crate::dns_inject::permission_changed();
                     reload_system_and_wifi().await?;
                 }
-                crate::admin_access::settle(&ctx.uci_root(), ctx.effectful()).await;
                 // Regenerate schedule crontab to remove deleted profile's entries
                 if let Err(e) = regenerate_schedule_crontab(&ctx).await {
                     tracing::error!(

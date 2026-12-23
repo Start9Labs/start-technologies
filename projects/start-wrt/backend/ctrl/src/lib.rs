@@ -71,6 +71,7 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use crate::error::ResultExt;
 use clap::Parser;
 use color_eyre::eyre::eyre;
 pub use error::{Error, ErrorKind};
@@ -628,6 +629,26 @@ pub async fn run_quiet_async(
         .spawn()?
         .wait()
         .await
+}
+
+pub(crate) async fn init_script_status(
+    init: &Path,
+    arg: &str,
+) -> Result<std::process::ExitStatus, Error> {
+    run_quiet_async(tokio::process::Command::new(init).arg(arg))
+        .await
+        .with_ctx(|_| (ErrorKind::Network, format!("{} {arg}", init.display())))
+}
+
+pub(crate) async fn run_init_script(init: &Path, arg: &str) -> Result<(), Error> {
+    let status = init_script_status(init, arg).await?;
+    if !status.success() {
+        return Err(Error::new(
+            eyre!("{} {arg} failed: {status}", init.display()),
+            ErrorKind::Network,
+        ));
+    }
+    Ok(())
 }
 
 /// Make odhcpd re-read its config, and give it a moment to act on the change,

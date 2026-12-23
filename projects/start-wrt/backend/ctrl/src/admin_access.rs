@@ -1,15 +1,9 @@
-//! Keeps the router manageable while only the Admin profile manages it.
-//!
-//! Invariant: once Admin-only management is enforced, a StartWRT save keeps at
-//! least one Wi-Fi password or Ethernet port assigned directly to Admin. An
-//! Inbound VPN or a port carrying Admin tagged, such as a managed switch's
-//! uplink, never counts. Until the first such assignment, every profile
-//! manages the router and `startwrt.router_access` records it.
-//!
-//! A save that moves ports or Wi-Fi passwords calls [`has_direct_admin`] right
-//! after parsing, [`check`] before dumping, and [`settle`] once it is applied.
+//! Once enforced, a StartWRT save preserves a direct Admin assignment.
+//! A tagged uplink or inbound VPN is not a direct assignment.
+//! The cutover stays pending until an Admin path is ready and fw4 reloads.
 
 use std::collections::BTreeSet;
+use std::future::Future;
 use std::path::Path;
 
 use uciedit::openwrt::{NetworkInterface, WifiDevice, WifiInterface, WifiStation, WifiVlan};
@@ -34,8 +28,7 @@ struct UciRouterAccess {
     awaits_admin: bool,
 }
 
-/// Whether every profile still manages the router, for want of a direct Admin
-/// assignment.
+/// Whether Admin-only management still awaits activation.
 pub(crate) fn awaits_admin(startwrt: &Config<'_>) -> bool {
     startwrt
         .sections
@@ -94,47 +87,68 @@ fn stop_awaiting(startwrt: &mut Config<'_>) -> bool {
     startwrt.sections.len() != before
 }
 
-/// Enforces Admin-only management once a direct Admin assignment exists.
+/// The caller applies the assignment before settling the cutover.
 pub(crate) async fn settle(uci_root: &Path, effectful: bool) {
-    match enforce_once_assigned(uci_root).await {
-        Ok(false) => (),
-        Ok(true) => {
-            crate::activity::log(
-                "system",
-                "admin-only-management",
-                true,
-                "Only Admin devices can manage the router from now on",
-                None,
-            );
-            if effectful {
-                let mut reload = tokio::process::Command::new("/etc/init.d/firewall");
-                if let Err(e) = crate::run_quiet_async(reload.arg("reload")).await {
-                    tracing::error!("Firewall reload for Admin-only management failed: {e}");
-                }
-            }
+    let now = if effectful {
+        Some(crate::profiles::chrono_now().await)
+    } else {
+        None
+    };
+    let reload = || async move {
+        if effectful {
+            crate::run_init_script(Path::new("/etc/init.d/firewall"), "reload").await?;
         }
+        Ok(())
+    };
+    match enforce_once_assigned(uci_root, now, reload).await {
+        Ok(false) => (),
+        Ok(true) => crate::activity::log(
+            "system",
+            "admin-only-management",
+            true,
+            "Only Admin devices can manage the router from now on",
+            None,
+        ),
         Err(e) => tracing::error!("Limiting management to Admin failed: {e}"),
     }
 }
 
-/// Whether enforcement started. Leaves the firewall unloaded.
-async fn enforce_once_assigned(uci_root: &Path) -> Result<bool, Error> {
+fn ready_to_enforce(cfgs: &Configs, now: Option<(usize, u32)>) -> Result<bool, Error> {
+    match now {
+        Some(now) if crate::wifi::blackout_at(&cfgs["startwrt"], now)? => has_admin_port(cfgs),
+        _ => has_direct_admin(cfgs),
+    }
+}
+
+/// Whether the cutover completed. Conflicts recheck the staged firewall.
+async fn enforce_once_assigned<R: Future<Output = Result<(), Error>>>(
+    uci_root: &Path,
+    now: Option<(usize, u32)>,
+    reload: impl Fn() -> R,
+) -> Result<bool, Error> {
     let mut retries = 4;
     loop {
         let bytes = uciedit::read_all(uci_root, CONFIGS).await?;
-        let frozen = {
+        let (frozen, firewall_changed) = {
             let arena = Arena::new();
             let mut cfgs = bytes.parse(&arena)?;
-            if !awaits_admin(&cfgs["startwrt"]) || !has_direct_admin(&cfgs)? {
+            if !awaits_admin(&cfgs["startwrt"]) || !ready_to_enforce(&cfgs, now)? {
                 return Ok(false);
             }
-            restrict_or_await(&mut cfgs)?;
-            cfgs.freeze()
+            let firewall_changed = restrict_router_access(&mut cfgs)?;
+            if !firewall_changed {
+                stop_awaiting(&mut cfgs["startwrt"]);
+            }
+            (cfgs.freeze(), firewall_changed)
         };
+        if !firewall_changed {
+            reload().await?;
+        }
         match uciedit::write_all(uci_root, frozen).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => retries -= 1,
             Err(e) => return Err(e.into()),
-            Ok(()) => return Ok(true),
+            Ok(()) if !firewall_changed => return Ok(true),
+            Ok(()) => (),
         }
     }
 }
@@ -633,6 +647,80 @@ config wifi-iface 'default_radio0'
 
         let router = Router::upgraded_without_admin().await;
         router.set_wifi(true, admin_password()).await.unwrap();
+        assert_eq!(router.guest_access().await, (FirewallTarget::REJECT, false));
+    }
+
+    #[tokio::test]
+    async fn a_blackout_defers_cutover_with_only_an_admin_password() {
+        let router = Router::upgraded_without_admin().await;
+        std::fs::write(
+            router.0.path().join("wireless"),
+            wireless(false, ADMIN_KEY, ""),
+        )
+        .unwrap();
+        router.append(
+            "startwrt",
+            "config wifi_blackout 'blackout'\n\tlist windows '01:00|02:00|1'\n",
+        );
+
+        let during = enforce_once_assigned(router.0.path(), Some((1, 75)), || async {
+            panic!("a blackout must defer the firewall reload");
+        })
+        .await
+        .unwrap();
+        assert!(!during);
+        assert_eq!(router.guest_access().await, (FirewallTarget::ACCEPT, true));
+
+        let after = enforce_once_assigned(router.0.path(), Some((1, 120)), || async { Ok(()) })
+            .await
+            .unwrap();
+        assert!(after);
+        assert_eq!(router.guest_access().await, (FirewallTarget::REJECT, false));
+    }
+
+    #[tokio::test]
+    async fn an_admin_port_completes_cutover_during_a_blackout() {
+        let router = Router::upgraded_without_admin().await;
+        std::fs::write(
+            router.0.path().join("network"),
+            network("\tlist ports 'eth0:u*'\n", "\tlist ports 'eth2:u*'\n"),
+        )
+        .unwrap();
+        router.append(
+            "startwrt",
+            "config wifi_blackout 'blackout'\n\tlist windows '01:00|02:00|1'\n",
+        );
+        let during =
+            enforce_once_assigned(router.0.path(), Some((1, 75)), || async { Ok(()) })
+                .await
+                .unwrap();
+        assert!(during);
+        assert_eq!(router.guest_access().await, (FirewallTarget::REJECT, false));
+    }
+
+    #[tokio::test]
+    async fn a_failed_firewall_reload_leaves_activation_pending() {
+        let router = Router::upgraded_without_admin().await;
+        std::fs::write(
+            router.0.path().join("wireless"),
+            wireless(false, ADMIN_KEY, ""),
+        )
+        .unwrap();
+
+        let result = enforce_once_assigned(router.0.path(), None, || async {
+            assert_eq!(router.guest_access().await, (FirewallTarget::REJECT, true));
+            Err(Error::new(
+                eyre!("firewall reload failed"),
+                ErrorKind::Network,
+            ))
+        })
+        .await;
+        assert_eq!(result.unwrap_err().kind, ErrorKind::Network);
+        assert_eq!(router.guest_access().await, (FirewallTarget::REJECT, true));
+
+        assert!(enforce_once_assigned(router.0.path(), None, || async { Ok(()) })
+            .await
+            .unwrap());
         assert_eq!(router.guest_access().await, (FirewallTarget::REJECT, false));
     }
 

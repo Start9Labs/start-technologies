@@ -115,7 +115,7 @@ To keep encrypted or filtered DNS for every device, set it up on the router inst
 
 ### Why doesn't the router's web interface open from some devices?
 
-Only devices on the Admin [Security Profile](security-profiles.md) can open the web interface or connect over [SSH](ssh.md). From a device on any other profile, `router.lan` refuses the connection (`ERR_CONNECTION_REFUSED` in Chrome). To manage the router, join the Wi-Fi with a password that belongs to the Admin profile or plug into an Admin Ethernet port. Away from home, connect through an [Inbound VPN](inbound-vpn.md) on the Admin profile.
+With [Admin-only management](security-profiles.md#how-profiles-work) active, only Admin devices can open the web interface or connect over [SSH](ssh.md). From a device on any other profile, `router.lan` refuses the connection (`ERR_CONNECTION_REFUSED` in Chrome). To manage the router, join the Wi-Fi with a password that belongs to the Admin profile or plug into an Admin Ethernet port. Away from home, connect through an [Inbound VPN](inbound-vpn.md) on the Admin profile.
 
 ### Why does StartWRT refuse to change my last Admin port or password?
 
