@@ -1,28 +1,38 @@
 //! Sets the clock when a wrong clock fails Secure (DoH) system DNS.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
-use hickory_server::net::runtime::TokioRuntimeProvider;
 use hickory_server::resolver::config::{
-    ConnectionConfig, LookupIpStrategy, NameServerConfig, ResolveHosts, ResolverConfig,
-    ResolverOpts,
+    LookupIpStrategy, NameServerConfig, ResolveHosts, ResolverConfig, ResolverOpts,
 };
 use hickory_server::resolver::Resolver;
+use openssl::asn1::Asn1Time;
+use openssl::x509::X509;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::client::WebPkiServerVerifier;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{
+    CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
+};
 use serde_json::Value;
 use socket2::{Domain, Protocol, Socket, Type};
 use uciedit::{read_all, Arena};
 
-use crate::dns::{get_system_dns_servers, serves_time_group, SMARTDNS_TIME_PORT};
+use crate::dns::time_doh_servers;
 use crate::invoke::Invoke;
 use crate::prelude::*;
+use crate::profiles::WAN_SOCKET_MARK;
+use crate::tunnel_dns::RoutedRuntime;
 
 const NTPD: &str = "/usr/sbin/ntpd";
 const NTP_PORT: u16 = 123;
+const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
-const UNCHECKED_LOOKUP_TIMEOUT: Duration = Duration::from_secs(3);
 /// `ntpd -q` gives up by itself within a minute.
 const NTPD_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -43,13 +53,17 @@ trait Net {
     fn clock_valid(&self) -> bool;
     async fn active_peers(&self) -> Result<Vec<String>, Error>;
     async fn resolves(&self, name: &str) -> bool;
-    async fn resolve_unchecked(&self, names: &[&str]) -> Vec<IpAddr>;
+    async fn resolve_undated(&self, servers: &[IpAddr], names: &[&str]) -> Vec<IpAddr>;
     async fn set_clock(&self, peers: &[IpAddr]) -> bool;
 }
 
 /// Whether the bootstrap completed a time sync.
 async fn bootstrap(uci_root: &Path, net: &impl Net) -> Result<bool, Error> {
-    let names = eligible_peer_names(uci_root, net).await?;
+    let servers = doh_servers(uci_root).await?;
+    if servers.is_empty() {
+        return Ok(false);
+    }
+    let names = net.active_peers().await?;
     let unresolved = futures::future::join_all(
         names
             .iter()
@@ -62,20 +76,20 @@ async fn bootstrap(uci_root: &Path, net: &impl Net) -> Result<bool, Error> {
     if unresolved.is_empty() || net.clock_valid() {
         return Ok(false);
     }
-    let peers = net.resolve_unchecked(&unresolved).await;
-    if peers.is_empty() || eligible_peer_names(uci_root, net).await? != names || net.clock_valid() {
+    let peers = net.resolve_undated(&servers, &unresolved).await;
+    if peers.is_empty()
+        || doh_servers(uci_root).await? != servers
+        || net.active_peers().await? != names
+        || net.clock_valid()
+    {
         return Ok(false);
     }
     Ok(net.set_clock(&peers).await)
 }
 
-async fn eligible_peer_names(uci_root: &Path, net: &impl Net) -> Result<Vec<String>, Error> {
+async fn doh_servers(uci_root: &Path) -> Result<Vec<IpAddr>, Error> {
     let raw = read_all(uci_root, &["startwrt"]).await?;
-    let has_time_group = serves_time_group(&get_system_dns_servers(&raw.parse(&Arena::new())?));
-    if !has_time_group {
-        return Ok(Vec::new());
-    }
-    net.active_peers().await
+    Ok(time_doh_servers(&raw.parse(&Arena::new())?))
 }
 
 /// procd's running command owns the effective peer list, including DHCP peers.
@@ -125,37 +139,27 @@ impl Net for SystemNet {
             .is_ok_and(|found| found.is_ok_and(|mut found| found.next().is_some()))
     }
 
-    async fn resolve_unchecked(&self, names: &[&str]) -> Vec<IpAddr> {
-        let mut udp = ConnectionConfig::udp();
-        let mut tcp = ConnectionConfig::tcp();
-        udp.port = SMARTDNS_TIME_PORT;
-        tcp.port = SMARTDNS_TIME_PORT;
-        let config = ResolverConfig::from_parts(
-            None,
-            Vec::new(),
-            vec![NameServerConfig::new(
-                Ipv4Addr::LOCALHOST.into(),
-                true,
-                vec![udp, tcp],
-            )],
-        );
-        let mut opts = ResolverOpts::default();
-        opts.attempts = 1;
-        opts.ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
-        opts.use_hosts_file = ResolveHosts::Never;
-        let Ok(resolver) = Resolver::builder_with_config(config, TokioRuntimeProvider::default())
-            .with_options(opts)
-            .build()
-        else {
-            return Vec::new();
+    async fn resolve_undated(&self, servers: &[IpAddr], names: &[&str]) -> Vec<IpAddr> {
+        let resolver = match undated_doh_resolver(servers) {
+            Ok(resolver) => resolver,
+            Err(e) => {
+                tracing::warn!("Clock bootstrap could not set up its DoH lookup: {e}");
+                return Vec::new();
+            }
         };
-        let lookups = names
-            .iter()
-            .map(|&name| tokio::time::timeout(UNCHECKED_LOOKUP_TIMEOUT, resolver.lookup_ip(name)));
+        let lookups = names.iter().map(|name| {
+            let name = format!("{}.", name.trim_end_matches('.'));
+            tokio::time::timeout(LOOKUP_TIMEOUT, resolver.lookup_ip(name))
+        });
         let mut peers = Vec::new();
         for found in futures::future::join_all(lookups).await {
-            let Ok(Ok(found)) = found else {
-                continue;
+            let found = match found {
+                Ok(Ok(found)) => found,
+                Ok(Err(e)) => {
+                    tracing::debug!("Clock bootstrap DoH lookup failed: {e}");
+                    continue;
+                }
+                Err(_) => continue,
             };
             if let Some(peer) = first_routable_peer(found.iter(), NTP_PORT) {
                 if !peers.contains(&peer) {
@@ -190,6 +194,107 @@ impl Net for SystemNet {
     }
 }
 
+fn undated_doh_resolver(servers: &[IpAddr]) -> Result<Resolver<RoutedRuntime>, Error> {
+    let mut roots = RootCertStore::empty();
+    roots.add_parsable_certificates(
+        CertificateDer::pem_file_iter(CA_BUNDLE)
+            .with_kind(ErrorKind::OpenSsl)?
+            .filter_map(Result::ok),
+    );
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let tls = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .with_kind(ErrorKind::OpenSsl)?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(UndatedVerifier::new(roots)?))
+        .with_no_client_auth();
+    let config = ResolverConfig::from_parts(
+        None,
+        Vec::new(),
+        servers
+            .iter()
+            .map(|ip| NameServerConfig::https(*ip, ip.to_string().into(), None))
+            .collect(),
+    );
+    let mut opts = ResolverOpts::default();
+    opts.attempts = 1;
+    opts.ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
+    opts.use_hosts_file = ResolveHosts::Never;
+    Resolver::builder_with_config(config, RoutedRuntime::new(None, WAN_SOCKET_MARK))
+        .with_options(opts)
+        .with_tls_config(tls)
+        .build()
+        .map_err(|e| Error::new(eyre!("{e}"), ErrorKind::Network))
+}
+
+/// Checks a server's CA chain and name as of the day its certificate was issued.
+/// Accepts expired certificates.
+#[derive(Debug)]
+struct UndatedVerifier(Arc<WebPkiServerVerifier>);
+
+impl UndatedVerifier {
+    fn new(roots: RootCertStore) -> Result<Self, Error> {
+        WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::new(rustls::crypto::ring::default_provider()),
+        )
+        .build()
+        .map(Self)
+        .with_kind(ErrorKind::OpenSsl)
+    }
+}
+
+fn issued_at(cert: &CertificateDer<'_>) -> Option<UnixTime> {
+    let cert = X509::from_der(cert).ok()?;
+    let age = Asn1Time::from_unix(0).ok()?.diff(cert.not_before()).ok()?;
+    let secs = i64::from(age.days) * 24 * 60 * 60 + i64::from(age.secs);
+    Some(UnixTime::since_unix_epoch(Duration::from_secs(
+        secs.try_into().ok()?,
+    )))
+}
+
+impl ServerCertVerifier for UndatedVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let issued = issued_at(end_entity).ok_or(CertificateError::BadEncoding)?;
+        self.0.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            issued,
+        )
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.0.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.0.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.supported_verify_schemes()
+    }
+}
+
 fn first_routable_peer(mut candidates: impl Iterator<Item = IpAddr>, port: u16) -> Option<IpAddr> {
     candidates.find(|&ip| {
         let address = SocketAddr::new(ip, port);
@@ -207,7 +312,13 @@ fn first_routable_peer(mut candidates: impl Iterator<Item = IpAddr>, port: u16) 
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
-    use std::net::Ipv6Addr;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    use openssl::ec::{EcGroup, EcKey};
+    use openssl::nid::Nid;
+    use openssl::pkey::{PKey, Private};
+    use openssl::x509::extension::{BasicConstraints, SubjectAlternativeName};
+    use openssl::x509::X509NameBuilder;
 
     use super::*;
 
@@ -223,7 +334,7 @@ mod tests {
     struct FakeNet {
         active: RefCell<Vec<String>>,
         resolved: Vec<&'static str>,
-        unchecked: Vec<IpAddr>,
+        doh_answers: Vec<IpAddr>,
         clock_valid: Cell<bool>,
         sync_during_ordinary_lookup: bool,
         stop_during_fallback: bool,
@@ -234,7 +345,7 @@ mod tests {
         fn with_peers() -> Self {
             Self {
                 active: RefCell::new(vec![LOCAL.into(), PUBLIC.into()]),
-                unchecked: vec![ADDRESS],
+                doh_answers: vec![ADDRESS],
                 ..Default::default()
             }
         }
@@ -257,12 +368,14 @@ mod tests {
             self.resolved.iter().any(|&resolved| resolved == name)
         }
 
-        async fn resolve_unchecked(&self, names: &[&str]) -> Vec<IpAddr> {
-            self.calls.borrow_mut().push(format!("unchecked {names:?}"));
+        async fn resolve_undated(&self, servers: &[IpAddr], names: &[&str]) -> Vec<IpAddr> {
+            self.calls
+                .borrow_mut()
+                .push(format!("doh {servers:?} {names:?}"));
             if self.stop_during_fallback {
                 self.active.borrow_mut().clear();
             }
-            self.unchecked.clone()
+            self.doh_answers.clone()
         }
 
         async fn set_clock(&self, peers: &[IpAddr]) -> bool {
@@ -293,8 +406,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_time_group_resolves_only_the_peers_ordinary_dns_could_not() {
-        for (resolved, unchecked) in [(vec![], vec![LOCAL, PUBLIC]), (vec![LOCAL], vec![PUBLIC])] {
+    async fn doh_resolves_only_the_peers_ordinary_dns_could_not() {
+        for (resolved, asked) in [(vec![], vec![LOCAL, PUBLIC]), (vec![LOCAL], vec![PUBLIC])] {
             let net = FakeNet {
                 resolved,
                 ..FakeNet::with_peers()
@@ -305,7 +418,7 @@ mod tests {
                 [
                     format!("resolves {LOCAL}"),
                     format!("resolves {PUBLIC}"),
-                    format!("unchecked {unchecked:?}"),
+                    format!("doh [1.1.1.1] {asked:?}"),
                     format!("set_clock [{ADDRESS}]"),
                 ]
             );
@@ -313,7 +426,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_time_group_is_unused_when_all_peers_resolve_or_the_clock_syncs() {
+    async fn doh_is_unused_when_all_peers_resolve_or_the_clock_syncs() {
         for net in [
             FakeNet {
                 resolved: vec![LOCAL, PUBLIC],
@@ -349,7 +462,7 @@ mod tests {
                 ..FakeNet::with_peers()
             },
             FakeNet {
-                unchecked: Vec::new(),
+                doh_answers: Vec::new(),
                 ..FakeNet::with_peers()
             },
         ] {
@@ -379,5 +492,88 @@ mod tests {
             first_routable_peer([unavailable].into_iter(), NTP_PORT),
             None
         );
+    }
+
+    struct TestCert {
+        cert: X509,
+        key: PKey<Private>,
+    }
+
+    fn certificate(
+        name: &str,
+        days: (i64, i64),
+        issuer: Option<&TestCert>,
+        ip: Option<&str>,
+    ) -> TestCert {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let at = |days: i64| Asn1Time::from_unix(now + days * 24 * 60 * 60).unwrap();
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        let key = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
+        let mut subject = X509NameBuilder::new().unwrap();
+        subject.append_entry_by_text("CN", name).unwrap();
+        let subject = subject.build();
+        let mut cert = X509::builder().unwrap();
+        cert.set_version(2).unwrap();
+        cert.set_subject_name(&subject).unwrap();
+        cert.set_issuer_name(issuer.map_or(&*subject, |ca| ca.cert.subject_name()))
+            .unwrap();
+        cert.set_pubkey(&key).unwrap();
+        cert.set_not_before(&at(days.0)).unwrap();
+        cert.set_not_after(&at(days.1)).unwrap();
+        let mut constraints = BasicConstraints::new();
+        if issuer.is_none() {
+            constraints.critical().ca();
+        }
+        cert.append_extension(constraints.build().unwrap()).unwrap();
+        if let Some(ip) = ip {
+            let san = SubjectAlternativeName::new()
+                .ip(ip)
+                .build(&cert.x509v3_context(None, None))
+                .unwrap();
+            cert.append_extension(san).unwrap();
+        }
+        cert.sign(
+            issuer.map_or(&key, |ca| &ca.key),
+            openssl::hash::MessageDigest::sha256(),
+        )
+        .unwrap();
+        TestCert {
+            cert: cert.build(),
+            key,
+        }
+    }
+
+    #[test]
+    fn a_doh_certificate_may_be_out_of_date_but_not_forged() {
+        let der = |cert: &TestCert| CertificateDer::from(cert.cert.to_der().unwrap());
+        let ca = certificate("trusted", (-3650, 3650), None, None);
+        let other_ca = certificate("trusted", (-3650, 3650), None, None);
+        let mut roots = RootCertStore::empty();
+        roots.add(der(&ca)).unwrap();
+        let verifier = UndatedVerifier::new(roots).unwrap();
+        let verify = |cert: &TestCert| {
+            verifier.verify_server_cert(
+                &der(cert),
+                &[],
+                &ServerName::try_from("192.0.2.53").unwrap(),
+                &[],
+                UnixTime::now(),
+            )
+        };
+
+        for days in [(-30, 30), (-90, -30), (30, 90)] {
+            verify(&certificate("doh", days, Some(&ca), Some("192.0.2.53"))).unwrap();
+        }
+        for forged in [
+            certificate("doh", (-30, 30), Some(&ca), Some("192.0.2.54")),
+            certificate("doh", (-30, 30), Some(&ca), None),
+            certificate("doh", (-30, 30), Some(&other_ca), Some("192.0.2.53")),
+            certificate("doh", (-30, 30), None, Some("192.0.2.53")),
+        ] {
+            assert!(verify(&forged).is_err());
+        }
     }
 }

@@ -52,10 +52,6 @@ pub async fn own_smartdns_service() {
         .await;
 }
 
-/// The clock bootstrap queries this listener directly, outside dnsmasq's cache.
-pub(crate) const SMARTDNS_TIME_PORT: u16 = SMARTDNS_SYSTEM_PORT - 1;
-const SMARTDNS_TIME_GROUP: &str = "time";
-
 /// Compute the SmartDNS port for a profile's VLAN tag.
 pub fn smartdns_port_for_vlan(vlan_tag: u16) -> u16 {
     SMARTDNS_SYSTEM_PORT + vlan_tag
@@ -206,15 +202,10 @@ pub fn generate_smartdns_conf(groups: &[SmartDnsGroup]) -> String {
             .as_ref()
             .map(|i| format!(" -interface {i}"))
             .unwrap_or_default();
-        let unchecked = if group.name == SMARTDNS_TIME_GROUP {
-            " -no-check-certificate"
-        } else {
-            ""
-        };
         for server in &group.servers {
             if server.ssl {
                 conf.push_str(&format!(
-                    "server-https https://{}/dns-query -group {} -exclude-default-group{interface}{unchecked}\n",
+                    "server-https https://{}/dns-query -group {} -exclude-default-group{interface}\n",
                     server.address, group.name
                 ));
             } else {
@@ -259,30 +250,33 @@ pub fn get_system_dns_servers(cfgs: &Configs) -> Vec<DnsServer> {
         .unwrap_or_default()
 }
 
-/// Whether SmartDNS serves the time group for these system DNS servers.
-pub fn serves_time_group(system_servers: &[DnsServer]) -> bool {
-    system_servers.iter().any(|server| server.ssl)
+/// The DoH servers that resolve the router's time servers, always over the WAN.
+pub(crate) fn time_doh_servers(cfgs: &Configs) -> Vec<IpAddr> {
+    let router = crate::outbound::system(&cfgs["startwrt"]);
+    let servers = if router.gateway == DEFAULT_WAN_ZONE && !router.dns.is_empty() {
+        router.dns
+    } else {
+        get_system_dns_servers(cfgs)
+    };
+    servers
+        .iter()
+        .filter(|server| server.ssl)
+        .filter_map(|server| server.address.parse().ok())
+        .collect()
 }
 
-/// Collect all SmartDNS groups from the current config.
+/// Collect all SmartDNS groups (system + per-profile) from the current config.
 pub fn collect_smartdns_groups(cfgs: &Configs) -> Vec<SmartDnsGroup> {
     let mut groups = Vec::new();
 
     let system_servers = get_system_dns_servers(cfgs);
     if !system_servers.is_empty() {
-        let bootstrap = serves_time_group(&system_servers).then(|| SmartDnsGroup {
-            name: SMARTDNS_TIME_GROUP.into(),
-            port: SMARTDNS_TIME_PORT,
-            servers: system_servers.clone(),
-            interface: None,
-        });
         groups.push(SmartDnsGroup {
             name: "system".into(),
             port: SMARTDNS_SYSTEM_PORT,
             servers: system_servers,
             interface: None,
         });
-        groups.extend(bootstrap);
     }
 
     let startwrt = &cfgs["startwrt"];
@@ -585,47 +579,27 @@ server-https https://8.8.8.8/dns-query -group profile_guest -exclude-default-gro
     }
 
     #[tokio::test]
-    async fn only_system_doh_creates_an_unchecked_time_listener() {
-        let dir = tempfile::tempdir().unwrap();
-        let profile = "\
-config profile guest
-\toption fullname 'Guest'
-\toption interface 'guest'
-\toption vlan_tag '101'
-\tlist dns_override '{\"address\":\"1.0.0.1\",\"ssl\":true}'\n";
-        let config_path = dir.path().join("startwrt");
-        for (system, bootstrap) in [
-            ("", false),
-            ("\tlist servers '{\"address\":\"9.9.9.9\",\"ssl\":false}'\n", false),
-            (
-                "\tlist servers '{\"address\":\"9.9.9.9\",\"ssl\":false}'\n\tlist servers '{\"address\":\"1.1.1.1\",\"ssl\":true}'\n",
-                true,
-            ),
+    async fn time_servers_resolve_through_the_doh_servers_the_wan_uses() {
+        let system = "config system_dns system_dns\n\tlist servers '{\"address\":\"9.9.9.9\",\"ssl\":false}'\n\tlist servers '{\"address\":\"1.1.1.1\",\"ssl\":true}'\n";
+        let router = |gateway: &str| {
+            format!("{system}\nconfig system_outbound system_outbound\n{gateway}\tlist dns '{{\"address\":\"8.8.8.8\",\"ssl\":true}}'\n")
+        };
+        for (config, expected) in [
+            (String::new(), None),
+            (system.to_string(), Some("1.1.1.1")),
+            (router(""), Some("8.8.8.8")),
+            (router("\toption gateway 'wg_test'\n"), Some("1.1.1.1")),
         ] {
-            std::fs::write(
-                &config_path,
-                format!("{profile}\nconfig system_dns system_dns\n{system}"),
-            )
-            .unwrap();
-            let groups = load_smartdns_groups(dir.path()).await.unwrap();
-            let conf = generate_smartdns_conf(&groups);
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("startwrt"), &config).unwrap();
+            let arena = Arena::new();
+            let cfgs =
+                futures::executor::block_on(parse_all(dir.path(), &arena, &["startwrt"])).unwrap();
             assert_eq!(
-                conf.matches("-no-check-certificate").count(),
-                usize::from(bootstrap)
+                time_doh_servers(&cfgs),
+                Vec::from_iter(expected.map(|ip| ip.parse::<IpAddr>().unwrap())),
+                "{config}"
             );
-            assert_eq!(conf.contains("bind 127.0.0.1:5299 -group time "), bootstrap);
-            assert!(conf.contains(
-                "server-https https://1.0.0.1/dns-query -group profile_guest -exclude-default-group\n"
-            ));
-            if bootstrap {
-                assert!(conf.contains("server 9.9.9.9 -group time -exclude-default-group\n"));
-                assert!(conf.contains(
-                    "server-https https://1.1.1.1/dns-query -group time -exclude-default-group -no-check-certificate\n"
-                ));
-                assert!(conf.contains(
-                    "server-https https://1.1.1.1/dns-query -group system -exclude-default-group\n"
-                ));
-            }
         }
     }
 }

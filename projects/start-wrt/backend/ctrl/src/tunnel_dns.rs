@@ -1,4 +1,4 @@
-//! Name lookups sent only through one tunnel interface.
+//! Name lookups that choose their own route.
 
 use std::future::Future;
 use std::io;
@@ -15,27 +15,36 @@ use hickory_server::resolver::Resolver;
 
 use crate::prelude::*;
 
-/// Opens every socket bound to one network device and carrying one firewall
-/// mark. The device keeps the traffic off every other link; the mark selects
-/// a route through that device.
+/// Opens every socket with one firewall mark, which selects its route. A device
+/// keeps the traffic off every other link.
 #[derive(Clone)]
-struct DeviceRuntime {
+pub(crate) struct RoutedRuntime {
     runtime: TokioRuntimeProvider,
-    device: String,
+    device: Option<String>,
     mark: u32,
 }
 
-impl DeviceRuntime {
+impl RoutedRuntime {
+    pub(crate) fn new(device: Option<String>, mark: u32) -> Self {
+        Self {
+            runtime: TokioRuntimeProvider::default(),
+            device,
+            mark,
+        }
+    }
+
     fn socket(&self, addr: SocketAddr, kind: socket2::Type) -> io::Result<socket2::Socket> {
         let socket = socket2::Socket::new(socket2::Domain::for_address(addr), kind, None)?;
-        socket.bind_device(Some(self.device.as_bytes()))?;
+        if let Some(device) = &self.device {
+            socket.bind_device(Some(device.as_bytes()))?;
+        }
         socket.set_mark(self.mark)?;
         socket.set_nonblocking(true)?;
         Ok(socket)
     }
 }
 
-impl RuntimeProvider for DeviceRuntime {
+impl RuntimeProvider for RoutedRuntime {
     type Handle = <TokioRuntimeProvider as RuntimeProvider>::Handle;
     type Timer = <TokioRuntimeProvider as RuntimeProvider>::Timer;
     type Udp = <TokioRuntimeProvider as RuntimeProvider>::Udp;
@@ -110,17 +119,11 @@ pub async fn lookup(
     opts.ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
     opts.use_hosts_file = ResolveHosts::Never;
 
-    let resolver = Resolver::builder_with_config(
-        config,
-        DeviceRuntime {
-            runtime: TokioRuntimeProvider::default(),
-            device: device.to_string(),
-            mark,
-        },
-    )
-    .with_options(opts)
-    .build()
-    .map_err(|e| Error::new(eyre!("{e}"), ErrorKind::Network))?;
+    let resolver =
+        Resolver::builder_with_config(config, RoutedRuntime::new(Some(device.to_string()), mark))
+            .with_options(opts)
+            .build()
+            .map_err(|e| Error::new(eyre!("{e}"), ErrorKind::Network))?;
 
     let found = resolver
         .lookup_ip(format!("{}.", host.trim_end_matches('.')))
