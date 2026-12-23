@@ -2,4 +2,4 @@
 release-notes: false
 ---
 
-- A device or inbound VPN client can no longer reach the router at another Security Profile's router address. A profile that uses your ISP's DNS servers could look up another profile's device names there. Each device still reaches the router at its own profile's address, and at your public address.
+- StartWRT blocks devices and inbound VPN clients at IPv4 profile and VPN gateways other than their own. This protects private device names and other router services from clients on a different gateway.

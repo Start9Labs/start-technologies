@@ -1413,6 +1413,7 @@ pub async fn set(
                 return Err(err.into());
             }
             Ok(()) => {
+                crate::gateway_guard::sync_logged("/etc/config").await;
                 if config.enabled {
                     // Restart the interface to ensure it comes up with new config.
                     // reload_system() alone won't bring up an interface that was
@@ -1427,7 +1428,6 @@ pub async fn set(
                     .await;
                 }
                 warn_guard(sync_vpn_peer_guard("/etc/config").await);
-                crate::gateway_guard::sync_logged("/etc/config").await;
                 reload_system().await?;
                 if let Some(device) = &device {
                     apply_proxy_arp_sysctl(device, proxy_arp).await;
@@ -1718,9 +1718,8 @@ pub async fn peer_delete(_ctx: ServerContext, args: PeerDeleteArgs) -> Result<()
                 return Err(err.into());
             }
             Ok(()) => {
-                // Restart the WireGuard interface to apply peer changes immediately
-                restart_wireguard_interface(&wg_interface_name).await?;
                 crate::gateway_guard::sync_logged("/etc/config").await;
+                restart_wireguard_interface(&wg_interface_name).await?;
                 warn_guard(apply_vpn_peer_guard("/etc/config").await);
                 if let Some(device) = &device {
                     apply_proxy_arp_sysctl(device, proxy_arp).await;
