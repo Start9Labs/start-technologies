@@ -147,7 +147,7 @@ Your board's radio definitions are kept, apart from the off switch moved under [
 
 ## Updating
 
-When Start9's feed has a newer release, **System > Settings > General** shows a "vX.Y.Z released!" accordion with its release notes. Click **Update now** and confirm. The router installs the new package from the feed, and StartWRT restarts; the router itself does not reboot. Once StartWRT is back, the page reloads to the new interface. StartWRT never offers a firmware update in this install mode: one would flash a different device's image onto your board.
+When Start9's feed has a newer release, **System > Settings > General** shows a "vX.Y.Z released!" accordion with its release notes. Click **Update now** and confirm. The router installs the new package from the feed, and StartWRT restarts; the router itself does not reboot. Once StartWRT is back, the page reloads to the new interface. The update installs only the release you confirmed: if another feed configured on the router also offers StartWRT, it stops without changing anything, and **System > Settings > Activity** says why. StartWRT never offers a firmware update in this install mode: one would flash a different device's image onto your board.
 
 Over SSH, the same update is:
 

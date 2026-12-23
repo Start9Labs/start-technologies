@@ -6,6 +6,8 @@ set -eo pipefail
 #        each of those architectures' packages.adb over every package in its directory.
 #        <feed dir>/startwrt.pem is the key's public half, which a router installs in
 #        /etc/apk/keys.
+#        Callers pass one build's packages and a fresh feed dir: Settings refuses an update
+#        while the router's feeds offer StartWRT more than once.
 
 if [ "$#" -lt 3 ]; then
 	echo "Usage: $0 <private key> <feed dir> <package>..." >&2
