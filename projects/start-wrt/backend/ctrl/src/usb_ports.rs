@@ -335,6 +335,7 @@ fn register_config(cfgs: &mut Configs, path: &str) -> Result<Registered, Error> 
     };
     let joined_bridge = !lan.ports.contains(&name);
     if joined_bridge {
+        let admin = crate::profiles::admin_vlan(&cfgs["startwrt"]);
         for section in &mut cfgs["network"].sections {
             if let Some(mut dev) = section.get_typed::<NetworkDevice>()? {
                 if dev.name == lan.name {
@@ -344,7 +345,7 @@ fn register_config(cfgs: &mut Configs, path: &str) -> Result<Registered, Error> 
             }
             if let Some(mut vlan) = section.get_typed::<NetworkBridgeVlan>()? {
                 if vlan.device == lan.name
-                    && vlan.vlan == 1
+                    && vlan.vlan == admin
                     && !vlan.ports.iter().any(|p| p.port == name)
                 {
                     vlan.ports.push(NetworkVlanPort {
@@ -1015,6 +1016,28 @@ config bridge-vlan
             std::fs::read_to_string(dir.path().join("network")).unwrap(),
             network
         );
+    }
+
+    #[tokio::test]
+    async fn first_sight_joins_a_tagged_admin_vlan() {
+        let dir = tempfile::tempdir().unwrap();
+        configs(
+            dir.path(),
+            &FILTERING.replace("option vlan '1'", "option vlan '10'"),
+            "config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '10'\n",
+        );
+        register(dir.path(), "c:1.4").await.unwrap();
+        let network = std::fs::read_to_string(dir.path().join("network")).unwrap();
+        let admin = network
+            .split("config ")
+            .find(|s| s.contains("option vlan '10'"))
+            .unwrap();
+        assert!(admin.contains("list ports 'usb_eth0:u*'"), "{network}");
+        let other = network
+            .split("config ")
+            .find(|s| s.contains("option vlan '20'"))
+            .unwrap();
+        assert!(!other.contains("usb_eth0"), "{network}");
     }
 
     #[tokio::test]

@@ -1,5 +1,11 @@
 //! One-time upgrade migrations, run at boot before `network` starts.
 //!
+//! A package install runs on a live router those that declare
+//! `on_package_installs`, and marks the rest applied: in the daemon ahead of
+//! its reconcilers, since the package's scripts start it outside the boot
+//! order, and inside `adopt.apply` after the assertions, with a reload of
+//! network, firewall, dnsmasq and odhcpd when any applied.
+//!
 //! `/etc/startwrt/migrations` records how many entries of [`MIGRATIONS`] this
 //! router's configuration has been through. sysupgrade, the setup wizard's
 //! Update flash and config backups carry it with the rest of the configuration.
@@ -22,6 +28,7 @@ const RECORD: &str = "etc/startwrt/migrations";
 const DNS_LISTENER_INTERFACE: &str = "startwrt_dns";
 /// odhcpd's `hostsdir`, read by no dnsmasq instance.
 const ODHCPD_HOSTS_DIR: &str = "/tmp/odhcpd-hosts";
+const LOCK: &str = "var/lock/startwrt-migrate.lock";
 
 /// Ordered oldest first. Append only: a record counts entries of this list.
 ///
@@ -54,6 +61,8 @@ const MIGRATIONS: &[Migration] = &[
     Migration::StoreVpnClientMtus,
     Migration::RouteVpnChainsByParent,
     Migration::ScopeIpv6Names,
+    Migration::AdminProfileOnLanVlan,
+    Migration::RemoveOrphanedProfileRouting,
     Migration::RepairStaticWanDns,
 ];
 
@@ -106,6 +115,11 @@ enum Migration {
     /// Earlier images had odhcpd write its DHCPv6 names where every profile's
     /// dnsmasq instance reads them.
     ScopeIpv6Names,
+    /// Earlier releases registered the Admin profile on VLAN 1 when adoption
+    /// kept the LAN on another VLAN of `br-lan`.
+    AdminProfileOnLanVlan,
+    /// Earlier releases left most of a deleted profile's policy routing behind.
+    RemoveOrphanedProfileRouting,
     /// Earlier releases could leave a static WAN without DNS servers.
     RepairStaticWanDns,
 }
@@ -142,7 +156,42 @@ impl Migration {
             Migration::StoreVpnClientMtus => store_vpn_client_mtus(root).await,
             Migration::RouteVpnChainsByParent => route_vpn_chains_by_parent(root).await,
             Migration::ScopeIpv6Names => scope_ipv6_names(root).await,
+            Migration::AdminProfileOnLanVlan => admin_profile_on_lan_vlan(root).await,
+            Migration::RemoveOrphanedProfileRouting => remove_orphaned_profile_routing(root).await,
             Migration::RepairStaticWanDns => repair_static_wan_dns(root).await,
+        }
+    }
+
+    /// A package install changes only the settings StartWRT owns there; it
+    /// marks a migration of any other setting applied without running it.
+    fn on_package_installs(self) -> bool {
+        match self {
+            Migration::RemoveEtcNftablesRules
+            | Migration::StripUnreferencedWanZoneVpns
+            | Migration::PppoeWanIpv6
+            | Migration::StoreLanAccessMode
+            | Migration::ExpandLogRetention
+            | Migration::StoreLogsUnderVar
+            | Migration::RemoveSessionsJson
+            | Migration::ForceDhcpPools
+            | Migration::RemoveServerCert
+            | Migration::EnableFlowOffloading
+            | Migration::ScopeReservedNames
+            | Migration::ReissueRootCa
+            | Migration::NameProfileFirewallSections
+            | Migration::BindLuciToLoopback
+            | Migration::DisableFlowOffloading
+            | Migration::TurnOffRemoteAccess
+            | Migration::SplitAutomaticForwardTransports
+            | Migration::RankWanBehindProfiles
+            | Migration::BindDevicePermissionsToProfiles
+            | Migration::ConfigureDnsListenerAddress
+            | Migration::StoreVpnClientMtus
+            | Migration::RouteVpnChainsByParent
+            | Migration::ScopeIpv6Names
+            | Migration::RemoveOrphanedProfileRouting
+            | Migration::RepairStaticWanDns => false,
+            Migration::AdminProfileOnLanVlan => true,
         }
     }
 
@@ -196,6 +245,10 @@ impl Migration {
             Migration::ScopeIpv6Names => {
                 "serve each device's IPv6 name only to profiles that can reach it"
             }
+            Migration::AdminProfileOnLanVlan => "keep the Admin profile on the VLAN the LAN uses",
+            Migration::RemoveOrphanedProfileRouting => {
+                "remove routes left behind by deleted Security Profiles"
+            }
             Migration::RepairStaticWanDns => "resolve through the gateway of a static WAN with no DNS servers",
         }
     }
@@ -206,9 +259,19 @@ impl Migration {
 ///
 /// Without a record, a configuration that StartWRT has already run on starts
 /// from the first migration and a fresh one is recorded as current. A failed
-/// migration stops the run and stays pending for the next boot. A run that
+/// migration stops the run and stays pending for the next one. A run that
 /// applies or fails a migration records it in the activity log.
+/// Leaves a package install the user has not adopted untouched.
 pub async fn run(root: &Path) -> Result<(), Error> {
+    if crate::adopt::awaits_adoption(root).await? {
+        return Ok(());
+    }
+    run_pending(root).await.map(drop)
+}
+
+/// The migrations applied. Concurrent runners take turns.
+async fn run_pending(root: &Path) -> Result<usize, Error> {
+    let _lock = startos::util::FileLock::new(root.join(LOCK), true).await?;
     let mut progress = Progress::default();
     let result = apply_pending(root, &mut progress).await;
     if let Some(summary) = progress.summary(result.is_ok()) {
@@ -221,13 +284,15 @@ pub async fn run(root: &Path) -> Result<(), Error> {
             error.as_deref(),
         );
     }
-    result.map_err(|e| match progress.failed {
-        Some(migration) => Error::new(
-            eyre!("migration {migration:?} failed: {e}"),
-            ErrorKind::Filesystem,
-        ),
-        None => e,
-    })
+    result
+        .map(|()| progress.applied.len())
+        .map_err(|e| match progress.failed {
+            Some(migration) => Error::new(
+                eyre!("migration {migration:?} failed: {e}"),
+                ErrorKind::Filesystem,
+            ),
+            None => e,
+        })
 }
 
 #[derive(Default)]
@@ -279,16 +344,39 @@ async fn apply_pending(root: &Path, progress: &mut Progress) -> Result<(), Error
             return Ok(());
         }
     };
+    let package = crate::adopt::package_install_under(root);
     while let Some(&migration) = MIGRATIONS.get(done) {
-        if let Err(e) = migration.apply(root).await {
-            progress.failed = Some(migration);
-            return Err(e);
+        let runs = !package || migration.on_package_installs();
+        if runs {
+            if let Err(e) = migration.apply(root).await {
+                progress.failed = Some(migration);
+                return Err(e);
+            }
         }
         done += 1;
         write_record(&record, done).await?;
-        progress.applied.push(migration);
+        if runs {
+            progress.applied.push(migration);
+        }
     }
     Ok(())
+}
+
+/// Brings a configuration being adopted up to date, returning the migrations
+/// applied: those a kept record leaves pending. Without a record, every
+/// migration is marked applied.
+pub async fn on_adopt(root: &Path) -> Result<usize, Error> {
+    let record = root.join(RECORD);
+    if read_record(&record).await?.is_none() {
+        write_record(&record, MIGRATIONS.len()).await?;
+        return Ok(0);
+    }
+    // A migration's future holds parsed configuration, which is not `Send`.
+    let root = root.to_owned();
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || runtime.block_on(run_pending(&root)))
+        .await
+        .map_err(|e| Error::new(eyre!("migrations did not finish: {e}"), ErrorKind::Unknown))?
 }
 
 /// Drops the record when a restored backup did not include one, so the next
@@ -310,8 +398,9 @@ pub async fn forget_unless_restored(root: &Path, archive_listing: &str) -> Resul
 
 /// The root CA marks a configuration the daemon has started on.
 ///
-/// Holds while only the daemon creates the CA, after this runner at boot.
-/// A CA created earlier makes every fresh router replay every migration.
+/// Holds on an image, whose daemon creates the CA after this runner at boot;
+/// a CA created earlier makes every fresh image replay every migration. A
+/// package install's guest daemon creates it before adoption writes the record.
 async fn has_run_startwrt(root: &Path) -> bool {
     tokio::fs::try_exists(under(root, &crate::ssl::ca_cert_path()))
         .await
@@ -681,6 +770,15 @@ async fn scope_ipv6_names(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+async fn remove_orphaned_profile_routing(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt"]).await?;
+    if crate::profiles::remove_orphaned_routing(&mut cfgs)? {
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
 async fn repair_static_wan_dns(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["network", "startwrt"]).await?;
@@ -717,6 +815,31 @@ async fn name_profile_firewall_sections(root: &Path) -> Result<(), Error> {
     if crate::profiles::name_profile_firewall_sections(&mut cfgs)? {
         dump_all(uci_root(root), cfgs).await?;
     }
+    Ok(())
+}
+
+async fn admin_profile_on_lan_vlan(root: &Path) -> Result<(), Error> {
+    if !crate::adopt::package_install_under(root) {
+        return Ok(());
+    }
+    let uci_root = uci_root(root);
+    let arena = Arena::new();
+    let mut cfgs = parse_all(&uci_root, &arena, &["network", "startwrt"]).await?;
+    let Some((old, new)) = crate::profiles::repair_legacy_admin_vlan(&mut cfgs)? else {
+        return Ok(());
+    };
+    cfgs.extend(parse_all(&uci_root, &arena, &["wireless"]).await?);
+    let repaired = crate::wifi::repair_admin_wifi_vlan(&mut cfgs, old, new)?;
+    // The old Admin tag keeps an interrupted Wi-Fi repair pending.
+    if repaired.changed {
+        cfgs["wireless"].dump(uci_root.join("wireless")).await?;
+    }
+    if root == Path::new("/") && repaired.has_corrected_bindings {
+        crate::wifi::reload_wifi_if_netifd_ready().await?;
+    }
+    cfgs.remove("wireless");
+    cfgs.remove("network");
+    dump_all(uci_root, cfgs).await?;
     Ok(())
 }
 
@@ -1143,6 +1266,246 @@ config forwarding
 
         migration.apply(dir.path()).await.unwrap();
         assert_eq!(read(&dir, "etc/config/network"), once);
+    }
+
+    #[tokio::test]
+    async fn upgrade_removes_routing_left_by_deleted_profiles() {
+        let migration = Migration::RemoveOrphanedProfileRouting;
+        let dir = router(Some(&pending(migration)), true);
+        write(&dir, "etc/config/startwrt", LEGACY_PROFILES);
+        let live = "config route6 'prt6_guest'\n\toption interface 'wg_new'\n\toption target '::/0'\n\toption table '101'\n\nconfig rule6 'prr6_guest'\n\toption in 'guest'\n\toption lookup '101'\n\toption priority '200'\n";
+        write(
+            &dir,
+            "etc/config/network",
+            &format!("{live}\nconfig route6 'prt6_old'\n\toption interface 'wg_old'\n\toption target '::/0'\n\toption table '101'\n\nconfig rule6 'vsr6_old'\n\toption in 'wg_old'\n\toption lookup '101'\n\toption priority '200'\n"),
+        );
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), current());
+        let network = read(&dir, "etc/config/network");
+        assert!(!network.contains("_old'"), "{network}");
+        assert!(network.contains("prt6_guest") && network.contains("prr6_guest"));
+
+        migration.apply(dir.path()).await.unwrap();
+        assert_eq!(read(&dir, "etc/config/network"), network);
+    }
+
+    #[tokio::test]
+    async fn an_unadopted_package_install_is_left_alone() {
+        for stamp in ["config install 'install'\n\toption mode 'apk'\n", ""] {
+            let dir = router(None, true);
+            crate::adopt::stage_package(dir.path());
+            write(&dir, "etc/config/network", PPPOE_WAN);
+            write(&dir, "etc/config/startwrt", stamp);
+            run(dir.path()).await.unwrap();
+            assert!(!dir.path().join(RECORD).exists(), "stamp {stamp:?}");
+            assert_eq!(wan_ipv6(&dir), None, "stamp {stamp:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_package_install_marks_image_migrations_applied_without_running_them() {
+        let dir = router(Some("0\n"), true);
+        crate::adopt::stage_package(dir.path());
+        write(&dir, "etc/config/network", PPPOE_WAN);
+        write(
+            &dir,
+            "etc/config/startwrt",
+            "config install 'install'\n\toption mode 'apk'\n\toption adopted '1'\n",
+        );
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), current());
+        assert_eq!(wan_ipv6(&dir), None);
+        assert!(!Migration::PppoeWanIpv6.on_package_installs());
+    }
+
+    #[tokio::test]
+    async fn only_an_adopted_package_install_repairs_the_legacy_admin_vlan() {
+        for image in [false, true] {
+            let dir = router(Some(&pending(Migration::AdminProfileOnLanVlan)), true);
+            crate::adopt::stage_package(dir.path());
+            if image {
+                crate::adopt::stage_image(dir.path());
+            }
+            let network = "\nconfig interface 'lan'\n\toption device 'br-lan.10'\n\toption proto 'static'\n\n\
+                           config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '1'\n\tlist ports 'eth0:t'\n\n\
+                           config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '10'\n\tlist ports 'eth1:t'\n";
+            write(&dir, "etc/config/network", network);
+            write(
+                &dir,
+                "etc/config/startwrt",
+                "config install 'install'\n\toption mode 'apk'\n\toption adopted '1'\n\n\
+                 config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '1'\n",
+            );
+            run(dir.path()).await.unwrap();
+            assert_eq!(record(&dir), current());
+            assert_eq!(read(&dir, "etc/config/network"), network);
+            assert!(!dir.path().join("etc/config/wireless").exists());
+            let startwrt = read(&dir, "etc/config/startwrt");
+            let tag = if image { 1 } else { 10 };
+            assert!(
+                startwrt.contains(&format!("option vlan_tag '{tag}'\n")),
+                "{startwrt}"
+            );
+            let arena = Arena::new();
+            let cfgs = parse_all(uci_root(dir.path()), &arena, &["network", "startwrt"])
+                .await
+                .unwrap();
+            let tags = std::collections::BTreeSet::from([tag]);
+            let trunks = crate::trunk::trunk_ports(&cfgs, "br-lan", &tags).unwrap();
+            assert_eq!(
+                trunks,
+                std::collections::BTreeSet::from(["eth0".to_owned()])
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_admin_wifi_bindings_follow_the_lan_vlan() {
+        use uciedit::openwrt::{WifiStation, WifiVlan};
+
+        let pending = pending(Migration::AdminProfileOnLanVlan);
+        let dir = router(Some(&pending), true);
+        crate::adopt::stage_package(dir.path());
+        let startwrt = "config install 'install'\n\toption mode 'apk'\n\toption adopted '1'\n\n\
+                        config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '1'\n";
+        write(&dir, "etc/config/startwrt", startwrt);
+        write(
+            &dir,
+            "etc/config/network",
+            "config interface 'lan'\n\toption device 'br-lan.10'\n\toption proto 'static'\n\n\
+             config bridge-vlan\n\toption device 'br-lan'\n\toption vlan '10'\n",
+        );
+        write(
+            &dir,
+            "etc/config/wireless",
+            "\
+config wifi-device 'radio0'
+\toption type 'mac80211'
+\toption band '2g'
+\toption channel '1'
+
+config wifi-iface 'main'
+\toption device 'radio0'
+\toption mode 'ap'
+\toption ssid 'Main'
+\toption network 'lan'
+
+config wifi-iface 'second'
+\toption device 'radio0'
+\toption mode 'ap'
+\toption ssid 'Second'
+\toption network 'lan'
+
+config wifi-iface 'stock'
+\toption device 'radio0'
+\toption mode 'ap'
+\toption ssid 'Other'
+\toption network 'other'
+
+config wifi-vlan
+\toption name 'lan'
+\toption network 'lan'
+\toption iface 'main'
+\toption vid '1'
+
+config wifi-vlan
+\toption name 'other'
+\toption network 'other'
+\toption iface 'stock'
+\toption vid '1'
+
+config wifi-station
+\toption label 'Explicit'
+\toption iface 'main'
+\toption key 'fixture-password'
+\toption vid '1'
+
+config wifi-station
+\toption label 'Additional'
+\toption iface 'second'
+\toption key 'fixture-password'
+\toption vid '1'
+
+config wifi-station
+\toption label 'Default'
+\toption iface 'main'
+\toption key 'fixture-default'
+
+config wifi-station
+\toption iface 'stock'
+\toption key 'fixture-other'
+\toption vid '1'
+",
+        );
+        run(dir.path()).await.unwrap();
+        let wireless = read(&dir, "etc/config/wireless");
+        let arena = Arena::new();
+        let cfg = uciedit::Config::parse_str(&arena, &wireless).unwrap();
+        let tag_for = |label: &str| {
+            cfg.sections
+                .iter()
+                .filter_map(|section| section.get::<WifiStation>().ok())
+                .find(|station| station.label.as_deref() == Some(label))
+                .unwrap()
+                .vid
+        };
+        assert_eq!(tag_for("Explicit"), Some(10));
+        assert_eq!(tag_for("Additional"), Some(10));
+        assert_eq!(tag_for("Default"), None);
+        let stock = cfg
+            .sections
+            .iter()
+            .filter_map(|section| section.get::<WifiStation>().ok())
+            .find(|station| station.iface.as_deref() == Some("stock"))
+            .unwrap();
+        assert_eq!(stock.vid, Some(1));
+        let bindings: std::collections::BTreeMap<_, _> = cfg
+            .sections
+            .iter()
+            .filter_map(|section| section.get::<WifiVlan>().ok())
+            .map(|vlan| (vlan.iface.unwrap(), (vlan.network, vlan.vid)))
+            .collect();
+        assert_eq!(bindings["main"], ("lan".to_owned(), 10));
+        assert_eq!(bindings["second"], ("lan".to_owned(), 10));
+        assert_eq!(bindings["stock"], ("other".to_owned(), 1));
+
+        write(&dir, "etc/config/startwrt", startwrt);
+        write(&dir, RECORD, &pending);
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), current());
+        assert_eq!(read(&dir, "etc/config/wireless"), wireless);
+    }
+
+    #[tokio::test]
+    async fn adoption_marks_every_migration_applied() {
+        let dir = router(None, true);
+        write(&dir, "etc/config/network", PPPOE_WAN);
+        assert_eq!(on_adopt(dir.path()).await.unwrap(), 0);
+        assert_eq!(record(&dir), current());
+        run(dir.path()).await.unwrap();
+        assert_eq!(wan_ipv6(&dir), None);
+    }
+
+    #[tokio::test]
+    async fn adopting_again_advances_the_kept_record() {
+        let dir = router(Some("2\n"), true);
+        crate::adopt::stage_package(dir.path());
+        write(&dir, "etc/config/network", PPPOE_WAN);
+        write(
+            &dir,
+            "etc/config/startwrt",
+            "config install 'install'\n\toption mode 'apk'\n",
+        );
+        run(dir.path()).await.unwrap();
+        assert_eq!(record(&dir), "2\n", "guest mode");
+
+        let package_migrations = MIGRATIONS[2..]
+            .iter()
+            .filter(|m| m.on_package_installs())
+            .count();
+        assert_eq!(on_adopt(dir.path()).await.unwrap(), package_migrations);
+        assert_eq!(record(&dir), current());
+        assert_eq!(on_adopt(dir.path()).await.unwrap(), 0);
     }
 
     #[tokio::test]
