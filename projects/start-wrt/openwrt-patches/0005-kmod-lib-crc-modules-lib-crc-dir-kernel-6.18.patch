@@ -8,7 +8,7 @@ only build the spacemit (6.18) target. A kernel-version conditional
 would make it upstreamable.
 
 Start9 downstream patch (start-technologies projects/start-wrt).
-Applies to: openwrt v25.12.5
+Applies to: openwrt v25.12.7
 
 --- a/package/kernel/linux/modules/lib.mk
 +++ b/package/kernel/linux/modules/lib.mk

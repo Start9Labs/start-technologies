@@ -1880,18 +1880,20 @@ fn neighbor_ipv4_and_interface(
 }
 
 /// Firewall zone for a device's neighbor-table interface: VLAN tag (e.g.
-/// "br-lan.101" → 101, "br-lan" → 1) → profile → zone. The single resolver for
-/// device-zone lookups — manual published ports and automatic (PCP/UPnP)
-/// forwards must place a device in the same zone. `cfgs` must contain
-/// "startwrt" and "firewall".
+/// "br-lan.101" → 101) or, untagged, the LAN's profile → zone. The single
+/// resolver for device-zone lookups — manual published ports and automatic
+/// (PCP/UPnP) forwards must place a device in the same zone. `cfgs` must
+/// contain "startwrt" and "firewall".
 pub(crate) fn zone_for_arp_iface(cfgs: &uciedit::Configs, arp_iface: &str) -> Option<String> {
     let vlan_tag = arp_iface
         .split('.')
         .nth(1)
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(1);
+        .and_then(|s| s.parse::<u16>().ok());
     let lookup = Lookup::parse(ServerContext::default(), cfgs).ok()?;
-    let profile = lookup.from_vlan(vlan_tag)?;
+    let profile = match vlan_tag {
+        Some(tag) => lookup.from_vlan(tag),
+        None => lookup.from_interface(crate::lan::LAN_INTERFACE),
+    }?;
     let mut zone = None;
     cfgs["firewall"]
         .each::<FirewallZone, Error>(|_, z| {
@@ -2510,6 +2512,39 @@ mod tests {
     use super::*;
     use crate::utils::DeserializeStdin;
     use crate::CtrlContext;
+
+    #[tokio::test]
+    async fn a_neighbor_resolves_to_the_zone_of_its_vlans_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("startwrt"),
+            "config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '10'\n\n\
+             config profile 'guest'\n\toption fullname 'Guest'\n\toption interface 'guest'\n\toption vlan_tag '101'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("firewall"),
+            "config zone\n\toption name 'lan'\n\tlist network 'lan'\n\toption input 'ACCEPT'\n\
+             \toption output 'ACCEPT'\n\toption forward 'ACCEPT'\n\n\
+             config zone\n\toption name 'vlan_guest'\n\tlist network 'guest'\n\toption input 'ACCEPT'\n\
+             \toption output 'ACCEPT'\n\toption forward 'ACCEPT'\n",
+        )
+        .unwrap();
+        let arena = Arena::new();
+        let cfgs = parse_all(dir.path(), &arena, &["startwrt", "firewall"])
+            .await
+            .unwrap();
+        assert_eq!(
+            zone_for_arp_iface(&cfgs, "br-lan.10").as_deref(),
+            Some("lan")
+        );
+        assert_eq!(zone_for_arp_iface(&cfgs, "br-lan").as_deref(), Some("lan"));
+        assert_eq!(
+            zone_for_arp_iface(&cfgs, "br-lan.101").as_deref(),
+            Some("vlan_guest")
+        );
+        assert_eq!(zone_for_arp_iface(&cfgs, "br-lan.1"), None);
+    }
 
     #[derive(Clone)]
     struct TestContext(PathBuf);
