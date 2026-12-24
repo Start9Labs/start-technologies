@@ -628,4 +628,5 @@ export default {
   678: 'Al confirmar cambia la dirección LAN, por lo que esta conexión se perderá. Después, vuelva a conectarse a la red y abra la dirección de abajo.',
   679: 'El router no terminó de aplicar los cambios. Revíselos de nuevo y luego confirme.',
   680: 'No se detectó ninguna radio Wi-Fi',
+  681: 'El router no ha vuelto a estar disponible desde la actualización. Esta página se recargará cuando responda.',
 } satisfies i18n
