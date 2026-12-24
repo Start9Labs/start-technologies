@@ -236,8 +236,8 @@ impl DnsProxyController {
 
     /// Brings the catalogs in line with the subnets, then tears down every
     /// listener and rebinds one proxy per current subnet. Full rebuild keeps
-    /// this race-free against the `wg-quick` down/up cycle that re-creates the
-    /// interface addresses; callers MUST invoke this *after* `WgServer::sync()`
+    /// this race-free when `WgServer::sync()` restarts the interface and re-creates
+    /// its addresses; callers MUST invoke this *after* `WgServer::sync()`
     /// so the `.1` addresses exist to bind to.
     pub async fn sync(&self, server: &WgServer) -> Result<(), Error> {
         self.sync_injection().await?;
