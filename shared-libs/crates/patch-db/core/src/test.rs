@@ -10,7 +10,9 @@ use patch_db::{Catchup, DiffPatch, Error, JsonCatchup, PatchDb, Revision};
 use proptest::prelude::*;
 use tokio::fs;
 use tokio::runtime::Builder;
+use tokio::sync::oneshot;
 
+use crate::store::Fault;
 use crate::{self as patch_db};
 
 static TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -446,6 +448,10 @@ async fn file_storage_reopens_after_compaction() {
     cleanup_db(&path).await;
     let db = PatchDb::open(&path).await.unwrap();
     write_past_compaction_boundary(&db).await;
+    assert!(matches!(
+        PatchDb::open(&path).await,
+        Err(Error::FDLock(fd_lock_rs::Error::WouldBlock))
+    ));
     db.close().await;
     let reopened = PatchDb::open(&path).await.unwrap();
     assert_eq!(reopened.sequence().await, 4097);
@@ -453,6 +459,156 @@ async fn file_storage_reopens_after_compaction() {
     assert_eq!(reopened.put(&ROOT, &4098).await.unwrap().unwrap().id, 4098);
     reopened.close().await;
     cleanup_db(&path).await;
+}
+
+async fn inject(db: &PatchDb, faults: impl IntoIterator<Item = Fault>) {
+    db.store.write().await.inject_faults(faults);
+}
+
+async fn assert_reopens_at(path: &str, revision: u64) -> PatchDb {
+    let db = PatchDb::open(path).await.unwrap();
+    assert_eq!(db.sequence().await, revision);
+    assert_eq!(db.get_value(&ROOT).await, json!(revision));
+    db
+}
+
+async fn open_before_compaction(path: &str) -> PatchDb {
+    cleanup_db(path).await;
+    let db = PatchDb::open(path).await.unwrap();
+    for revision in 1..4096u64 {
+        db.put(&ROOT, &revision).await.unwrap();
+    }
+    db
+}
+
+#[tokio::test]
+async fn failed_compaction_keeps_the_triggering_and_later_writes() {
+    let path = unique_db_path("failed-compaction");
+    let db = open_before_compaction(&path).await;
+    let mut sub = db.subscribe(ROOT.to_owned()).await;
+    inject(&db, [Fault::SnapshotRename]).await;
+    assert_eq!(db.put(&ROOT, &4096).await.unwrap().unwrap().id, 4096);
+    assert_eq!(sub.try_recv().unwrap().id, 4096);
+    assert_eq!(db.put(&ROOT, &4097).await.unwrap().unwrap().id, 4097);
+    assert_eq!(sub.try_recv().unwrap().id, 4097);
+    db.close().await;
+    assert_reopens_at(&path, 4097).await.close().await;
+    cleanup_db(&path).await;
+}
+
+#[tokio::test]
+async fn unsynced_replacement_blocks_appends_until_repaired() {
+    let path = unique_db_path("unsynced-replacement");
+    let db = open_before_compaction(&path).await;
+    let mut sub = db.subscribe(ROOT.to_owned()).await;
+    inject(&db, [Fault::DirectorySync, Fault::DirectorySync]).await;
+    assert_eq!(db.put(&ROOT, &4096).await.unwrap().unwrap().id, 4096);
+    assert_eq!(sub.try_recv().unwrap().id, 4096);
+    assert!(db.put(&ROOT, &4097).await.is_err());
+    assert!(sub.try_recv().is_err());
+    assert_eq!(db.sequence().await, 4096);
+    assert_eq!(db.get_value(&ROOT).await, json!(4096));
+    assert_eq!(db.put(&ROOT, &4097).await.unwrap().unwrap().id, 4097);
+    db.close().await;
+    assert_reopens_at(&path, 4097).await.close().await;
+    cleanup_db(&path).await;
+}
+
+#[tokio::test]
+async fn cancelled_waiter_does_not_undo_a_durable_write() {
+    let path = unique_db_path("cancelled-write");
+    let db = open_before_compaction(&path).await;
+    let mut sub = db.subscribe(ROOT.to_owned()).await;
+    let (started, compaction_started) = oneshot::channel();
+    let (resume, paused) = oneshot::channel();
+    db.store.write().await.pause_compaction((started, paused));
+    let write_db = db.clone();
+    let write = tokio::spawn(async move { write_db.put(&ROOT, &4096).await });
+    compaction_started.await.unwrap();
+    write.abort();
+    assert!(write.await.unwrap_err().is_cancelled());
+    resume.send(()).unwrap();
+    assert_eq!(db.get_value(&ROOT).await, json!(4096));
+    assert_eq!(sub.try_recv().unwrap().id, 4096);
+    db.close().await;
+    assert_reopens_at(&path, 4096).await.close().await;
+    cleanup_db(&path).await;
+}
+
+#[tokio::test]
+async fn legacy_backup_is_recovered_before_later_appends() {
+    let path = unique_db_path("legacy-backup");
+    cleanup_db(&path).await;
+    let db = PatchDb::open(&path).await.unwrap();
+    db.put(&ROOT, &1).await.unwrap();
+    db.close().await;
+    let bak = Path::new(&path).with_extension("bak");
+    fs::rename(&path, &bak).await.unwrap();
+    fs::write(&path, b"incomplete main file").await.unwrap();
+
+    let db = assert_reopens_at(&path, 1).await;
+    assert!(!fs::try_exists(&bak).await.unwrap());
+    assert_eq!(db.put(&ROOT, &2).await.unwrap().unwrap().id, 2);
+    db.close().await;
+    assert_reopens_at(&path, 2).await.close().await;
+    cleanup_db(&path).await;
+}
+
+#[tokio::test]
+async fn failed_append_does_not_commit() {
+    for faults in [
+        vec![Fault::AppendSync],
+        vec![Fault::AppendSync, Fault::Truncate],
+        vec![Fault::AppendSync, Fault::TruncateSync],
+    ] {
+        let path = unique_db_path("failed-append");
+        cleanup_db(&path).await;
+        let db = PatchDb::open(&path).await.unwrap();
+        db.put(&ROOT, &1).await.unwrap();
+        let mut sub = db.subscribe(ROOT.to_owned()).await;
+        inject(&db, faults).await;
+        assert!(db.put(&ROOT, &2).await.is_err());
+        assert!(sub.try_recv().is_err());
+        assert_eq!(db.sequence().await, 1);
+        assert_eq!(db.get_value(&ROOT).await, json!(1));
+        db.close().await;
+
+        let db = assert_reopens_at(&path, 1).await;
+        assert_eq!(db.put(&ROOT, &2).await.unwrap().unwrap().id, 2);
+        db.close().await;
+        assert_reopens_at(&path, 2).await.close().await;
+        cleanup_db(&path).await;
+    }
+}
+
+#[test]
+fn failed_append_without_confirmed_rollback_stops_without_result() {
+    const CHILD_DB: &str = "PATCH_DB_TEST_FAILED_ROLLBACK";
+    if let Some(path) = std::env::var_os(CHILD_DB) {
+        run_future("failed-rollback", async {
+            let db = PatchDb::open(Path::new(&path)).await.unwrap();
+            db.put(&ROOT, &1).await.unwrap();
+            inject(
+                &db,
+                [Fault::AppendSync, Fault::Truncate, Fault::DirectorySync],
+            )
+            .await;
+            let _ = db.put(&ROOT, &2).await;
+        });
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let module = module_path!().split_once("::").unwrap().1;
+    let test = format!("{module}::failed_append_without_confirmed_rollback_stops_without_result");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test, "--nocapture"])
+        .env(CHILD_DB, dir.path().join("failed.db"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("cannot confirm rollback"), "{stderr}");
 }
 
 #[tokio::test]
