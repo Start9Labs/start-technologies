@@ -250,27 +250,19 @@ if [ "${IB_TARGET_PLATFORM}" != "raspberrypi" ]; then
     /usr/lib/startos/scripts/enable-kiosk
 fi
 
-if [ "${NVIDIA}" = "1" ]; then
-    # install a specific NVIDIA driver version
+BOOT_KERNEL="\$(/usr/lib/startos/scripts/list-boot-kernels /boot | tail -n1)"
+KVER="\${BOOT_KERNEL##*/}"
+KVER="\${KVER#*-}"
 
-    # ---------------- configuration ----------------
+if [ "${NVIDIA}" = "1" ]; then
     NVIDIA_DRIVER_VERSION="\${NVIDIA_DRIVER_VERSION:-580.178.04}"
 
     BASE_URL="https://download.nvidia.com/XFree86/Linux-${QEMU_ARCH}"
 
     echo "[nvidia-hook] Using NVIDIA driver: \${NVIDIA_DRIVER_VERSION}" >&2
 
-    # ---------------- kernel version ----------------
-
-    # Determine target kernel version from newest /boot/vmlinuz-* in the chroot.
-    KVER="\$(
-        ls -1t /boot/vmlinuz-* 2>/dev/null \
-            | head -n1 \
-            | sed 's|.*/vmlinuz-||'
-    )"
-
     if [ -z "\${KVER}" ]; then
-        echo "[nvidia-hook] ERROR: no /boot/vmlinuz-* found; cannot determine kernel version" >&2
+        echo "[nvidia-hook] ERROR: no kernel image found in /boot" >&2
         exit 1
     fi
 
@@ -363,14 +355,13 @@ if [ "${NVIDIA}" = "1" ]; then
     echo "[nvidia-hook] Removed build dependencies." >&2
 fi
 
-KVER_ALL="\$(ls -1t /boot/vmlinuz-* 2>/dev/null | head -n1 | sed 's|.*/vmlinuz-||')"
-if [ -n "\${KVER_ALL}" ]; then
-    KBUILD_PACKAGE="\$(apt-cache depends "linux-headers-\${KVER_ALL}" 2>/dev/null | awk '/Depends: linux-kbuild-/ { print \$2; exit }')"
+if [ -n "\${KVER}" ]; then
+    KBUILD_PACKAGE="\$(apt-cache depends "linux-headers-\${KVER}" 2>/dev/null | awk '/Depends: linux-kbuild-/ { print \$2; exit }')"
     if [ -n "\${KBUILD_PACKAGE}" ]; then
         echo "[build] Installing \${KBUILD_PACKAGE} for Secure Boot support" >&2
         apt-get install -y "\${KBUILD_PACKAGE}" || echo "[build] WARNING: \${KBUILD_PACKAGE} not available" >&2
     else
-        echo "[build] WARNING: no kbuild dependency found for linux-headers-\${KVER_ALL}" >&2
+        echo "[build] WARNING: no kbuild dependency found for linux-headers-\${KVER}" >&2
     fi
 fi
 
