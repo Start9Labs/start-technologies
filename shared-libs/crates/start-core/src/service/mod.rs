@@ -167,12 +167,16 @@ impl ServiceRef {
         Arc::downgrade(&self.0)
     }
 
-    /// Requests update shutdown while retaining the recorded run intent.
-    pub async fn quiesce(&self) -> Result<(), Error> {
+    fn request_quiesce(&self) {
         self.seed
             .persistent_container
             .state
             .send_modify(|state| state.quiescing = true);
+    }
+
+    /// Requests update shutdown while retaining the recorded run intent.
+    pub async fn quiesce(&self) -> Result<(), Error> {
+        self.request_quiesce();
         let id = self.seed.id.clone();
         let db = self.seed.ctx.db.clone();
         db.mutate(|db| {

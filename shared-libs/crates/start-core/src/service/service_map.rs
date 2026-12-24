@@ -102,6 +102,25 @@ struct ServiceEntry {
 
 impl ServiceEntry {
     /// Waiting work must not retain the replaceable runtime.
+    async fn recover_with_progress<T>(
+        recovery: impl Future<Output = Result<OwnedRwLockWriteGuard<Option<ServiceRef>>, Error>>,
+        operation: impl Future<Output = Result<T, Error>>,
+    ) -> Result<
+        (
+            OwnedRwLockWriteGuard<Option<ServiceRef>>,
+            Option<Result<T, Error>>,
+        ),
+        Error,
+    > {
+        tokio::pin!(recovery);
+        tokio::pin!(operation);
+        tokio::select! {
+            biased;
+            service = &mut recovery => Ok((service?, None)),
+            result = &mut operation => Ok((recovery.await?, Some(result))),
+        }
+    }
+
     async fn while_recoverable<T>(
         &self,
         ctx: &RpcContext,
@@ -115,7 +134,14 @@ impl ServiceEntry {
                 biased;
                 result = &mut operation => return Ok((service, result?)),
                 request = self.recovery.next() => {
-                    service = Self::recover_owned(ctx, id, service, request).await?;
+                    let (recovered, result) = Self::recover_with_progress(
+                        Self::recover_owned(ctx, id, service, request),
+                        &mut operation,
+                    ).await?;
+                    service = recovered;
+                    if let Some(result) = result {
+                        return Ok((service, result?));
+                    }
                 }
             }
         }
@@ -232,6 +258,62 @@ mod recovery_tests {
         assert!(entry.service.try_write().is_err());
         assert!(entry.recovery.request(deadline).is_ok());
         drop(active);
+    }
+
+    #[tokio::test]
+    async fn waiting_work_progresses_during_recovery_without_losing_its_result() {
+        for work_first in [false, true] {
+            for fails in [false, true] {
+                let entry = ServiceEntry::default();
+                let slot = entry.service.clone().write_owned().await;
+                let (recover, recovered) = oneshot::channel();
+                let (progress, mut progressed) = oneshot::channel();
+                let (complete, completed) = oneshot::channel();
+                let operation = async move {
+                    progress.send(()).unwrap();
+                    completed.await.unwrap()
+                };
+                tokio::pin!(operation);
+                let mut recovery = Box::pin(ServiceEntry::recover_with_progress(
+                    async move {
+                        recovered.await.unwrap();
+                        Ok(slot)
+                    },
+                    &mut operation,
+                ));
+                assert!(futures::poll!(&mut recovery).is_pending());
+                assert!(matches!(progressed.try_recv(), Ok(())));
+                let result = if fails {
+                    Err(Error::new(eyre!("download failed"), ErrorKind::Network))
+                } else {
+                    Ok(42)
+                };
+                let result = if work_first {
+                    complete.send(result).unwrap();
+                    assert!(futures::poll!(&mut recovery).is_pending());
+                    assert!(entry.service.try_write().is_err());
+                    recover.send(()).unwrap();
+                    let (slot, result) = recovery.await.unwrap();
+                    drop(slot);
+                    result.unwrap()
+                } else {
+                    recover.send(()).unwrap();
+                    let (slot, completed_result) = recovery.await.unwrap();
+                    assert!(completed_result.is_none());
+                    assert!(entry.service.try_write().is_err());
+                    complete.send(result).unwrap();
+                    let result = operation.await;
+                    drop(slot);
+                    result
+                };
+                if fails {
+                    assert_eq!(result.unwrap_err().kind, ErrorKind::Network);
+                } else {
+                    assert_eq!(result.unwrap(), 42);
+                }
+                assert!(entry.service.try_write().is_ok());
+            }
+        }
     }
 
     #[tokio::test]
@@ -397,9 +479,21 @@ impl ServiceMap {
         disposition: LoadDisposition,
     ) -> Result<(), Error> {
         let mut shutdown_err = Ok(());
-        let mut service = self.get_mut(id).await;
-        if let Some(service) = service.take() {
-            shutdown_err = service.shutdown(None).await;
+        let entry = self.entry(id);
+        let mut service = entry.service.clone().write_owned().await;
+        if let Some(runtime) = service.as_ref() {
+            runtime.request_quiesce();
+            service = match entry.while_stopping(ctx, id, service).await {
+                Ok(service) => service,
+                Err(error) => {
+                    shutdown_err = Err(error);
+                    entry.service.clone().write_owned().await
+                }
+            };
+            if let Some(runtime) = service.take() {
+                let result = runtime.shutdown(None).await;
+                shutdown_err = shutdown_err.and(result);
+            }
         }
         let load_result = Self::reload_locked(ctx, id, disposition, &mut service).await;
         shutdown_err?;
@@ -868,7 +962,14 @@ impl ServiceMap {
                 result = &mut backup.result => return result.map(Some),
                 _ = &mut backup.started => break,
                 request = entry.recovery.next() => {
-                    service = ServiceEntry::recover_owned(ctx, id, service, request).await?;
+                    let (recovered, result) = ServiceEntry::recover_with_progress(
+                        ServiceEntry::recover_owned(ctx, id, service, request),
+                        &mut backup.result,
+                    ).await?;
+                    service = recovered;
+                    if let Some(result) = result {
+                        return result.map(Some);
+                    }
                 }
             }
         }
@@ -879,11 +980,20 @@ impl ServiceMap {
     pub async fn shutdown_all(&self) -> Result<(), Error> {
         let futs = self.0.mutate(|lock| {
             let mut futs = Vec::with_capacity(lock.len());
-            for (id, service) in lock.iter() {
-                let (id, service) = (id.clone(), service.clone());
+            for (id, entry) in lock.iter() {
+                let (id, entry) = (id.clone(), entry.clone());
                 futs.push(async move {
-                    if let Some(service) = service.service.clone().write_owned().await.take() {
-                        service.shutdown(None).await.with_ctx(|e| (e.kind, &id))?
+                    let mut service = entry.service.clone().write_owned().await;
+                    if let Some(runtime) = service.as_ref() {
+                        let ctx = runtime.seed.ctx.clone();
+                        runtime.request_quiesce();
+                        service = entry
+                            .while_stopping(&ctx, &id, service)
+                            .await
+                            .with_ctx(|e| (e.kind, &id))?;
+                        if let Some(runtime) = service.take() {
+                            runtime.shutdown(None).await.with_ctx(|e| (e.kind, &id))?;
+                        }
                     }
                     Ok::<_, Error>(())
                 });
