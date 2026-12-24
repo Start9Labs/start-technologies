@@ -760,6 +760,16 @@ export type CifsUpdateParams = z.output<typeof schemas.CifsUpdateParams>
 export type CifsUpdateParamsInput = z.input<typeof schemas.CifsUpdateParams>
 export type ClearActionsParams = z.output<typeof schemas.ClearActionsParams>
 export type ClearActionsParamsInput = z.input<typeof schemas.ClearActionsParams>
+
+/**
+ * Health check results to remove from the calling package.
+ */
+export type ClearHealth = z.output<typeof schemas.ClearHealth>
+
+/**
+ * Health check results to remove from the calling package.
+ */
+export type ClearHealthInput = z.input<typeof schemas.ClearHealth>
 export type ClearServiceInterfacesParams = z.output<
   typeof schemas.ClearServiceInterfacesParams
 >
