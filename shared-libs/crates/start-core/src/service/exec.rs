@@ -17,6 +17,7 @@ use crate::context::RpcContext;
 use crate::lxc::ContainerId;
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
+use crate::service::effects::subcontainer::SUBCONTAINERS_DIR;
 use crate::util::env::Environment;
 use crate::util::io::blocking_fs;
 use crate::util::serde::{WithIoFormat, display_serializable};
@@ -109,7 +110,7 @@ impl SubcontainerTarget {
         };
 
         let root = confined_fs::Dir::open(&root_dir)?;
-        let passwd = Path::new("media/startos/subcontainers")
+        let passwd = Path::new(SUBCONTAINERS_DIR)
             .join(subcontainer_id.as_ref())
             .join("etc/passwd");
 
@@ -181,7 +182,11 @@ impl SubcontainerTarget {
             cmd.arg("--workdir").arg(workdir);
         }
         cmd.args(exec_options)
-            .arg(Path::new("/media/startos/subcontainers").join(self.subcontainer_id.as_ref()))
+            .arg(
+                Path::new("/")
+                    .join(SUBCONTAINERS_DIR)
+                    .join(self.subcontainer_id.as_ref()),
+            )
             .arg("--");
         if command.is_empty() {
             cmd.arg(&self.root_command.0);

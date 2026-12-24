@@ -12,7 +12,7 @@ Use Start SDK 5.0.0 or later. Add this property to `setupManifest`:
 sharedVolumes: true,
 ```
 
-This enables the service's **Shared Volumes** controls in StartOS; it requests no access. Users grant each volume independently as read-only or read/write. `buildManifest` requires StartOS 0.4.3 for this capability and rejects an explicit older compatibility override. Packaging it requires Start CLI 3.0.0 or later; the build wrapper checks before packing and verifies the resulting archive preserves the opt-in. Unreleased builds can report 3.0.0 before including this capability. If archive verification fails, install a volume-capable CLI build; the failed output is removed.
+This enables the service's **Shared Volumes** controls in StartOS; it requests no access. Users grant each volume independently as read-only or read/write. `buildManifest` requires StartOS 0.4.4, as for every package built with this SDK, and rejects an explicit older compatibility override. Packaging it requires Start CLI 3.0.0 or later; the build wrapper checks before packing and verifies the resulting archive preserves the opt-in. Unreleased builds can report 3.0.0 before including this capability. If archive verification fails, install a volume-capable CLI build; the failed output is removed.
 
 ## Read grants
 
@@ -58,7 +58,7 @@ export async function indexOptionalVolume(effects: T.Effects, id: string) {
 }
 ```
 
-An unavailable source returns `{ kind: 'unavailable', reason: 'sourceUnavailable' | 'timeout' }`. Authorization, invalid paths and internal errors reject instead. Do not catch every rejection as an optional outage. An unavailable source leaves a read-only, inaccessible placeholder beneath the mountpoint; replacing a successful mount cannot expose the writable directory below it.
+An unavailable source returns `{ kind: 'unavailable', reason: 'sourceUnavailable' | 'timeout' }`. Authorization, invalid paths and internal errors reject instead. Do not catch every rejection as an optional outage. An unavailable source leaves a read-only, inaccessible placeholder beneath the mountpoint; replacing a successful mount cannot expose the writable directory below it. When neither `type` nor an existing mountpoint fixes whether the mountpoint is a file or a directory, an unavailable source creates nothing there.
 
 Mount outside package-owned and dependency volumes, on the subcontainer's own filesystem. A directory created inside a persistent package volume survives later starts even when nothing mounts there; writes can then land in that directory instead of the shared source. A rename moves a name-derived mountpoint. If a persistent mountpoint is necessary, derive it from the stable volume ID and remove stale empty directories at startup before launching the workload.
 
@@ -82,9 +82,28 @@ Unavailability rejects construction with the volume ID, mountpoint and reason. A
 
 Grants do not pass through dependency mounts. A service reading another service's package volume sees the underlying directory, not shared-volume attachments nested inside it. Each consuming service needs its own grant and mount.
 
-StartOS checks the manifest capability, current grant, access mode and confined paths before staging a source. The SDK makes one host mount request. StartOS creates the placeholder and data bind using the shared native bind machinery and retains the data mount for detachment. Read-only sources remain read-only in the service's user namespace, including independently created bind aliases. Subpaths must remain within the granted source.
+StartOS checks the manifest capability, current grant, access mode and confined paths before staging a source. The SDK makes one host mount request. StartOS creates the placeholder and data bind using the shared native bind machinery and retains the data mount for detachment. Read-only sources remain read-only in the service's user namespace, including independently created bind aliases. Subpaths must remain within the granted source. A CIFS volume rejects a single-file mount, whether `type: 'file'` or an inferred file; mount the folder that contains it.
 
 Revocation is best-effort. Grant changes govern future mount requests and detach incompatible SDK-managed binds and staging sources, including in manually managed subcontainers. Independently created aliases and open handles can remain usable. Persisted grants describe authorization intent, not proof that earlier access has ended. Reactive consumers refresh through the ordinary workload lifecycle described above. Removing a volume detaches its SDK-managed binds and stages across its consumers.
+
+## File ownership
+
+By convention, services store shared-volume files as uid and gid 1000. Local and attached-drive mounts present on-disk owners through the same mapping as package-owned volumes, so a file a service writes as uid 1000 appears owned by uid 1000 in every consumer. A consumer running as another user maps 1000 to its own uid with `idmap`, written as for a dependency mount: `fromId` is the id on disk, `toId` the id the service sees, and `range` defaults to 1.
+
+```ts
+export function webServerVolumeMount(grant: T.GrantedSharedVolume) {
+  return sdk.Mounts.of().mountSharedVolume({
+    id: grant.id,
+    mountpoint: '/media',
+    readonly: grant.readonly,
+    idmap: [{ fromId: 1000, toId: 33 }], // www-data
+  })
+}
+```
+
+`tryMountSharedVolume` accepts the same option. With this map, files stored as 1000 appear owned by 33, and files the service creates as 33 are stored as 1000. A mapped id takes precedence: files stored as 33 appear owned by `nobody`. The map applies to that mount alone; other consumers and on-disk owners are unchanged.
+
+CIFS volumes ignore `idmap`. Their files appear owned by `nobody`, with modes every user can read and write.
 
 ## Backup ownership
 
