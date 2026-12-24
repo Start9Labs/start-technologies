@@ -63,6 +63,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::ScopeIpv6Names,
     Migration::AdminProfileOnLanVlan,
     Migration::RemoveOrphanedProfileRouting,
+    Migration::RekeySuperSpeedUsbPorts,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -119,6 +120,9 @@ enum Migration {
     AdminProfileOnLanVlan,
     /// Earlier releases left most of a deleted profile's policy routing behind.
     RemoveOrphanedProfileRouting,
+    /// Earlier releases keyed a USB port behind a hub by its SuperSpeed chain
+    /// when its hub's USB 2 side had yet to enumerate.
+    RekeySuperSpeedUsbPorts,
 }
 
 impl Migration {
@@ -155,6 +159,13 @@ impl Migration {
             Migration::ScopeIpv6Names => scope_ipv6_names(root).await,
             Migration::AdminProfileOnLanVlan => admin_profile_on_lan_vlan(root).await,
             Migration::RemoveOrphanedProfileRouting => remove_orphaned_profile_routing(root).await,
+            Migration::RekeySuperSpeedUsbPorts => {
+                crate::usb_ports::rekey_superspeed_ports(
+                    &crate::usb_ports::Sys::at(root.join("sys")),
+                    &uci_root(root),
+                )
+                .await
+            }
         }
     }
 
@@ -185,7 +196,8 @@ impl Migration {
             | Migration::StoreVpnClientMtus
             | Migration::RouteVpnChainsByParent
             | Migration::ScopeIpv6Names
-            | Migration::RemoveOrphanedProfileRouting => false,
+            | Migration::RemoveOrphanedProfileRouting
+            | Migration::RekeySuperSpeedUsbPorts => false,
             Migration::AdminProfileOnLanVlan => true,
         }
     }
@@ -243,6 +255,9 @@ impl Migration {
             Migration::AdminProfileOnLanVlan => "keep the Admin profile on the VLAN the LAN uses",
             Migration::RemoveOrphanedProfileRouting => {
                 "remove routes left behind by deleted Security Profiles"
+            }
+            Migration::RekeySuperSpeedUsbPorts => {
+                "keep each USB 3 adapter on its socket's USB port"
             }
         }
     }
@@ -1761,6 +1776,45 @@ config route 'vcrb_wg_child'
         write(&dir, "etc/config/dhcp", shipped);
         scope_ipv6_names(dir.path()).await.unwrap();
         assert_eq!(read(&dir, "etc/config/dhcp"), shipped);
+    }
+
+    #[tokio::test]
+    async fn usb_ports_keyed_by_superspeed_chain_take_the_usb2_key() {
+        let dir = router(None, true);
+        let host = dir
+            .path()
+            .join("sys/devices/platform/c0a00000.dwc3/xhci-hcd.0.auto");
+        let bus_devices = dir.path().join("sys/bus/usb/devices");
+        std::fs::create_dir_all(&bus_devices).unwrap();
+        let port = |bus: &str| host.join(format!("usb{bus}/{bus}-0:1.0/usb{bus}-port1"));
+        for (bus, speed) in [("2", "480"), ("3", "5000")] {
+            std::fs::create_dir_all(port(bus)).unwrap();
+            std::fs::write(host.join(format!("usb{bus}/speed")), speed).unwrap();
+            std::os::unix::fs::symlink(
+                host.join(format!("usb{bus}")),
+                bus_devices.join(format!("usb{bus}")),
+            )
+            .unwrap();
+        }
+        std::os::unix::fs::symlink(port("2"), port("3").join("peer")).unwrap();
+        write(
+            &dir,
+            "etc/config/network",
+            "config device\n\toption name 'br-lan'\n\toption type 'bridge'\n\tlist ports 'usb_eth0'\n",
+        );
+        write(
+            &dir,
+            "etc/config/startwrt",
+            "config usb_port 'usb_eth0'\n\toption path 'platform/c0a00000.dwc3:ss:1.2'\n",
+        );
+        Migration::RekeySuperSpeedUsbPorts
+            .apply(dir.path())
+            .await
+            .unwrap();
+        assert_eq!(
+            read(&dir, "etc/config/startwrt"),
+            "config usb_port 'usb_eth0'\n\toption path 'platform/c0a00000.dwc3:1.2'\n"
+        );
     }
 
     #[tokio::test]
