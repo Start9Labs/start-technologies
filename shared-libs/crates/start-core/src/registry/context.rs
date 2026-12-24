@@ -32,6 +32,7 @@ use crate::middleware::auth::signature::{
 };
 use crate::prelude::*;
 use crate::registry::RegistryDatabase;
+use crate::registry::health::SubscriptionStats;
 use crate::registry::locales::IndexLocaleTracker;
 use crate::registry::migrations::run_migrations;
 use crate::registry::mirror::IndexMirrors;
@@ -112,6 +113,7 @@ pub struct RegistryContextSeed {
     pub listen: SocketAddr,
     pub db: TypedPatchDb<RegistryDatabase>,
     pub index_mirrors: IndexMirrors,
+    pub(super) subscription_stats: Arc<SubscriptionStats>,
     pub index_locales: IndexLocaleTracker,
     pub datadir: PathBuf,
     pub startwrt: bool,
@@ -237,6 +239,7 @@ impl RegistryContext {
                 listen: config.registry_listen.unwrap_or(DEFAULT_REGISTRY_LISTEN),
                 db,
                 index_mirrors: IndexMirrors::default(),
+                subscription_stats: Default::default(),
                 index_locales,
                 datadir,
                 startwrt: config.startwrt,
@@ -710,6 +713,7 @@ pub(crate) async fn test_context_for_hosts(
             listen: "127.0.0.1:0".parse().unwrap(),
             db,
             index_mirrors: Default::default(),
+            subscription_stats: Default::default(),
             index_locales,
             datadir,
             startwrt: false,

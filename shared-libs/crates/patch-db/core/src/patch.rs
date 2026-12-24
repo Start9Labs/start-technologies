@@ -38,13 +38,6 @@ pub enum Catchup {
     Replay { id: u64, revisions: Vec<Revision> },
 }
 
-/// [`Catchup`] whose dump is the shared serialized JSON of a [`Dump`].
-#[derive(Debug, Clone)]
-pub enum JsonCatchup {
-    Dump(bytes::Bytes),
-    Replay { id: u64, revisions: Vec<Revision> },
-}
-
 /// Database-generated patches contain only add, remove and replace operations.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[cfg_attr(feature = "reflect", derive(visit_rs::VisitFields))]

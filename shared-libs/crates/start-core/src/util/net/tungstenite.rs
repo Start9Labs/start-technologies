@@ -20,7 +20,7 @@ where
         + 'static,
     E: std::error::Error + Send + Sync + 'static,
 {
-    Box::new(
+    rpc_toolkit::box_websocket(
         socket
             .with(|message| futures::future::ready(Ok::<_, E>(to_native(message))))
             .sink_map_err(axum::Error::new)

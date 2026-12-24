@@ -511,6 +511,21 @@ async fn browsing_and_access_commands_use_verified_visibility() {
 async fn legacy_subscriptions_filter_initial_dumps_and_live_revisions() {
     let (_temp, ctx, _admin, reader, _) = fixture().await;
     let (url, _task) = server(ctx.clone()).await;
+    let client = reqwest::Client::new();
+    let streams = || async {
+        client
+            .get(url.join("health").unwrap())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()["streams"]
+            .as_u64()
+            .unwrap()
+    };
     let public = rpc(&url, "db.subscribe", json!({}), None).await;
     assert!(
         public["result"]["dump"]["value"]["package"]["packages"]
@@ -532,6 +547,7 @@ async fn legacy_subscriptions_filter_initial_dumps_and_live_revisions() {
             .is_none()
     );
     let guid: Guid = from_value(private["result"]["guid"].clone()).unwrap();
+    assert_eq!(streams().await, 0);
     let websocket = url
         .join(&format!("ws/rpc/{guid}"))
         .unwrap()
@@ -547,7 +563,16 @@ async fn legacy_subscriptions_filter_initial_dumps_and_live_revisions() {
     let revision: patch_db::Revision = serde_json::from_str(message.to_text().unwrap()).unwrap();
     patch_db::json_patch::patch(&mut view, &revision.patch).unwrap();
     assert!(view["package"]["packages"].get("secret").is_none());
+    assert_eq!(streams().await, 1);
     socket.close(None).await.unwrap();
+    drop(socket);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while streams().await != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

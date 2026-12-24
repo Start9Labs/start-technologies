@@ -35,7 +35,7 @@ impl<S: Send + Sync> FromRequestParts<S> for RpcWebSocketUpgrade {
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         // Axum removes the upgrade future during validation.
         let pending = parts.extensions.get::<OnUpgrade>().cloned();
-        WebSocketUpgrade::from_request_parts(parts, state).await?;
+        let _ = WebSocketUpgrade::from_request_parts(parts, state).await?;
         let accept_key = (parts.version <= Version::HTTP_11)
             .then(|| derive_accept_key(parts.headers[header::SEC_WEBSOCKET_KEY].as_bytes()));
         Ok(Self {
@@ -92,7 +92,7 @@ async fn server_socket<I: AsyncRead + AsyncWrite + Send + Unpin + 'static>(
     config: WebSocketConfig,
 ) -> BoxWebSocket {
     let socket = WebSocketStream::from_raw_socket(io, Role::Server, Some(config)).await;
-    Box::new(
+    super::websocket::box_websocket(
         socket
             .sink_map_err(axum::Error::new)
             .with(|message| ready(Ok::<_, axum::Error>(to_wire(message))))

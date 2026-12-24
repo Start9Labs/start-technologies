@@ -14,6 +14,7 @@ not that one. See [ARCHITECTURE.md](ARCHITECTURE.md) for how it works.
   `serde_json::Value`, and the `to_value`/`from_value` helpers. Re-exports `imbl`, `InOMap`,
   `serde_json::{Number, Error as ErrorSource}`, and `yasi::InternedString`.
 - `src/ser.rs` — `Serialize` impl for `Value` plus a custom `Serializer` that turns any `T: Serialize` into a `Value`.
+- `src/shared.rs` — `Value::shared_json`, the compact encoding an object shares with its unmutated clones, and `to_json_segments`.
 - `src/de.rs` — `Deserialize` impl for `Value` with the `MapAccess`/`SeqAccess` visitors.
 - `src/from.rs` — `From`/`Into` impls: `serde_json::Value` ↔ `Value`, and slice/array/`str` → `Value`.
 - `src/index.rs` — the `Index` trait and impls for `usize`/`&str` indexing, plus the `parse_index` helper.

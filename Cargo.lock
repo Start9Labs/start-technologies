@@ -4059,11 +4059,14 @@ checksum = "2a0813be332553f857953298749fa19549e8b61b80589757c29b4e2a804fa9c6"
 name = "imbl-value"
 version = "0.5.0"
 dependencies = [
+ "bytes",
  "imbl",
  "proptest",
  "proptest-derive 0.6.0",
  "serde",
+ "serde_cbor",
  "serde_json",
+ "typeid",
  "yasi",
 ]
 
@@ -8548,7 +8551,7 @@ dependencies = [
 
 [[package]]
 name = "start-registry"
-version = "1.7.1"
+version = "1.8.0"
 dependencies = [
  "mimalloc",
  "start-core",
@@ -9601,6 +9604,12 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "typeid"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc7d623258602320d5c55d1bc22793b57daff0ec7efc270ea7d55ce1d5f5471c"
 
 [[package]]
 name = "typenum"

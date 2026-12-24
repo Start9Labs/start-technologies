@@ -4,6 +4,8 @@
 mod cancellation;
 #[path = "websocket/flush.rs"]
 mod flush;
+#[path = "websocket/shared.rs"]
+mod shared;
 #[path = "websocket/upgrade.rs"]
 mod upgrade;
 #[path = "websocket/write_stall.rs"]

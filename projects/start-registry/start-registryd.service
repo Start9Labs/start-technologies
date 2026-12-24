@@ -7,6 +7,7 @@ Environment=RUST_LOG=warn,start_core=debug
 ExecStart=/usr/bin/start-registryd
 Restart=always
 RestartSec=3
+LimitNOFILE=65536
 ManagedOOMPreference=avoid
 
 [Install]
