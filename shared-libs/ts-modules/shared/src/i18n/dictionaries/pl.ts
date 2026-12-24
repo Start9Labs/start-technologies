@@ -670,7 +670,7 @@ export default {
   799: 'Po kliknięciu "Enroll MOK":',
   800: 'Po wyświetleniu monitu wprowadź swoje hasło StartOS',
   801: 'Twój system ma włączony Secure Boot, co wymaga, aby wszystkie moduły jądra były podpisane zaufanym kluczem. Niektóre sterowniki sprzętowe \u2014 takie jak te dla GPU NVIDIA \u2014 nie są podpisane domyślnym kluczem dystrybucji. Zarejestrowanie klucza podpisu StartOS pozwala firmware ufać tym modułom, aby sprzęt mógł być w pełni wykorzystany.',
-  803: 'Ten dysk używa ext4 i zostanie automatycznie skonwertowany na btrfs. Zdecydowanie zaleca się wykonanie kopii zapasowej przed kontynuowaniem.',
+  803: 'Wybrane dane korzystają z ext4 i zostaną przekonwertowane na btrfs. Zdecydowanie zaleca się wykonanie kopii zapasowej przed kontynuowaniem.',
   804: 'Mam kopię zapasową moich danych',
   805: 'Dodaj domenę publiczną',
   806: 'Wynik',
@@ -1118,4 +1118,7 @@ export default {
   1327: 'Zegar tego urządzenia nie zgadza się już z zegarem serwera; spróbuj ponownie',
   1328: 'Oczekiwanie',
   1329: 'BIOS',
+  1330: 'Dysk systemowy zawiera inne dane StartOS, które zostaną nadpisane.',
+  1331: 'Wybrane dane StartOS zostaną zachowane.',
+  1332: 'Ten dysk zawiera więcej niż jeden zestaw danych StartOS. Wybierz ten, który chcesz zachować. Pozostałe zostaną nadpisane.',
 } satisfies i18n
