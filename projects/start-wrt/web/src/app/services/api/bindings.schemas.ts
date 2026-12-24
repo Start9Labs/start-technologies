@@ -910,6 +910,8 @@ export const OutboundVpnCreateRequest: z.ZodObject<{
    * Replaces the config's `DNS =` servers. Absent keeps them.
    */
   dns: z.ZodDefault<z.ZodNullable<z.ZodArray<z.ZodString>>>
+  admin_web: z.ZodDefault<z.ZodBoolean>
+  admin_ssh: z.ZodDefault<z.ZodBoolean>
 }> = /* @__PURE__ */ object({
   label: z.string(),
   target: z.string(),
@@ -929,6 +931,8 @@ export const OutboundVpnCreateRequest: z.ZodObject<{
     .meta({
       description: "Replaces the config's `DNS =` servers. Absent keeps them.",
     }),
+  admin_web: z.boolean().default(() => false),
+  admin_ssh: z.boolean().default(() => false),
 }).meta({
   id: 'OutboundVpnCreateRequest',
 })
@@ -968,6 +972,14 @@ export const OutboundVpnUpdateRequest: z.ZodObject<{
    * Replaces the resolvers reached through the tunnel. Absent keeps them.
    */
   dns: z.ZodDefault<z.ZodNullable<z.ZodArray<z.ZodString>>>
+  /**
+   * Absent keeps it.
+   */
+  admin_web: z.ZodDefault<z.ZodNullable<z.ZodBoolean>>
+  /**
+   * Absent keeps it.
+   */
+  admin_ssh: z.ZodDefault<z.ZodNullable<z.ZodBoolean>>
 }> = /* @__PURE__ */ object({
   id: z.string(),
   label: z.string(),
@@ -993,6 +1005,26 @@ export const OutboundVpnUpdateRequest: z.ZodObject<{
     .meta({
       description:
         'Replaces the resolvers reached through the tunnel. Absent keeps them.',
+    }),
+  /**
+   * Absent keeps it.
+   */
+  admin_web: z
+    .boolean()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'Absent keeps it.',
+    }),
+  /**
+   * Absent keeps it.
+   */
+  admin_ssh: z
+    .boolean()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'Absent keeps it.',
     }),
 }).meta({
   id: 'OutboundVpnUpdateRequest',
@@ -2475,6 +2507,14 @@ export const OutboundVpn: z.ZodObject<{
    * `None` when it has never completed one.
    */
   last_handshake_secs: z.ZodDefault<z.ZodNullable<z.ZodInt>>
+  /**
+   * Private addresses behind the tunnel may reach the router's web interface.
+   */
+  admin_web: z.ZodBoolean
+  /**
+   * Private addresses behind the tunnel may reach the router's SSH server.
+   */
+  admin_ssh: z.ZodBoolean
 }> = /* @__PURE__ */ object({
   id: z.string(),
   label: z.string(),
@@ -2528,6 +2568,20 @@ export const OutboundVpn: z.ZodObject<{
       description:
         "Seconds since the tunnel's latest handshake, measured on the router.\n`None` when it has never completed one.",
     }),
+  /**
+   * Private addresses behind the tunnel may reach the router's web interface.
+   */
+  admin_web: z.boolean().meta({
+    description:
+      "Private addresses behind the tunnel may reach the router's web interface.",
+  }),
+  /**
+   * Private addresses behind the tunnel may reach the router's SSH server.
+   */
+  admin_ssh: z.boolean().meta({
+    description:
+      "Private addresses behind the tunnel may reach the router's SSH server.",
+  }),
 }).meta({
   id: 'OutboundVpn',
 })

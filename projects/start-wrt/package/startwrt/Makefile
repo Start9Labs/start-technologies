@@ -208,6 +208,10 @@ rm -f $$held_before $$removing
 snapshot=/etc/startwrt/stock-config
 adopted=
 [ -e $$snapshot/.adopted ] || [ "$$(uci -q get startwrt.install.adopted)" = "1" ] && adopted=1
+if [ -n "$$adopted" ]; then
+	/usr/bin/startwrt-cli withdraw-vpn-admin-access ||
+		echo "startwrt: failed to withdraw VPN router access before restoring LuCI" >&2
+fi
 arrived=$$(sed -n 's/ absent$$//p' $$snapshot/.manifest 2>/dev/null)
 created=$$(cat $$snapshot/.created 2>/dev/null)
 sysupgrade_added=$$(cat $$snapshot/.sysupgrade 2>/dev/null)

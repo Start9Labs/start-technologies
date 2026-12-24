@@ -633,4 +633,8 @@ export const ENGLISH: Record<string, number> = {
   'Confirming changes the LAN address, so this connection will drop. Afterwards, reconnect to the network and open the address below.': 678,
   'The router did not finish applying the changes. Review them again, then confirm.': 679,
   'No Wi-Fi radio detected': 680,
+  'Router access': 681,
+  'Allow access to the web interface': 682,
+  'Allow SSH access': 683,
+  "Anyone this VPN's server lets through can reach these, including the server's operator. Allow them only on a VPN server you control, such as StartTunnel.": 684,
 }

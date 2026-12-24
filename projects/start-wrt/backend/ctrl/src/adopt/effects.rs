@@ -35,6 +35,10 @@ const ALWAYS: &[(&str, &str)] = &[
          Never closes SSH sessions to the router's WAN address",
     ),
     (
+        "firewall",
+        "saved Outbound VPN router access settings are reapplied",
+    ),
+    (
         "luci",
         "LuCI is served over HTTPS only; http:// addresses redirect to https://",
     ),

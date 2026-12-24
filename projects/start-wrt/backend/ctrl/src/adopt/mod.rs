@@ -912,6 +912,14 @@ async fn take_over(
     migrated?;
     establish_policy(uci_root).await?;
     if report.first_adopt {
+        let root = uci_root.to_owned();
+        let restored = crate::port_control::uci_task(move || async move {
+            crate::vpn_client::restore_vpn_admin_access(&root).await
+        })
+        .await?;
+        if restored {
+            reload_vpn_admin_access().await?;
+        }
         effects::start_services().await;
     } else {
         effects::refresh_avahi(Path::new("/etc")).await;
@@ -936,6 +944,18 @@ async fn establish_policy(uci_root: &Path) -> Result<(), Error> {
         crate::profiles::establish_dns_forwarding(&uci_root).await
     })
     .await
+}
+
+pub(crate) async fn withdraw_vpn_admin_on_uninstall() -> Result<(), Error> {
+    if crate::vpn_client::withdraw_vpn_admin_access(Path::new("/etc/config")).await? {
+        reload_vpn_admin_access().await?;
+    }
+    Ok(())
+}
+
+async fn reload_vpn_admin_access() -> Result<(), Error> {
+    run_init_script(Path::new("/etc/init.d/network"), "reload").await?;
+    run_init_script(Path::new("/etc/init.d/firewall"), "reload").await
 }
 
 async fn reload_services(report: &AdoptReport) -> Result<(), Error> {

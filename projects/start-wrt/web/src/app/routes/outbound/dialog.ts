@@ -23,6 +23,7 @@ import { switchMap } from 'rxjs'
 import { provideHelp } from 'src/app/help/help'
 import { ModalHelp } from 'src/app/help/modal-help'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
+import { RouterAccess } from './router-access'
 import {
   AddClientDialogData,
   configDnsServers,
@@ -80,6 +81,7 @@ import {
         />
       </tui-textfield>
       <tui-error formControlName="dns" />
+      <fieldset [vpnRouterAccess]="form.controls"></fieldset>
       <footer>
         <button
           tuiButton
@@ -111,6 +113,7 @@ import {
     TuiChevron,
     TuiButton,
     TuiInput,
+    RouterAccess,
     i18nPipe,
   ],
 })
