@@ -4,9 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-// A throwaway OpenPGP key shaped like Start9's apt keys: an Ed25519 primary with
-// encryption subkeys, to which `addSigningSubkey` adds P-521 signing subkeys.
-export function openpgpKey(t, passphrase = '') {
+export function gpgHome(t) {
   // gpg-agent's socket path must stay short.
   const home = mkdtempSync(join(tmpdir(), 'gpg-'))
   const env = { ...process.env, GNUPGHOME: home }
@@ -14,6 +12,11 @@ export function openpgpKey(t, passphrase = '') {
     spawnSync('gpgconf', ['--kill', 'all'], { env })
     rmSync(home, { recursive: true, force: true })
   })
+  return { home, env }
+}
+
+export function openpgpKey(t, passphrase = '') {
+  const { home, env } = gpgHome(t)
   const gpg = (...args) => {
     const result = spawnSync(
       'gpg',
