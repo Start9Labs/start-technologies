@@ -5178,13 +5178,6 @@ shutdown.beginning-shutdown:
   fr_FR: "Début de l'arrêt du serveur"
   pl_PL: "Rozpoczynanie zamykania serwera"
 
-shutdown.error-stopping-journald:
-  en_US: "Error Stopping Journald: %{error}"
-  de_DE: "Fehler beim Stoppen von Journald: %{error}"
-  es_ES: "Error al detener Journald: %{error}"
-  fr_FR: "Erreur lors de l'arrêt de Journald : %{error}"
-  pl_PL: "Błąd zatrzymywania Journald: %{error}"
-
 shutdown.error-exporting-volume-group:
   en_US: "Error Exporting Volume Group: %{error}"
   de_DE: "Fehler beim Exportieren der Volume-Gruppe: %{error}"

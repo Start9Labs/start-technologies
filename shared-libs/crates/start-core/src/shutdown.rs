@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use crate::PLATFORM;
 use crate::context::RpcContext;
 use crate::disk::main::export;
-use crate::init::{STANDBY_MODE_PATH, SYSTEM_REBUILD_PATH};
+use crate::disk::mount::util::unmount;
+use crate::init::{PERSISTENT_JOURNAL_DIRECTORY, STANDBY_MODE_PATH, SYSTEM_REBUILD_PATH};
+use crate::net::wifi::SAVED_PROFILE_DIRECTORY;
 use crate::prelude::*;
 use crate::sound::SHUTDOWN;
 use crate::util::Invoke;
@@ -25,12 +27,7 @@ impl Shutdown {
             tracing::info!("{}", t!("shutdown.beginning-shutdown"));
         }
 
-        // When systemd is already driving the shutdown it stops journald, unmounts,
-        // and issues the power action itself. Doing that work here — the
-        // `systemctl stop systemd-journald` and volume-group export below — blocks
-        // mid-transaction and hangs startd until its ~90s stop timeout, so exit now
-        // and leave the rest to systemd. Exception: rpi poweroff must still
-        // self-drive its standby reboot below (systemd can't power the Pi off).
+        // Systemd owns teardown during its shutdown transaction, except Pi standby.
         if systemd_is_stopping() && !(&*PLATFORM == "raspberrypi" && !self.restart) {
             tracing::info!(
                 "systemd is already shutting down; exiting and leaving the power action to it"
@@ -43,22 +40,8 @@ impl Shutdown {
             .build()
             .unwrap();
         rt.block_on(async {
-            use tokio::process::Command;
-
-            if let Err(e) = Command::new("systemctl")
-                .arg("stop")
-                .arg("systemd-journald")
-                .invoke(crate::ErrorKind::Journald)
-                .await
-            {
-                tracing::error!(
-                    "{}",
-                    t!("shutdown.error-stopping-journald", error = e.to_string())
-                );
-                tracing::debug!("{:?}", e);
-            }
             if let Some(guid) = &self.disk_guid {
-                if let Err(e) = export(guid, crate::DATA_DIR).await {
+                if let Err(e) = export_host_data(guid).await {
                     tracing::error!(
                         "{}",
                         t!(
@@ -84,11 +67,7 @@ impl Shutdown {
         });
         drop(rt);
         if &*PLATFORM == "raspberrypi" {
-            // rpi has no real power-off: "off" is emulated as a standby reboot
-            // (start_init parks on STANDBY_MODE_PATH on the way back up). A poweroff
-            // self-drives the marker + reboot even under systemd, since systemd's own
-            // poweroff would only halt the still-powered board. (A systemd-initiated
-            // reboot already exited at the top.)
+            // Pi poweroff requires a standby reboot; systemd cannot power the board off.
             if !self.restart {
                 std::fs::write(STANDBY_MODE_PATH, "").unwrap();
                 Command::new("sync").spawn().unwrap().wait().unwrap();
@@ -107,15 +86,29 @@ impl Shutdown {
     }
 }
 
-/// True once systemd has entered its own shutdown transaction (`systemctl
-/// is-system-running` == `stopping`). In that state the final reboot/poweroff is
-/// systemd's to issue; [`Shutdown::execute`] must not race it with its own.
+/// Systemd owns the final power action during its shutdown transaction.
 fn systemd_is_stopping() -> bool {
     std::process::Command::new("systemctl")
         .arg("is-system-running")
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "stopping")
         .unwrap_or(false)
+}
+
+/// Retires host bind mounts before closing their encrypted backing filesystem.
+async fn export_host_data(guid: &str) -> Result<(), Error> {
+    tokio::process::Command::new("journalctl")
+        .arg("--relinquish-var")
+        .invoke(crate::ErrorKind::Journald)
+        .await?;
+    tokio::process::Command::new("systemctl")
+        .args(["stop", "NetworkManager.service"])
+        .invoke(crate::ErrorKind::Network)
+        .await?;
+    for path in [PERSISTENT_JOURNAL_DIRECTORY, SAVED_PROFILE_DIRECTORY] {
+        unmount(path, false).await?;
+    }
+    export(guid, crate::DATA_DIR).await
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Parser, VisitFields)]
