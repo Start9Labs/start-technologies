@@ -1,6 +1,4 @@
 //! Fresh-authorized configuration capture; unpublished candidates are not active protection.
-//! External boot sources require writer exclusion through query and lazy serialization.
-//! Block-device read-only flags leave existing device-mapper aliases independently writable.
 
 #[cfg(test)]
 #[path = "capture_tests.rs"]
