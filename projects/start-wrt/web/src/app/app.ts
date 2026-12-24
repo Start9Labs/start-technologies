@@ -12,6 +12,7 @@ import { NavigationEnd, Router, RouterOutlet } from '@angular/router'
 import { TUI_BREAKPOINT, TUI_DARK_MODE, TuiScrollbar } from '@taiga-ui/core'
 import { filter } from 'rxjs'
 import { TuiNavigation } from '@taiga-ui/layout'
+import { AdminAccessNotice } from 'src/app/components/admin-access-notice'
 import { Aside } from 'src/app/components/aside'
 import { ConfigNotices, CustomConfig } from 'src/app/components/custom-config'
 import { Header } from 'src/app/components/header'
@@ -49,6 +50,7 @@ import { Language } from 'src/app/utils/languages'
     </aside>
     <main>
       <tui-scrollbar>
+        <app-admin-access-notice />
         @if (configCheck.blocked()) {
           <app-custom-config />
         } @else {
@@ -140,6 +142,7 @@ import { Language } from 'src/app/utils/languages'
     }
   `,
   imports: [
+    AdminAccessNotice,
     Header,
     Nav,
     Aside,

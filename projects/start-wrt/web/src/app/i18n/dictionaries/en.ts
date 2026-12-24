@@ -633,4 +633,6 @@ export const ENGLISH: Record<string, number> = {
   'Confirming changes the LAN address, so this connection will drop. Afterwards, reconnect to the network and open the address below.': 678,
   'The router did not finish applying the changes. Review them again, then confirm.': 679,
   'No Wi-Fi radio detected': 680,
+  'Admin-only management is still pending. Other profiles may be able to open this interface.': 681,
+  'Assign an Ethernet port directly to Admin or enable Wi-Fi with an Admin password. A Wi-Fi-only setup waits for blackouts to end.': 682,
 }

@@ -628,4 +628,6 @@ export default {
   678: 'La confirmation change l’adresse du LAN : cette connexion sera coupée. Ensuite, reconnectez-vous au réseau et ouvrez l’adresse ci-dessous.',
   679: 'Le routeur n’a pas fini d’appliquer les modifications. Vérifiez-les à nouveau, puis confirmez.',
   680: 'Aucune radio Wi-Fi détectée',
+  681: 'La gestion réservée à Admin n’est pas encore active. D’autres profils peuvent encore ouvrir cette interface.',
+  682: 'Attribuez un port Ethernet directement au profil Admin ou activez le Wi-Fi avec un mot de passe Admin. Si seul le Wi-Fi est disponible, le routeur attend la fin de la période de coupure.',
 } satisfies i18n
