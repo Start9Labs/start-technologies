@@ -92,3 +92,20 @@ async fn recovery_discovery_reads_no_metadata_through_links() {
     .unwrap();
     assert!(!has_legacy_backup(&root, "server").await);
 }
+
+#[tokio::test]
+async fn containing_disk_resolves_partitions_to_their_disk() {
+    let root = tempfile::tempdir().unwrap();
+    let partition = root.path().join("nvme0n1/nvme0n1p1");
+    std::fs::create_dir_all(&partition).unwrap();
+    std::fs::write(partition.join("partition"), "1\n").unwrap();
+
+    let disk = Path::new("/dev/nvme0n1");
+    assert_eq!(containing_disk(&partition).await.as_deref(), Some(disk));
+    assert_eq!(
+        containing_disk(&root.path().join("nvme0n1"))
+            .await
+            .as_deref(),
+        Some(disk)
+    );
+}

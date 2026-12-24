@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use crate::context::{CliContext, RpcContext};
-use crate::disk::util::get_mount_source;
+use crate::disk::util::{get_mount_disk, get_mount_source};
 use crate::mcp::{EFFECT, Effect};
 use crate::prelude::*;
 use crate::util::Invoke;
@@ -131,6 +131,11 @@ const OS_ROOT_MOUNT: &str = "/media/startos/root";
 /// absence in the installer correctly yields no OS root.
 async fn os_root_device() -> Option<PathBuf> {
     get_mount_source(OS_ROOT_MOUNT).await.ok().flatten()
+}
+
+/// The whole disk the running OS is installed on. `None` in the live installer.
+pub async fn os_root_disk() -> Result<Option<PathBuf>, Error> {
+    get_mount_disk(OS_ROOT_MOUNT).await
 }
 
 const BIOS_BOOT_TYPE_GUID: &str = "21686148-6449-6E6F-744E-656564454649";

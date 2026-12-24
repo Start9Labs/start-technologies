@@ -474,6 +474,29 @@ pub async fn get_mount_source(mountpoint: impl AsRef<Path>) -> Result<Option<Pat
     Ok(None)
 }
 
+/// The whole disk holding the filesystem mounted at a path. `None` when nothing is mounted there.
+pub async fn get_mount_disk(mountpoint: impl AsRef<Path>) -> Result<Option<PathBuf>, Error> {
+    let Some(source) = get_mount_source(mountpoint).await? else {
+        return Ok(None);
+    };
+    let sys = crate::util::io::canonicalize(
+        Path::new("/sys/class/block").join(source.file_name().unwrap_or_default()),
+        false,
+    )
+    .await?;
+    Ok(containing_disk(&sys).await)
+}
+
+/// The `/dev` path of the whole disk owning a canonical sysfs block device directory.
+async fn containing_disk(sys: &Path) -> Option<PathBuf> {
+    let disk = if tokio::fs::metadata(sys.join("partition")).await.is_ok() {
+        sys.parent().unwrap_or(sys)
+    } else {
+        sys
+    };
+    disk.file_name().map(|d| Path::new("/dev").join(d))
+}
+
 /// Lists attached drives without activating closed pools.
 #[instrument(skip_all)]
 pub async fn list(os: &OsPartitionInfo, server_id: Option<&str>) -> Result<Vec<DiskInfo>, Error> {
