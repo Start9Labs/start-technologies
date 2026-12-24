@@ -796,7 +796,7 @@ pub async fn run_setup_flash(
         mount_emmc_overlayfs(&rootfs_dev, &rootfs_data_dev).await?;
         let backup = backup_conffiles(EMMC_MERGED_MOUNT);
         let had_admin_password = fs::read_to_string(format!("{EMMC_MERGED_MOUNT}/etc/shadow"))
-            .is_ok_and(|shadow| crate::captive::root_password_set(&shadow));
+            .is_ok_and(|shadow| crate::auth::root_hash(&shadow).is_some());
         if let Err(e) = umount_emmc_overlayfs().await {
             eprintln!("WARNING: first umount_emmc_overlayfs failed: {e}");
         }

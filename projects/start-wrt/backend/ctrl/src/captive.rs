@@ -1,13 +1,16 @@
-use std::fs;
+use std::future::ready;
 use std::net::IpAddr;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::{fs, io};
 
 use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Router;
+use futures::{Stream, TryStreamExt};
+use inotify::{EventMask, Inotify, WatchMask};
 use startos::net::http::request_authority;
 use tokio::io::AsyncWriteExt;
 
@@ -184,14 +187,6 @@ pub async fn enable_captive_portal() -> Result<(), Error> {
     enable_dns_hijack().await
 }
 
-/// Unblocks forwarding even when restoring DNS fails.
-pub async fn disable_captive_portal() -> Result<(), Error> {
-    let _lock = startos::util::FileLock::new(CAPTIVE_LOCK_PATH, true).await?;
-    let unblocked = apply_ruleset(UNBLOCK_RULESET).await;
-    disable_dns_hijack().await?;
-    unblocked
-}
-
 async fn enable_dns_hijack() -> Result<(), Error> {
     let (instance, dir) = find_dnsmasq_conf_dir().await?;
     let conf = Path::new(&dir).join(CAPTIVE_CONF_NAME);
@@ -303,32 +298,16 @@ pub async fn disable_guest_portal() -> Result<(), Error> {
     Ok(())
 }
 
-/// Check if the admin (root) password has been set in /etc/shadow.
-///
-/// Synchronous version of the check in auth.rs — reads /etc/shadow directly.
 pub fn is_admin_password_set() -> Result<bool, Error> {
-    admin_password_set_at(Path::new("/etc/shadow"))
+    admin_password_set_at(Path::new(crate::auth::SHADOW_PATH))
 }
 
 pub(crate) fn admin_password_set_at(shadow: &Path) -> Result<bool, Error> {
-    let contents = fs::read_to_string(shadow).map_err(|e| {
-        Error::new(
-            eyre!("failed to read {}: {e}", shadow.display()),
-            ErrorKind::Filesystem,
-        )
-    })?;
-    Ok(root_password_set(&contents))
+    Ok(crate::auth::read_root_hash(shadow)?.is_some())
 }
 
-pub(crate) fn root_password_set(shadow: &str) -> bool {
-    shadow
-        .lines()
-        .map(|line| line.split(':').collect::<Vec<_>>())
-        .find(|parts| parts.len() >= 2 && parts[0] == "root")
-        .is_some_and(|parts| !matches!(parts[1], "" | "*" | "!" | "x"))
-}
-
-/// Reconciles LAN discovery with initialization, serialized with password-completion cleanup.
+/// In normal mode, the portal follows whether an admin password is configured.
+/// The caller must own DNS and forwarding.
 pub async fn ensure_captive_portal_state() -> Result<(), Error> {
     let _lock = startos::util::FileLock::new(CAPTIVE_LOCK_PATH, true).await?;
     let password_set = is_admin_password_set()?;
@@ -337,11 +316,12 @@ pub async fn ensure_captive_portal_state() -> Result<(), Error> {
     ACTIVE.store(active, Ordering::Relaxed);
 
     if password_set {
-        apply_ruleset(UNBLOCK_RULESET).await?;
+        let unblocked = apply_ruleset(UNBLOCK_RULESET).await;
         if active {
             tracing::info!("admin password set, disabling captive portal");
             disable_dns_hijack().await?;
         }
+        unblocked?;
     } else {
         apply_ruleset(BLOCK_RULESET).await?;
         if !active {
@@ -351,6 +331,55 @@ pub async fn ensure_captive_portal_state() -> Result<(), Error> {
     }
 
     Ok(())
+}
+
+fn shadow_writes(path: &Path) -> io::Result<impl Stream<Item = io::Result<()>>> {
+    let name = path.file_name().unwrap().to_owned();
+    let inotify = Inotify::init()?;
+    // BusyBox keeps the previous shadow inode linked as a backup.
+    inotify.watches().add(
+        path.parent().unwrap(),
+        WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO,
+    )?;
+    let events = inotify.into_event_stream([0; 1024])?;
+    Ok(events
+        .try_filter(move |event| {
+            ready(
+                event.mask.contains(EventMask::Q_OVERFLOW)
+                    || event.name.as_deref() == Some(name.as_os_str()),
+            )
+        })
+        .map_ok(|_| ()))
+}
+
+async fn reconcile_or_log() {
+    if let Err(e) = ensure_captive_portal_state().await {
+        tracing::error!("captive portal reconciliation failed: {e}");
+    }
+}
+
+/// Awaits the boot reconcile before following password writes in the background.
+pub async fn start_following_admin_password() {
+    let changes = shadow_writes(Path::new(crate::auth::SHADOW_PATH));
+    reconcile_or_log().await;
+    let changes = match changes {
+        Ok(changes) => changes,
+        Err(e) => {
+            tracing::error!("failed to watch {}: {e}", crate::auth::SHADOW_PATH);
+            return;
+        }
+    };
+    tokio::spawn(async move {
+        if let Err(e) = changes
+            .try_for_each(|()| async {
+                reconcile_or_log().await;
+                Ok(())
+            })
+            .await
+        {
+            tracing::error!("watching {}: {e}", crate::auth::SHADOW_PATH);
+        }
+    });
 }
 
 /// `router.lan` and address literals name the router.
@@ -455,6 +484,30 @@ mod tests {
     use axum::body::Body;
 
     use super::*;
+
+    #[tokio::test]
+    async fn observes_replacements_without_the_old_inode_being_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let shadow = dir.path().join("shadow");
+        let set = dir.path().join("shadow-set");
+        let cleared = dir.path().join("shadow-cleared");
+        fs::write(&shadow, "root::0:0:99999:7:::\n").unwrap();
+        fs::write(&set, "root:$6$salt$hash:0:0:99999:7:::\n").unwrap();
+        fs::write(&cleared, "root::0:0:99999:7:::\n").unwrap();
+        let mut changes = std::pin::pin!(shadow_writes(&shadow).unwrap());
+
+        for (i, replacement) in [set, cleared].into_iter().enumerate() {
+            fs::hard_link(&shadow, dir.path().join(format!("shadow-{i}"))).unwrap();
+            fs::rename(replacement, &shadow).unwrap();
+            assert_eq!(
+                tokio::time::timeout(std::time::Duration::from_secs(3), changes.try_next())
+                    .await
+                    .expect("shadow replacement did not wake the watch")
+                    .unwrap(),
+                Some(()),
+            );
+        }
+    }
 
     #[test]
     fn guest_content_announces_only_the_wizard_host() {
@@ -653,31 +706,5 @@ mod tests {
         assert!(!serves("apple.com"));
         assert!(!serves("lan"));
         assert!(!serves(""));
-    }
-
-    #[test]
-    fn root_hash_counts_as_set() {
-        assert!(root_password_set(
-            "root:$6$salt$hash:19000:0:99999:7:::\ndaemon:*:0:0:99999:7:::\n"
-        ));
-    }
-
-    #[test]
-    fn factory_shadow_has_no_password() {
-        assert!(!root_password_set(
-            "root:::0:99999:7:::\ndaemon:*:0:0:99999:7:::\n"
-        ));
-    }
-
-    #[test]
-    fn locked_root_has_no_password() {
-        for hash in ["*", "!", "x"] {
-            assert!(!root_password_set(&format!("root:{hash}:0:0:99999:7:::\n")));
-        }
-    }
-
-    #[test]
-    fn other_users_do_not_count() {
-        assert!(!root_password_set("daemon:$6$salt$hash:0:0:99999:7:::\n"));
     }
 }
