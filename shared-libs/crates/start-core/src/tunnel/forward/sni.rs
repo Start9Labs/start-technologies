@@ -987,6 +987,18 @@ impl Default for SniDemux {
     }
 }
 
+/// A listener on a port outside the kernel's ephemeral range. A port a test
+/// releases is then never handed to another test's port-0 bind.
+#[cfg(test)]
+pub(crate) fn non_ephemeral_listener(ip: Ipv4Addr) -> std::net::TcpListener {
+    loop {
+        let port = 20000 + rand::random::<u16>() % 12000;
+        if let Ok(listener) = std::net::TcpListener::bind((ip, port)) {
+            return listener;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1011,8 +1023,7 @@ mod tests {
     }
 
     fn free_port() -> u16 {
-        std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .unwrap()
+        crate::tunnel::forward::sni::non_ephemeral_listener(Ipv4Addr::LOCALHOST)
             .local_addr()
             .unwrap()
             .port()
@@ -1044,7 +1055,7 @@ mod tests {
         use crate::tunnel::web::listener::UiListener;
 
         for listen_ip in [Ipv4Addr::UNSPECIFIED, Ipv4Addr::LOCALHOST] {
-            let probe = std::net::TcpListener::bind((listen_ip, 0)).unwrap();
+            let probe = crate::tunnel::forward::sni::non_ephemeral_listener(listen_ip);
             let port = probe.local_addr().unwrap().port();
             drop(probe);
             let demux = SniDemux::new();
@@ -1303,7 +1314,7 @@ mod tests {
             move |port, active| recorded.mutate(|e| e.push((port, active))),
             None,
         );
-        let blocker = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let blocker = crate::tunnel::forward::sni::non_ephemeral_listener(Ipv4Addr::LOCALHOST);
         let port = blocker.local_addr().unwrap().port();
         let target = SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 1), 443);
 
@@ -1395,7 +1406,7 @@ mod tests {
 
     #[tokio::test]
     async fn rollback_restores_a_renewed_binding() {
-        let probe = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let probe = crate::tunnel::forward::sni::non_ephemeral_listener(Ipv4Addr::LOCALHOST);
         let port = probe.local_addr().unwrap().port();
         drop(probe);
         let demux = SniDemux::new();
@@ -1566,7 +1577,7 @@ mod tests {
     #[tokio::test]
     async fn relay_skips_a_refusing_backend() {
         let refused = {
-            let closed = std::net::TcpListener::bind((Ipv4Addr::new(127, 0, 0, 2), 0)).unwrap();
+            let closed = non_ephemeral_listener(Ipv4Addr::new(127, 0, 0, 2));
             let SocketAddr::V4(addr) = closed.local_addr().unwrap() else {
                 unreachable!()
             };
@@ -1686,7 +1697,7 @@ mod tests {
     #[tokio::test]
     async fn rekey_failure_does_not_create_an_empty_listener() {
         let blocker = Arc::new(SyncMutex::new(Some(
-            std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
+            crate::tunnel::forward::sni::non_ephemeral_listener(Ipv4Addr::LOCALHOST),
         )));
         let port = blocker.peek(|listener| listener.as_ref().unwrap().local_addr().unwrap().port());
         let release_blocker = blocker.clone();
@@ -1824,7 +1835,7 @@ mod tests {
             let SocketAddr::V4(target) = backend.local_addr().unwrap() else {
                 unreachable!();
             };
-            let probe = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let probe = crate::tunnel::forward::sni::non_ephemeral_listener(Ipv4Addr::LOCALHOST);
             let port = probe.local_addr().unwrap().port();
             drop(probe);
             let demux = SniDemux::new();

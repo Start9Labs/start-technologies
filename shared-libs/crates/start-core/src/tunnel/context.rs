@@ -1155,7 +1155,8 @@ mod tests {
 
     #[tokio::test]
     async fn unchanged_sni_route_retries_after_bind_failure() {
-        let blocked = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let blocked =
+            crate::tunnel::forward::sni::non_ephemeral_listener(std::net::Ipv4Addr::LOCALHOST);
         let source = match blocked.local_addr().unwrap() {
             SocketAddr::V4(source) => source,
             SocketAddr::V6(_) => unreachable!(),

@@ -1397,7 +1397,8 @@ mod tests {
 
     #[tokio::test]
     async fn blocked_sni_listener_restores_converted_dnat() {
-        let blocked = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let blocked =
+            crate::tunnel::forward::sni::non_ephemeral_listener(std::net::Ipv4Addr::LOCALHOST);
         let source = match blocked.local_addr().unwrap() {
             std::net::SocketAddr::V4(source) => source,
             std::net::SocketAddr::V6(_) => unreachable!(),
@@ -1691,7 +1692,8 @@ mod tests {
     }
 
     fn localhost_v4_listener() -> (std::net::TcpListener, SocketAddrV4) {
-        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let listener =
+            crate::tunnel::forward::sni::non_ephemeral_listener(std::net::Ipv4Addr::LOCALHOST);
         let addr = match listener.local_addr().unwrap() {
             std::net::SocketAddr::V4(addr) => addr,
             std::net::SocketAddr::V6(_) => unreachable!(),

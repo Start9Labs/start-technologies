@@ -2706,7 +2706,7 @@ mod tests {
             "127.0.0.1:5000 is already a DNAT range forward"
         );
 
-        let probe = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let probe = crate::tunnel::forward::sni::non_ephemeral_listener(Ipv4Addr::LOCALHOST);
         let free_port = probe.local_addr().unwrap().port();
         drop(probe);
         add_forward(
@@ -2796,7 +2796,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_backend_without_a_hostname_names_the_fallback_backend() {
-        let probe = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let probe = crate::tunnel::forward::sni::non_ephemeral_listener(Ipv4Addr::LOCALHOST);
         let port = probe.local_addr().unwrap().port();
         drop(probe);
         let source: ForwardAddress = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port).into();
@@ -3001,7 +3001,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_forward_enabled_sni_bind_failure_leaves_db_disabled_and_demux_empty() {
-        let blocked = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let blocked = crate::tunnel::forward::sni::non_ephemeral_listener(Ipv4Addr::LOCALHOST);
         let blocked_src = match blocked.local_addr().unwrap() {
             std::net::SocketAddr::V4(addr) => addr,
             std::net::SocketAddr::V6(_) => unreachable!(),
