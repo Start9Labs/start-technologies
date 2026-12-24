@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -474,7 +475,14 @@ fn dnsmasq_instance_option_in(
         .collect()
 }
 
-/// Each generated `dnsmasq.conf.<instance>` in `dir` with its contents.
+/// Excludes the init script's per-process staging files.
+pub(crate) fn published_dnsmasq_instance(file_name: &OsStr) -> Option<&str> {
+    file_name
+        .to_str()?
+        .strip_prefix("dnsmasq.conf.")
+        .filter(|instance| !instance.is_empty() && !instance.contains('.'))
+}
+
 fn generated_dnsmasq_configs_in(dir: &std::path::Path) -> Vec<(String, String)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -482,11 +490,7 @@ fn generated_dnsmasq_configs_in(dir: &std::path::Path) -> Vec<(String, String)> 
     let mut found = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some(instance) = name
-            .to_str()
-            .and_then(|name| name.strip_prefix("dnsmasq.conf."))
-            .filter(|instance| !instance.is_empty() && !instance.contains('.'))
-        else {
+        let Some(instance) = published_dnsmasq_instance(&name) else {
             continue;
         };
         if let Ok(contents) = std::fs::read_to_string(entry.path()) {

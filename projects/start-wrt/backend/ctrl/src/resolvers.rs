@@ -1,18 +1,19 @@
 //! Replacing the resolver processes that serve the profiles.
 
+use std::ffi::OsStr;
 use std::future::Future;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::Duration;
 
 use tokio::time::Instant;
 
 use crate::adopt::OWNED_SMARTDNS_INIT;
-use crate::devices::DNSMASQ_GENERATED_DIR;
+use crate::devices::{published_dnsmasq_instance, DNSMASQ_GENERATED_DIR};
 use crate::dns;
 use crate::prelude::*;
 
 const DNSMASQ_INIT: &str = "/etc/init.d/dnsmasq";
-const DNSMASQ_CONF_PREFIX: &str = "dnsmasq.conf.";
 
 /// Outlasts the 5 s procd gives a process before killing it.
 const STOP_INTERVAL: Duration = Duration::from_secs(7);
@@ -48,11 +49,7 @@ async fn remove_generated(dnsmasq_dir: &Path, smartdns: &Path) -> Result<(), Err
     match tokio::fs::read_dir(dnsmasq_dir).await {
         Ok(mut entries) => {
             while let Some(entry) = entries.next_entry().await? {
-                if entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(DNSMASQ_CONF_PREFIX)
-                {
+                if published_dnsmasq_instance(&entry.file_name()).is_some() {
                     stale.push(entry.path());
                 }
             }
@@ -125,7 +122,11 @@ fn is_resolver(cmdline: &[u8]) -> bool {
             .unwrap_or_default();
     }
     match program {
-        b"/usr/sbin/dnsmasq" => args.any(|arg| arg.starts_with(b"/var/etc/dnsmasq.conf.")),
+        b"/usr/sbin/dnsmasq" => args.any(|arg| {
+            let path = Path::new(OsStr::from_bytes(arg));
+            path.parent() == Some(Path::new(DNSMASQ_GENERATED_DIR))
+                && path.file_name().and_then(published_dnsmasq_instance).is_some()
+        }),
         b"/usr/sbin/smartdns" => args.any(|arg| arg == dns::SMARTDNS_CONF_PATH.as_bytes()),
         _ => false,
     }
@@ -199,11 +200,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stopping_leaves_no_generated_configuration() {
+    async fn stopping_removes_published_configs_without_disrupting_generation() {
         let dir = tempfile::tempdir().unwrap();
         let path = |name: &str| dir.path().join(name);
-        for name in ["dnsmasq.conf.dns_guest", "smartdns.conf", "other.conf"] {
-            std::fs::write(path(name), "").unwrap();
+        for name in [
+            "dnsmasq.conf.dns_guest",
+            "dnsmasq.conf.dns_guest.1234",
+            "smartdns.conf",
+            "other.conf",
+        ] {
+            std::fs::write(path(name), name).unwrap();
         }
         for _ in 0..2 {
             remove_generated(dir.path(), &path("smartdns.conf"))
@@ -211,6 +217,10 @@ mod tests {
                 .unwrap();
         }
         assert!(!path("dnsmasq.conf.dns_guest").exists());
+        assert_eq!(
+            std::fs::read_to_string(path("dnsmasq.conf.dns_guest.1234")).unwrap(),
+            "dnsmasq.conf.dns_guest.1234"
+        );
         assert!(!path("smartdns.conf").exists());
         assert!(path("other.conf").exists());
         remove_generated(&path("absent"), &path("smartdns.conf"))
