@@ -197,7 +197,7 @@ impl ServiceEntry {
         }
     }
 
-    /// Holds the slot until the outgoing runtime is gone. Cancelling the caller skips its uninit.
+    /// Cancellation skips uninit for rollback; teardown retains exclusive runtime ownership.
     async fn uninstall_outgoing(
         self: &Arc<Self>,
         ctx: &RpcContext,

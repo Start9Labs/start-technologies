@@ -286,20 +286,15 @@ mod tests {
     struct CleanupValidation {
         status: crate::status::StatusInfo,
         attempts: Arc<std::sync::atomic::AtomicUsize>,
-        complete: Option<oneshot::Sender<Result<(), Error>>>,
+        complete: Option<(oneshot::Sender<Result<(), Error>>, Result<(), Error>)>,
     }
 
     impl CleanupClaims for CleanupValidation {
         async fn accept(&mut self, claim: &RecoveryClaim) -> Result<(), Error> {
             self.attempts.fetch_add(1, Ordering::SeqCst);
             claim.accept(&self.status)?;
-            if let Some(complete) = self.complete.take() {
-                complete
-                    .send(Err(Error::new(
-                        eyre!("uninit failed"),
-                        ErrorKind::ServiceRuntime,
-                    )))
-                    .unwrap();
+            if let Some((complete, result)) = self.complete.take() {
+                complete.send(result).unwrap();
             }
             Ok(())
         }
@@ -404,35 +399,98 @@ mod tests {
         tokio::pin!(wait);
         assert!(futures::poll!(&mut wait).is_pending());
         drop(caller);
-        assert!(matches!(wait.await, CleanupOutcome::Skipped(None)));
+        assert!(matches!(
+            futures::poll!(&mut wait),
+            std::task::Poll::Ready(CleanupOutcome::Skipped(None))
+        ));
     }
 
     #[tokio::test]
-    async fn cleanup_failure_during_claim_validation_still_fails_the_update() {
+    async fn cleanup_completed_during_claim_validation_reaches_both_callers() {
+        for fails in [false, true] {
+            let deadline = chrono::Utc::now();
+            let requests = RecoveryRequests::default();
+            let response = requests.request(deadline, true).unwrap();
+            let (complete, completed) = oneshot::channel();
+            let mut validation = cleanup_validation(deadline);
+            validation.complete = Some((
+                complete,
+                if fails {
+                    Err(Error::new(
+                        eyre!("uninit failed"),
+                        ErrorKind::ServiceRuntime,
+                    ))
+                } else {
+                    Ok(())
+                },
+            ));
+            let CleanupOutcome::Finished(result) = wait_update_cleanup(
+                async { completed.await.unwrap() },
+                std::future::pending(),
+                &requests,
+                validation,
+            )
+            .await
+            else {
+                panic!("cleanup skipped");
+            };
+            let confirmed = response.wait(std::future::pending()).await;
+            if fails {
+                assert_eq!(result.unwrap_err().kind, ErrorKind::ServiceRuntime);
+                assert_eq!(confirmed.unwrap_err().kind, ErrorKind::ServiceRuntime);
+            } else {
+                result.unwrap();
+                confirmed.unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn completed_cleanup_wins_over_update_cancellation() {
+        for fails in [false, true] {
+            let requests = RecoveryRequests::default();
+            let claims = cleanup_validation(chrono::Utc::now());
+            let exit = async {
+                if fails {
+                    Err(Error::new(
+                        eyre!("uninit failed"),
+                        ErrorKind::ServiceRuntime,
+                    ))
+                } else {
+                    Ok(())
+                }
+            };
+            let CleanupOutcome::Finished(result) =
+                wait_update_cleanup(exit, async {}, &requests, claims).await
+            else {
+                panic!("completed cleanup skipped");
+            };
+            if fails {
+                assert_eq!(result.unwrap_err().kind, ErrorKind::ServiceRuntime);
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelling_update_does_not_claim_a_queued_bypass() {
         let deadline = chrono::Utc::now();
         let requests = RecoveryRequests::default();
         let response = requests.request(deadline, true).unwrap();
-        let (complete, completed) = oneshot::channel();
-        let mut validation = cleanup_validation(deadline);
-        validation.complete = Some(complete);
-        let CleanupOutcome::Finished(result) = wait_update_cleanup(
-            async { completed.await.unwrap() },
-            std::future::pending(),
-            &requests,
-            validation,
-        )
-        .await
-        else {
-            panic!("cleanup skipped");
-        };
-        assert_eq!(result.unwrap_err().kind, ErrorKind::ServiceRuntime);
+        let claims = cleanup_validation(deadline);
+        let attempts = claims.attempts.clone();
+        let outcome =
+            wait_update_cleanup(std::future::pending(), async {}, &requests, claims).await;
+        assert!(matches!(outcome, CleanupOutcome::Skipped(None)));
+        assert_eq!(attempts.load(Ordering::SeqCst), 0);
         assert_eq!(
             response
-                .wait(std::future::pending())
+                .wait(async { unavailable() })
                 .await
                 .unwrap_err()
                 .kind,
-            ErrorKind::ServiceRuntime
+            ErrorKind::InvalidRequest
         );
     }
 
