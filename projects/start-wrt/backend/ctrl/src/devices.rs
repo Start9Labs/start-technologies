@@ -244,6 +244,26 @@ impl ArpEntry {
             "REACHABLE" | "STALE" | "DELAY" | "PROBE"
         )
     }
+
+    pub(crate) fn placement_key(
+        &self,
+        live_ipv4s: &HashSet<String>,
+        learned_on: Option<&str>,
+    ) -> (bool, u8, bool) {
+        let ipv4 = self.ipv4();
+        let reachability = match self.state.as_str() {
+            "REACHABLE" => 0,
+            _ if ipv4.is_some_and(|ip| live_ipv4s.contains(ip)) => 1,
+            "DELAY" | "PROBE" if ipv4.is_some() => 2,
+            "DELAY" | "PROBE" | "STALE" => 3,
+            _ => 4,
+        };
+        (
+            ipv4.is_none(),
+            reachability,
+            learned_on.is_some_and(|bridge| self.interface != bridge),
+        )
+    }
 }
 
 pub(crate) struct DhcpLease {
@@ -1363,21 +1383,9 @@ pub(crate) fn placement_entry<'a>(
     live_ipv4s: &std::collections::HashSet<String>,
     learned_on: Option<&str>,
 ) -> Option<&'a ArpEntry> {
-    entries.into_iter().min_by_key(|e| {
-        let ipv4 = e.ipv4();
-        let reachability = match e.state.as_str() {
-            "REACHABLE" => 0,
-            _ if ipv4.is_some_and(|ip| live_ipv4s.contains(ip)) => 1,
-            "DELAY" | "PROBE" if ipv4.is_some() => 2,
-            "DELAY" | "PROBE" | "STALE" => 3,
-            _ => 4,
-        };
-        (
-            ipv4.is_none(),
-            reachability,
-            learned_on.is_some_and(|bridge| e.interface != bridge),
-        )
-    })
+    entries
+        .into_iter()
+        .min_by_key(|e| e.placement_key(live_ipv4s, learned_on))
 }
 
 /// The bridge the device was last seen on: that of the VLAN the FDB learned
@@ -2623,12 +2631,20 @@ pub async fn update<C: CtrlContext>(
                 return Err(err.into());
             }
             Ok(()) => {
-                let renamed = name_change(prior_name.as_deref(), req.name.as_deref())
+                let name_change = name_change(prior_name.as_deref(), req.name.as_deref());
+                let renamed = name_change
+                    .as_deref()
                     .map(|change| format!(" — {change}"))
                     .unwrap_or_default();
                 let summary = format!("Updated device {subject}{renamed}{suffix}");
                 crate::activity::log("device", "updated", true, &summary, None);
                 if ctx.effectful() {
+                    if let Some(prior) = prior_name.as_deref().filter(|_| name_change.is_some()) {
+                        crate::device_names::writer()
+                            .await
+                            .mark_configured_lease_name(&mac_upper, prior)
+                            .await;
+                    }
                     reload_dnsmasq();
                     if retargeted {
                         crate::published_ports::reload_firewall();

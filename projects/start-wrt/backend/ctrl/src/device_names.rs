@@ -67,8 +67,26 @@ pub struct CachedName {
 pub(crate) struct LeaseName {
     /// Profile interface, stable across subnet changes.
     pub(crate) profile: String,
-    /// Absent when the lease was served only under a configured name.
+    /// The name dnsmasq wrote, including a configured name it supplied.
     pub(crate) hostname: Option<String>,
+    #[serde(default)]
+    pub(crate) configured: bool,
+}
+
+impl LeaseName {
+    pub(crate) fn unassigned_hostname(&self) -> Option<&str> {
+        self.hostname.as_deref().filter(|_| !self.configured)
+    }
+
+    fn mark_configured(&mut self, name: &str) -> bool {
+        let matches = self
+            .hostname
+            .as_deref()
+            .is_some_and(|h| h.eq_ignore_ascii_case(name));
+        let changed = matches && !self.configured;
+        self.configured |= matches;
+        changed
+    }
 }
 
 /// What `devices::list` or the DNS refresher saw for one MAC during a single
@@ -135,6 +153,15 @@ impl Writer {
         self.update(|map| forget_in(map, mac)).await;
     }
 
+    pub(crate) async fn mark_configured_lease_name(self, mac: &str, name: &str) {
+        self.update(|map| {
+            map.get_mut(mac)
+                .and_then(|entry| entry.lease_name.as_mut())
+                .is_some_and(|lease| lease.mark_configured(name))
+        })
+        .await;
+    }
+
     /// Publishes snapshots in mutation order, even if a caller stops waiting.
     async fn update(self, change: impl FnOnce(&mut HashMap<String, CachedName>) -> bool) {
         let snapshot = {
@@ -179,7 +206,7 @@ fn apply_observations(
         match map.get_mut(&obs.mac) {
             Some(entry) => {
                 let updated = replace_observed(&mut entry.hostname, &obs.hostname)
-                    | replace_observed(&mut entry.lease_name, &obs.lease_name)
+                    | replace_lease_name(&mut entry.lease_name, &obs.lease_name)
                     | replace_observed(&mut entry.fingerprint, &obs.fingerprint);
                 if updated || now - entry.last_seen >= TOUCH_INTERVAL_SECS {
                     entry.last_seen = now;
@@ -203,6 +230,21 @@ fn apply_observations(
         }
     }
     changed
+}
+
+fn replace_lease_name(cached: &mut Option<LeaseName>, observed: &Option<LeaseName>) -> bool {
+    let Some(mut observed) = observed.clone() else {
+        return false;
+    };
+    // Rereading the same lease label cannot establish that the client sent it.
+    let prior_configured = cached
+        .as_ref()
+        .filter(|l| l.configured && l.profile == observed.profile)
+        .and_then(|l| l.hostname.as_deref());
+    if let Some(hostname) = prior_configured {
+        observed.mark_configured(hostname);
+    }
+    replace_observed(cached, &Some(observed))
 }
 
 fn replace_observed<T: Clone + PartialEq>(cached: &mut Option<T>, observed: &Option<T>) -> bool {
@@ -292,6 +334,7 @@ mod tests {
             lease_name: Some(LeaseName {
                 profile: profile.into(),
                 hostname: Some(hostname.into()),
+                configured: false,
             }),
             fingerprint: None,
         }
@@ -318,6 +361,27 @@ mod tests {
             1002
         ));
         assert_eq!(m[mac].lease_name.as_ref().unwrap().profile, "guest");
+    }
+
+    #[test]
+    fn a_legacy_lease_name_marked_as_configured_stays_configured_on_reread() {
+        let mac = "AA:BB:CC:00:00:10";
+        let mut names: HashMap<String, CachedName> = serde_json::from_str(
+            r#"{"AA:BB:CC:00:00:10":{"hostname":"nas","lastSeen":1000,"leaseName":{"profile":"lan","hostname":"nas"}}}"#,
+        )
+        .unwrap();
+        let claim = names.get_mut(mac).unwrap().lease_name.as_mut().unwrap();
+        assert!(claim.mark_configured("NAS"));
+        apply_observations(&mut names, &[leased(mac, "nas", "lan")], 1001);
+        let claim = names[mac].lease_name.as_ref().unwrap();
+        assert_eq!(claim.profile, "lan");
+        assert_eq!(claim.unassigned_hostname(), None);
+
+        apply_observations(&mut names, &[leased(mac, "other", "lan")], 1002);
+        assert_eq!(
+            names[mac].lease_name.as_ref().unwrap().unassigned_hostname(),
+            Some("other")
+        );
     }
 
     #[test]
