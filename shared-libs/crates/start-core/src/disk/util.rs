@@ -639,9 +639,13 @@ async fn inventory_at(
                     disk_info.capacity = pi.capacity;
                     disk_info.guid = pi.guid;
                 } else {
-                    let Some(part_info) =
-                        part_info(part, stable_part_path, server_id, include_unmounted_internal)
-                            .await
+                    let Some(part_info) = part_info(
+                        part,
+                        stable_part_path,
+                        server_id,
+                        include_unmounted_internal,
+                    )
+                    .await
                     else {
                         continue;
                     };
