@@ -307,7 +307,9 @@ impl RpcContext {
         let secret_memory = crate::fde::memory::protect_authorities(&db.peek().await)?;
         crate::fde::enable::restore_pending_keys(&db, &disk_guid).await?;
         crate::fde::private_config::mount_runtime(Path::new(crate::MAIN_DATA)).await?;
-        if crate::account::password::recover_shadow(&db).await? {
+        if crate::account::password::recover_shadow_on_access(&db, Path::new("/")).await
+            == Some(true)
+        {
             crate::util::mok::enroll_mok(Path::new("/")).await.log_err();
         }
         let db = if init_result.is_none() {

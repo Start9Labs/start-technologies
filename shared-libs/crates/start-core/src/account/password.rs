@@ -138,6 +138,16 @@ pub(crate) async fn recover_shadow(db: &TypedPatchDb<Database>) -> Result<bool, 
     recover_shadow_in(db, std::path::Path::new("/")).await
 }
 
+/// Startup and login continue on failure without advancing console-dependent MOK work.
+/// The caller serializes credential writers and retains the console filesystem view.
+pub(crate) async fn recover_shadow_on_access(
+    db: &TypedPatchDb<Database>,
+    root: &std::path::Path,
+) -> Option<bool> {
+    recover_shadow_in(db, root).await.log_err()
+}
+
+/// Valid replacement files retain their unrelated accounts; prepared prefixes recover truncation.
 /// The caller serializes credential writers and retains the console filesystem view.
 pub(crate) async fn recover_shadow_in(
     db: &TypedPatchDb<Database>,
@@ -149,9 +159,26 @@ pub(crate) async fn recover_shadow_in(
     };
     let current = snapshot.as_private().as_password().de()? == pending.account_hash;
     if current {
-        if let ShadowUpdate::Hash(hash) = &pending.update {
-            let contents = crate::auth::prepare_shadow_hash(root, hash).await?;
-            pending.update = ShadowUpdate::Prepared(contents.to_string());
+        let prepared = match &pending.update {
+            ShadowUpdate::Hash(hash) => crate::auth::prepare_shadow_hash(root, hash).await?,
+            ShadowUpdate::Prepared(contents) => {
+                let hash = crate::auth::start9_hash(contents).ok_or_else(|| {
+                    Error::new(
+                        eyre!(t!("auth.malformed-etc-shadow")),
+                        ErrorKind::ParseSysInfo,
+                    )
+                })?;
+                let active = crate::auth::read_shadow(root).await?;
+                if contents.as_bytes().starts_with(&active) {
+                    Zeroizing::new(contents.clone())
+                } else {
+                    crate::auth::prepare_shadow_contents(&active, hash)?
+                }
+            }
+        };
+        if !matches!(&pending.update, ShadowUpdate::Prepared(contents) if contents == prepared.as_str())
+        {
+            pending.update = ShadowUpdate::Prepared(prepared.to_string());
             db.mutate(|db| {
                 db.as_private_mut()
                     .as_pending_shadow_mut()

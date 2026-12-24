@@ -167,8 +167,11 @@ async fn prepared_console_intent_repairs_partial_files_after_failed_write_and_re
         .de()
         .unwrap()
         .unwrap();
-    assert!(matches!(pending.update, ShadowUpdate::Prepared(_)));
-    std::fs::write(fixture.active(), "start9:broken partial").unwrap();
+    let ShadowUpdate::Prepared(prepared) = pending.update else {
+        panic!()
+    };
+    let truncated = &prepared.as_bytes()[..prepared.find("start9:").unwrap() + 9];
+    std::fs::write(fixture.active(), truncated).unwrap();
     let fixture = fixture.reopen().await;
     assert!(
         recover_shadow_in(&fixture.db, fixture.root())
@@ -266,17 +269,96 @@ async fn console_recovery_preserves_projected_aliases_and_unrelated_credentials(
 async fn invalid_console_source_preserves_intent_and_existing_saved_bytes() {
     let fixture = Fixture::new().await;
     fixture.commit(NEW).await;
-    std::fs::write(fixture.active(), "start9:malformed\n").unwrap();
     std::fs::write(fixture.saved(), b"untouched saved credentials").unwrap();
+    for source in [
+        "start9:malformed\n",
+        "root:!:1:2:3:4:5:6:7\n",
+        "kiosk:old:0:0:99999:7:::\n",
+        "",
+    ] {
+        std::fs::write(fixture.active(), source).unwrap();
+        assert!(
+            recover_shadow_in(&fixture.db, fixture.root())
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(fixture.active()).unwrap(), source.as_bytes());
+        assert_eq!(
+            std::fs::read(fixture.saved()).unwrap(),
+            b"untouched saved credentials"
+        );
+        assert!(matches!(
+            fixture
+                .db
+                .peek()
+                .await
+                .as_private()
+                .as_pending_shadow()
+                .de()
+                .unwrap()
+                .unwrap()
+                .update,
+            ShadowUpdate::Hash(_)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn access_recovery_keeps_failed_prepared_intent_and_retries_after_reopen() {
+    let fixture = Fixture::new().await;
+    fixture.commit(NEW).await;
+    std::fs::create_dir(fixture.saved()).unwrap();
+    let before = std::fs::read(fixture.active()).unwrap();
+    assert_eq!(
+        recover_shadow_on_access(&fixture.db, fixture.root()).await,
+        None
+    );
+    assert_eq!(std::fs::read(fixture.active()).unwrap(), before);
+    assert!(matches!(
+        fixture
+            .db
+            .peek()
+            .await
+            .as_private()
+            .as_pending_shadow()
+            .de()
+            .unwrap()
+            .unwrap()
+            .update,
+        ShadowUpdate::Prepared(_)
+    ));
+    let fixture = fixture.reopen().await;
+    assert_eq!(
+        recover_shadow_on_access(&fixture.db, fixture.root()).await,
+        None
+    );
     assert!(
         recover_shadow_in(&fixture.db, fixture.root())
             .await
             .is_err()
     );
+    std::fs::remove_dir(fixture.saved()).unwrap();
     assert_eq!(
-        std::fs::read(fixture.saved()).unwrap(),
-        b"untouched saved credentials"
+        recover_shadow_on_access(&fixture.db, fixture.root()).await,
+        Some(true)
     );
+    fixture.assert_console(NEW, OLD);
+    assert_eq!(
+        recover_shadow_on_access(&fixture.db, fixture.root()).await,
+        Some(false)
+    );
+}
+
+#[tokio::test]
+async fn access_recovery_rejects_missing_console_user_without_fallback_writes() {
+    let fixture = Fixture::new().await;
+    fixture.commit(NEW).await;
+    std::fs::write(fixture.active(), "root:!:1:2:3:4:5:6:7\n").unwrap();
+    assert_eq!(
+        recover_shadow_on_access(&fixture.db, fixture.root()).await,
+        None
+    );
+    assert!(!fixture.saved().exists());
     assert!(matches!(
         fixture
             .db
@@ -290,6 +372,86 @@ async fn invalid_console_source_preserves_intent_and_existing_saved_bytes() {
             .update,
         ShadowUpdate::Hash(_)
     ));
+    assert!(
+        recover_shadow_in(&fixture.db, fixture.root())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn prepared_console_recovery_preserves_accounts_from_a_replacement_install() {
+    let fixture = Fixture::new().await;
+    fixture.commit(NEW).await;
+    std::fs::create_dir(fixture.saved()).unwrap();
+    assert!(
+        recover_shadow_in(&fixture.db, fixture.root())
+            .await
+            .is_err()
+    );
+    let replacement = "root:!:9:8:7:6:5:4:3\nstart9:replacement:1:2:3:4:5:6:7\nkiosk:replacement:1:2:3:4:5:6:7\nnew-system-user:!:0:0:99999:7:::\n";
+    std::fs::write(fixture.active(), replacement).unwrap();
+    assert!(
+        recover_shadow_in(&fixture.db, fixture.root())
+            .await
+            .is_err()
+    );
+    let fixture = fixture.reopen().await;
+    std::fs::write(fixture.active(), b"").unwrap();
+    std::fs::remove_dir(fixture.saved()).unwrap();
+    assert!(
+        recover_shadow_in(&fixture.db, fixture.root())
+            .await
+            .unwrap()
+    );
+    for path in [fixture.active(), fixture.saved()] {
+        let contents = std::fs::read_to_string(path).unwrap();
+        assert!(contents.starts_with("root:!:9:8:7:6:5:4:3\n"));
+        assert!(contents.ends_with("new-system-user:!:0:0:99999:7:::\n"));
+        for user in ["start9", "kiosk"] {
+            let line = contents
+                .lines()
+                .find(|line| line.starts_with(&format!("{user}:")))
+                .unwrap();
+            assert!(line.ends_with(":1:2:3:4:5:6:7"));
+            crate::auth::check_shadow_password(line.split(':').nth(1).unwrap(), NEW).unwrap();
+        }
+        assert!(!contents.contains("other:untouched"));
+    }
+}
+
+#[tokio::test]
+async fn prepared_console_recovery_rejects_unrecognized_damage_without_overwriting_it() {
+    let fixture = Fixture::new().await;
+    fixture.commit(NEW).await;
+    std::fs::create_dir(fixture.saved()).unwrap();
+    assert!(
+        recover_shadow_in(&fixture.db, fixture.root())
+            .await
+            .is_err()
+    );
+    std::fs::remove_dir(fixture.saved()).unwrap();
+    std::fs::write(fixture.active(), "start9:unrecognized damage").unwrap();
+    assert_eq!(
+        recover_shadow_on_access(&fixture.db, fixture.root()).await,
+        None
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.active()).unwrap(),
+        "start9:unrecognized damage"
+    );
+    assert!(!fixture.saved().exists());
+    assert!(
+        fixture
+            .db
+            .peek()
+            .await
+            .as_private()
+            .as_pending_shadow()
+            .de()
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[tokio::test]

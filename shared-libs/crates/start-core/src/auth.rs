@@ -219,8 +219,13 @@ impl LoginContext for RpcContext {
         let password = zeroize::Zeroizing::new(password.to_owned());
         crate::util::future::complete_owned_operation(async move {
             let _exclusive = ctx.password_changes.lock().await;
-            if crate::account::password::recover_shadow(&ctx.db).await? {
-                crate::util::mok::enroll_mok(Path::new("/")).await.log_err();
+            match crate::account::password::recover_shadow_on_access(&ctx.db, Path::new("/")).await
+            {
+                Some(true) => {
+                    crate::util::mok::enroll_mok(Path::new("/")).await.log_err();
+                }
+                Some(false) => {}
+                None => return Ok(()),
             }
             if shadow_overlay_exists().await
                 || verify_password::<Self>(&ctx, &password).await.is_err()
@@ -260,22 +265,35 @@ pub(crate) async fn prepare_shadow_hash(
     root: &Path,
     hash: &str,
 ) -> Result<zeroize::Zeroizing<String>, Error> {
+    let shadow_bytes = read_shadow(root).await?;
+    prepare_shadow_contents(&shadow_bytes, hash)
+}
+
+pub(crate) async fn read_shadow(root: &Path) -> Result<zeroize::Zeroizing<Vec<u8>>, Error> {
     let active = root.join(SHADOW_PATH.trim_start_matches('/'));
-    let shadow_bytes =
-        crate::util::io::read_secret_file(crate::util::io::open_file(&active).await?).await?;
-    let shadow_contents = std::str::from_utf8(&shadow_bytes).with_kind(ErrorKind::ParseSysInfo)?;
+    crate::util::io::read_secret_file(crate::util::io::open_file(&active).await?).await
+}
+
+pub(crate) fn prepare_shadow_contents(
+    source: &[u8],
+    hash: &str,
+) -> Result<zeroize::Zeroizing<String>, Error> {
+    let shadow_contents = std::str::from_utf8(source).with_kind(ErrorKind::ParseSysInfo)?;
     let mut contents = zeroize::Zeroizing::new(String::with_capacity(
         shadow_contents.len() + hash.len() * shadow_contents.lines().count(),
     ));
+    let malformed = || {
+        Error::new(
+            eyre!("{}", t!("auth.malformed-etc-shadow")),
+            ErrorKind::ParseSysInfo,
+        )
+    };
+    let mut has_start9 = false;
     for line in shadow_contents.lines() {
         match line.split_once(":") {
             Some((user, rest)) if user == "start9" || user == "kiosk" => {
-                let (_, rest) = rest.split_once(":").ok_or_else(|| {
-                    Error::new(
-                        eyre!("{}", t!("auth.malformed-etc-shadow")),
-                        ErrorKind::ParseSysInfo,
-                    )
-                })?;
+                has_start9 |= user == "start9";
+                let (_, rest) = rest.split_once(":").ok_or_else(malformed)?;
                 contents.push_str(user);
                 contents.push(':');
                 contents.push_str(hash);
@@ -285,6 +303,9 @@ pub(crate) async fn prepare_shadow_hash(
             _ => contents.push_str(line),
         }
         contents.push('\n');
+    }
+    if !has_start9 {
+        return Err(malformed());
     }
     Ok(contents)
 }
@@ -318,17 +339,17 @@ pub(crate) async fn write_prepared_shadow(root: &Path, contents: &str) -> Result
 pub(crate) async fn start9_password_hash(
     root: &Path,
 ) -> Result<Option<zeroize::Zeroizing<String>>, Error> {
-    let bytes = crate::util::io::read_secret_file(
-        crate::util::io::open_file(root.join("etc/shadow")).await?,
-    )
-    .await?;
+    let bytes = read_shadow(root).await?;
     let shadow = std::str::from_utf8(&bytes).with_kind(ErrorKind::ParseSysInfo)?;
-    Ok(shadow
+    Ok(start9_hash(shadow).map(|hash| zeroize::Zeroizing::new(hash.to_owned())))
+}
+
+pub(crate) fn start9_hash(shadow: &str) -> Option<&str> {
+    shadow
         .lines()
         .find_map(|line| line.strip_prefix("start9:"))
         .and_then(|rest| rest.split(':').next())
         .filter(|hash| hash.starts_with('$'))
-        .map(|hash| zeroize::Zeroizing::new(hash.to_owned())))
 }
 
 /// Accepts SHA-512 crypt hashes, the format [`write_shadow`] writes.
