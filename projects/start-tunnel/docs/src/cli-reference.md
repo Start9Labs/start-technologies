@@ -146,22 +146,30 @@ Expose a device's port on the server's public IP.
 Add a port forwarding rule mapping a public external port to a private target. The external IP is fixed server-side to the target device's WAN.
 
 - `--label <LABEL>` — Human-readable label
-- `--sni <SNI>` — Hostname to SNI-demux on a shared external port (TLS services only); repeatable. Omit for a plain port forward.
+- `--sni <SNI>` — Hostname to SNI-demux on a shared external port (TLS services only); repeatable. Omit for a plain port forward. A hostname already routed to another device gains this device as a load-balanced backend.
 - `--count <COUNT>` — Number of contiguous ports to forward as a range (a PCP PORT_SET range), counting up from both the external port and the target port. Defaults to 1. Not valid together with `--sni`.
 
 ### `start-tunnel port-forward remove <SOURCE>`
 
-Remove a port forwarding rule.
+Remove a port forwarding rule. On an SNI port, omitting both options removes the whole port.
+
+- `--hostname <HOSTNAME>` — On an SNI port, select one hostname's route.
+- `--backend <IP>` — On an SNI port, select one device's backend: of the `--hostname` route, or of the fallback when `--hostname` is omitted.
 
 ### `start-tunnel port-forward set-enabled <SOURCE>`
 
 Enable or disable a port forwarding rule.
 
 - `--enabled` — Enable the rule
+- `--hostname <HOSTNAME>` — On an SNI port, select one hostname's route.
+- `--backend <IP>` — On an SNI port, select one device's backend: of the `--hostname` route, or of the fallback when `--hostname` is omitted.
 
 ### `start-tunnel port-forward update-label <SOURCE> [LABEL]`
 
 Change or clear the label on a port forwarding rule.
+
+- `--hostname <HOSTNAME>` — On an SNI port, select one hostname's route.
+- `--backend <IP>` — On an SNI port, select one device's backend: of the `--hostname` route, or of the fallback when `--hostname` is omitted.
 
 ## HTTP Redirects
 

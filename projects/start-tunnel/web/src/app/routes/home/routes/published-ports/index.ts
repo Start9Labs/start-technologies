@@ -297,7 +297,7 @@ export default class PublishedPorts {
     Number(a.internalport) - Number(b.internalport)
 
   protected key(forward: MappedForward): string {
-    return `${forward.ipVersion}:${forward.source}:${forward.hostname ?? ''}`
+    return `${forward.ipVersion}:${forward.source}:${forward.hostname ?? ''}:${forward.backend ?? ''}`
   }
 
   // Renders a forwarded port span: a single port when count is 1, else `start-end`.
@@ -322,6 +322,7 @@ export default class PublishedPorts {
           source: forward.source,
           enabled: !forward.enabled,
           hostname: forward.hostname,
+          backend: forward.backend,
         })
       }
     } catch (e: any) {
@@ -348,6 +349,7 @@ export default class PublishedPorts {
           source: forward.source,
           label: forward.label,
           hostname: forward.hostname,
+          backend: forward.backend,
           pinhole:
             forward.ipVersion === 'ipv6'
               ? {
@@ -377,6 +379,7 @@ export default class PublishedPorts {
             await this.api.rpc.portForward.remove({
               source: forward.source,
               hostname: forward.hostname,
+              backend: forward.backend,
             })
           }
         }),

@@ -623,10 +623,10 @@ export const ShowConfigParams: z.ZodObject<{
 })
 
 /**
- * One SNI-demultiplexed hostname route on a shared external port.
+ * One backend of an [`SniPool`]; its device IP is the pool key.
  */
-export const SniRoute: z.ZodObject<{
-  target: z.ZodString
+export const SniBackend: z.ZodObject<{
+  port: z.ZodInt
   label: z.ZodDefault<z.ZodNullable<z.ZodString>>
   enabled: z.ZodCodec<z.ZodOptional<z.ZodBoolean>, z.ZodBoolean>
   /**
@@ -634,7 +634,7 @@ export const SniRoute: z.ZodObject<{
    */
   auto: z.ZodDefault<z.ZodBoolean>
 }> = /* @__PURE__ */ object({
-  target: z.string(),
+  port: z.int(),
   label: z
     .string()
     .nullable()
@@ -651,9 +651,8 @@ export const SniRoute: z.ZodObject<{
         'Gateway-created vs user-added. Drives the UI Manual/Automatic split.',
     }),
 }).meta({
-  id: 'SniRoute',
-  description:
-    'One SNI-demultiplexed hostname route on a shared external port.',
+  id: 'SniBackend',
+  description: 'One backend of an [`SniPool`]; its device IP is the pool key.',
 })
 export const SubnetParams: z.ZodObject<{ subnet: z.ZodString }> =
   /* @__PURE__ */ object({ subnet: z.string() }).meta({
@@ -876,113 +875,16 @@ export const Pinholes6: z.ZodRecord<z.ZodString, typeof Pinhole> =
   /* @__PURE__ */ z.record(z.string(), Pinhole).meta({
     id: 'Pinholes6',
   })
-
-/**
- * One external-port forward: an nftables DNAT or an SNI-demultiplexed shared
- * port. Mutually exclusive for a given external address.
- */
-export const PortForward: z.ZodUnion<
-  readonly [
-    z.ZodIntersection<
-      z.ZodObject<{ kind: z.ZodLiteral<'dnat'> }>,
-      z.ZodObject<{
-        target: z.ZodString
-        label: z.ZodDefault<z.ZodNullable<z.ZodString>>
-        enabled: z.ZodCodec<z.ZodOptional<z.ZodBoolean>, z.ZodBoolean>
-        /**
-         * Contiguous ports forwarded (a PCP PORT_SET range); `1` for single-port.
-         */
-        count: z.ZodCodec<z.ZodOptional<z.ZodInt>, z.ZodInt>
-        /**
-         * Gateway-created (PCP/UPnP) vs user-added. Drives the UI Manual/Automatic split.
-         */
-        auto: z.ZodDefault<z.ZodBoolean>
-      }>
-    >,
-    z.ZodIntersection<
-      z.ZodObject<{ kind: z.ZodLiteral<'sni'> }>,
-      z.ZodObject<{
-        /**
-         * hostname (lowercase; may be `*.suffix`) -> route.
-         */
-        routes: z.ZodRecord<z.ZodString, typeof SniRoute>
-        /**
-         * Hostname-less catch-all for this shared external port. Traffic whose
-         * SNI matches no `routes` entry — or that carries no SNI (bare-IP TLS,
-         * non-TLS) — is spliced here instead of being dropped. `None` closes the
-         * port to unmatched traffic. This lets a bare public IP and named
-         * domains share one external port, the bare IP acting as the fallback.
-         */
-        fallback: z.ZodDefault<z.ZodNullable<typeof SniRoute>>
-      }>
-    >,
-  ]
-> = /* @__PURE__ */ z
-  .union([
-    z.intersection(
-      object({ kind: z.literal('dnat') }),
-      object({
-        target: z.string(),
-        label: z
-          .string()
-          .nullable()
-          .default(() => null),
-        enabled: wire(z.boolean().optional(), z.boolean()),
-        /**
-         * Contiguous ports forwarded (a PCP PORT_SET range); `1` for single-port.
-         */
-        count: wire(z.int().optional(), z.int()).meta({
-          description:
-            'Contiguous ports forwarded (a PCP PORT_SET range); `1` for single-port.',
-        }),
-        /**
-         * Gateway-created (PCP/UPnP) vs user-added. Drives the UI Manual/Automatic split.
-         */
-        auto: z
-          .boolean()
-          .default(() => false)
-          .meta({
-            description:
-              'Gateway-created (PCP/UPnP) vs user-added. Drives the UI Manual/Automatic split.',
-          }),
-      }),
-    ),
-    z.intersection(
-      object({ kind: z.literal('sni') }),
-      object({
-        /**
-         * hostname (lowercase; may be `*.suffix`) -> route.
-         */
-        routes: z.record(z.string(), SniRoute).meta({
-          description: 'hostname (lowercase; may be `*.suffix`) -> route.',
-        }),
-        /**
-         * Hostname-less catch-all for this shared external port. Traffic whose
-         * SNI matches no `routes` entry — or that carries no SNI (bare-IP TLS,
-         * non-TLS) — is spliced here instead of being dropped. `None` closes the
-         * port to unmatched traffic. This lets a bare public IP and named
-         * domains share one external port, the bare IP acting as the fallback.
-         */
-        fallback: SniRoute.nullable()
-          .default(() => null)
-          .meta({
-            description:
-              'Hostname-less catch-all for this shared external port. Traffic whose\nSNI matches no `routes` entry — or that carries no SNI (bare-IP TLS,\nnon-TLS) — is spliced here instead of being dropped. `None` closes the\nport to unmatched traffic. This lets a bare public IP and named\ndomains share one external port, the bare IP acting as the fallback.',
-          }),
-      }),
-    ),
-  ])
-  .meta({
-    id: 'PortForward',
-    description:
-      'One external-port forward: an nftables DNAT or an SNI-demultiplexed shared\nport. Mutually exclusive for a given external address.',
-  })
 export const RemovePortForwardParams: z.ZodObject<{
   source: typeof ForwardAddress
   /**
    * Remove a single SNI route on `source`; omit to remove the whole forward.
    */
   hostname: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * Remove only this device's SNI backend; without `hostname`, its fallback backend.
+   */
+  backend: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   source: ForwardAddress,
   /**
@@ -995,6 +897,17 @@ export const RemovePortForwardParams: z.ZodObject<{
     .meta({
       description:
         'Remove a single SNI route on `source`; omit to remove the whole forward.',
+    }),
+  /**
+   * Remove only this device's SNI backend; without `hostname`, its fallback backend.
+   */
+  backend: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "Remove only this device's SNI backend; without `hostname`, its fallback backend.",
     }),
 }).meta({
   id: 'RemovePortForwardParams',
@@ -1017,6 +930,10 @@ export const SetPortForwardEnabledParams: z.ZodObject<{
    * Toggle a single SNI route on `source`; omit for a DNAT forward.
    */
   hostname: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * Toggle only this device's SNI backend; without `hostname`, its fallback backend.
+   */
+  backend: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   source: ForwardAddress,
   enabled: z.boolean(),
@@ -1030,6 +947,17 @@ export const SetPortForwardEnabledParams: z.ZodObject<{
     .meta({
       description:
         'Toggle a single SNI route on `source`; omit for a DNAT forward.',
+    }),
+  /**
+   * Toggle only this device's SNI backend; without `hostname`, its fallback backend.
+   */
+  backend: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "Toggle only this device's SNI backend; without `hostname`, its fallback backend.",
     }),
 }).meta({
   id: 'SetPortForwardEnabledParams',
@@ -1067,6 +995,18 @@ export const SetSubnetDnsParams: z.ZodObject<{
 }).meta({
   id: 'SetSubnetDnsParams',
 })
+
+/**
+ * The backends sharing one SNI route, keyed by device tunnel IP: at most one
+ * per device. New connections rotate across the enabled backends and skip
+ * any that fail to connect.
+ */
+export const SniPool: z.ZodRecord<z.ZodString, typeof SniBackend> =
+  /* @__PURE__ */ z.record(z.string(), SniBackend).meta({
+    id: 'SniPool',
+    description:
+      'The backends sharing one SNI route, keyed by device tunnel IP: at most one\nper device. New connections rotate across the enabled backends and skip\nany that fail to connect.',
+  })
 export const TransportWire: z.ZodUnion<
   readonly [typeof TransportProtocol, z.ZodArray<typeof TransportProtocol>]
 > = /* @__PURE__ */ z
@@ -1081,6 +1021,10 @@ export const UpdatePortForwardLabelParams: z.ZodObject<{
    * Label a single SNI route on `source`; omit to label the DNAT forward.
    */
   hostname: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * Label only this device's SNI backend; without `hostname`, its fallback backend.
+   */
+  backend: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   source: ForwardAddress,
   label: z
@@ -1097,6 +1041,17 @@ export const UpdatePortForwardLabelParams: z.ZodObject<{
     .meta({
       description:
         'Label a single SNI route on `source`; omit to label the DNAT forward.',
+    }),
+  /**
+   * Label only this device's SNI backend; without `hostname`, its fallback backend.
+   */
+  backend: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "Label only this device's SNI backend; without `hostname`, its fallback backend.",
     }),
 }).meta({
   id: 'UpdatePortForwardLabelParams',
@@ -1285,9 +1240,99 @@ export const NetworkInterfaceInfo: z.ZodCodec<
 ).meta({
   id: 'NetworkInterfaceInfo',
 })
-export const PortForwards: z.ZodRecord<z.ZodString, typeof PortForward> =
-  /* @__PURE__ */ z.record(z.string(), PortForward).meta({
-    id: 'PortForwards',
+
+/**
+ * One external-port forward: an nftables DNAT or an SNI-demultiplexed shared
+ * port. Mutually exclusive for a given external address.
+ */
+export const PortForward: z.ZodUnion<
+  readonly [
+    z.ZodIntersection<
+      z.ZodObject<{ kind: z.ZodLiteral<'dnat'> }>,
+      z.ZodObject<{
+        target: z.ZodString
+        label: z.ZodDefault<z.ZodNullable<z.ZodString>>
+        enabled: z.ZodCodec<z.ZodOptional<z.ZodBoolean>, z.ZodBoolean>
+        /**
+         * Contiguous ports forwarded (a PCP PORT_SET range); `1` for single-port.
+         */
+        count: z.ZodCodec<z.ZodOptional<z.ZodInt>, z.ZodInt>
+        /**
+         * Gateway-created (PCP/UPnP) vs user-added. Drives the UI Manual/Automatic split.
+         */
+        auto: z.ZodDefault<z.ZodBoolean>
+      }>
+    >,
+    z.ZodIntersection<
+      z.ZodObject<{ kind: z.ZodLiteral<'sni'> }>,
+      z.ZodObject<{
+        /**
+         * hostname (lowercase; may be `*.suffix`) -> its backends.
+         */
+        routes: z.ZodRecord<z.ZodString, typeof SniPool>
+        /**
+         * Backends for traffic whose SNI matches no `routes` entry, carries no
+         * SNI, or is not TLS. Empty closes the port to that traffic.
+         */
+        fallback: z.ZodCodec<z.ZodOptional<typeof SniPool>, typeof SniPool>
+      }>
+    >,
+  ]
+> = /* @__PURE__ */ z
+  .union([
+    z.intersection(
+      object({ kind: z.literal('dnat') }),
+      object({
+        target: z.string(),
+        label: z
+          .string()
+          .nullable()
+          .default(() => null),
+        enabled: wire(z.boolean().optional(), z.boolean()),
+        /**
+         * Contiguous ports forwarded (a PCP PORT_SET range); `1` for single-port.
+         */
+        count: wire(z.int().optional(), z.int()).meta({
+          description:
+            'Contiguous ports forwarded (a PCP PORT_SET range); `1` for single-port.',
+        }),
+        /**
+         * Gateway-created (PCP/UPnP) vs user-added. Drives the UI Manual/Automatic split.
+         */
+        auto: z
+          .boolean()
+          .default(() => false)
+          .meta({
+            description:
+              'Gateway-created (PCP/UPnP) vs user-added. Drives the UI Manual/Automatic split.',
+          }),
+      }),
+    ),
+    z.intersection(
+      object({ kind: z.literal('sni') }),
+      object({
+        /**
+         * hostname (lowercase; may be `*.suffix`) -> its backends.
+         */
+        routes: z.record(z.string(), SniPool).meta({
+          description:
+            'hostname (lowercase; may be `*.suffix`) -> its backends.',
+        }),
+        /**
+         * Backends for traffic whose SNI matches no `routes` entry, carries no
+         * SNI, or is not TLS. Empty closes the port to that traffic.
+         */
+        fallback: wire(SniPool.optional(), SniPool).meta({
+          description:
+            'Backends for traffic whose SNI matches no `routes` entry, carries no\nSNI, or is not TLS. Empty closes the port to that traffic.',
+        }),
+      }),
+    ),
+  ])
+  .meta({
+    id: 'PortForward',
+    description:
+      'One external-port forward: an nftables DNAT or an SNI-demultiplexed shared\nport. Mutually exclusive for a given external address.',
   })
 
 /**
@@ -1305,6 +1350,10 @@ export const Transport: z.ZodCodec<
 export const WgSubnetClients: z.ZodRecord<z.ZodString, typeof WgConfig> =
   /* @__PURE__ */ z.record(z.string(), WgConfig).meta({
     id: 'WgSubnetClients',
+  })
+export const PortForwards: z.ZodRecord<z.ZodString, typeof PortForward> =
+  /* @__PURE__ */ z.record(z.string(), PortForward).meta({
+    id: 'PortForwards',
   })
 export const RemovePinholeParams: z.ZodObject<{
   gua: z.ZodString

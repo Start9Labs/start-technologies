@@ -8,6 +8,7 @@ pub mod igd;
 pub mod lease;
 pub mod pcp;
 pub mod pinhole;
+pub(super) mod rekey;
 pub mod sni;
 
 use std::collections::BTreeSet;
@@ -94,25 +95,20 @@ fn select_peer_forwards(
     let mut sni_routes = Vec::new();
     let mut sni_fallbacks = Vec::new();
     for (source, entry) in forwards {
-        match entry {
-            PortForward::Dnat { target, auto, .. }
-                if target.ip() == &peer && (!auto_only || *auto) =>
-            {
-                dnat_sources.push(source.clone());
-            }
-            PortForward::Sni { routes, fallback } => {
-                for (host, route) in routes {
-                    if route.target.ip() == &peer && (!auto_only || route.auto) {
-                        sni_routes.push((source.address, route.target, host.clone()));
-                    }
-                }
-                if let Some(f) = fallback {
-                    if f.target.ip() == &peer && (!auto_only || f.auto) {
-                        sni_fallbacks.push((source.address, f.target));
-                    }
+        if let PortForward::Dnat { target, auto, .. } = entry
+            && target.ip() == &peer
+            && (!auto_only || *auto)
+        {
+            dnat_sources.push(source.clone());
+        }
+        for (host, pool) in entry.sni_pools() {
+            if let Some(backend) = pool.get(&peer).filter(|b| !auto_only || b.auto) {
+                let target = SocketAddrV4::new(peer, backend.port);
+                match host {
+                    Some(host) => sni_routes.push((source.address, target, host.to_owned())),
+                    None => sni_fallbacks.push((source.address, target)),
                 }
             }
-            _ => {}
         }
     }
     (dnat_sources, sni_routes, sni_fallbacks)
@@ -123,7 +119,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::tunnel::db::SniRoute;
+    use crate::tunnel::db::{SniBackend, SniPool};
 
     fn dnat(target: &str, auto: bool) -> PortForward {
         PortForward::Dnat {
@@ -151,35 +147,29 @@ mod tests {
             "1.2.3.4:9000".parse().unwrap(),
             dnat("10.59.0.3:9000", true),
         );
+        let backend = |auto| SniBackend {
+            port: 443,
+            label: None,
+            enabled: true,
+            auto,
+        };
+        let pool = |entries: &[(Ipv4Addr, bool)]| {
+            SniPool(
+                entries
+                    .iter()
+                    .map(|&(ip, auto)| (ip, backend(auto)))
+                    .collect(),
+            )
+        };
         let mut routes = BTreeMap::new();
-        routes.insert(
-            "auto.example.com".to_string(),
-            SniRoute {
-                target: "10.59.0.2:443".parse().unwrap(),
-                label: None,
-                enabled: true,
-                auto: true,
-            },
-        );
-        routes.insert(
-            "manual.example.com".to_string(),
-            SniRoute {
-                target: "10.59.0.2:443".parse().unwrap(),
-                label: None,
-                enabled: true,
-                auto: false,
-            },
-        );
+        routes.insert("auto.example.com".to_string(), pool(&[(peer, true)]));
+        routes.insert("manual.example.com".to_string(), pool(&[(peer, false)]));
+        routes.insert("other.example.com".to_string(), pool(&[(other, true)]));
         fwds.insert(
             "5.6.7.8:443".parse().unwrap(),
             PortForward::Sni {
                 routes,
-                fallback: Some(SniRoute {
-                    target: "10.59.0.2:443".parse().unwrap(),
-                    label: None,
-                    enabled: true,
-                    auto: true,
-                }),
+                fallback: pool(&[(peer, true), (other, true)]),
             },
         );
 
@@ -201,9 +191,17 @@ mod tests {
         assert_eq!(all_sni.len(), 2);
         assert_eq!(all_fb.len(), 1);
 
-        // A different device's forward is never swept.
-        let (other_dnat, _, other_fb) = select_peer_forwards(&fwds, other, false);
+        // A different device's forward is never swept, even in a shared pool.
+        let (other_dnat, other_sni, other_fb) = select_peer_forwards(&fwds, other, false);
         assert_eq!(other_dnat, vec!["1.2.3.4:9000".parse().unwrap()]);
-        assert!(other_fb.is_empty());
+        assert_eq!(other_sni.len(), 1);
+        assert_eq!(other_sni[0].2, "other.example.com");
+        assert_eq!(
+            other_fb,
+            vec![(
+                "5.6.7.8:443".parse().unwrap(),
+                "10.59.0.3:443".parse().unwrap()
+            )]
+        );
     }
 }

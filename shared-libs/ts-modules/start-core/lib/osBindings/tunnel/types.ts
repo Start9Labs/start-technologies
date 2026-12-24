@@ -158,14 +158,14 @@ export type ShowConfigParams = z.output<typeof schemas.ShowConfigParams>
 export type ShowConfigParamsInput = z.input<typeof schemas.ShowConfigParams>
 
 /**
- * One SNI-demultiplexed hostname route on a shared external port.
+ * One backend of an [`SniPool`]; its device IP is the pool key.
  */
-export type SniRoute = z.output<typeof schemas.SniRoute>
+export type SniBackend = z.output<typeof schemas.SniBackend>
 
 /**
- * One SNI-demultiplexed hostname route on a shared external port.
+ * One backend of an [`SniPool`]; its device IP is the pool key.
  */
-export type SniRouteInput = z.input<typeof schemas.SniRoute>
+export type SniBackendInput = z.input<typeof schemas.SniBackend>
 export type SubnetParams = z.output<typeof schemas.SubnetParams>
 export type SubnetParamsInput = z.input<typeof schemas.SubnetParams>
 export type TransportProtocol = z.output<typeof schemas.TransportProtocol>
@@ -244,18 +244,6 @@ export type IpInfo = z.output<typeof schemas.IpInfo>
 export type IpInfoInput = z.input<typeof schemas.IpInfo>
 export type Pinholes6 = z.output<typeof schemas.Pinholes6>
 export type Pinholes6Input = z.input<typeof schemas.Pinholes6>
-
-/**
- * One external-port forward: an nftables DNAT or an SNI-demultiplexed shared
- * port. Mutually exclusive for a given external address.
- */
-export type PortForward = z.output<typeof schemas.PortForward>
-
-/**
- * One external-port forward: an nftables DNAT or an SNI-demultiplexed shared
- * port. Mutually exclusive for a given external address.
- */
-export type PortForwardInput = z.input<typeof schemas.PortForward>
 export type RemovePortForwardParams = z.output<
   typeof schemas.RemovePortForwardParams
 >
@@ -274,6 +262,20 @@ export type SetPortForwardEnabledParamsInput = z.input<
 >
 export type SetSubnetDnsParams = z.output<typeof schemas.SetSubnetDnsParams>
 export type SetSubnetDnsParamsInput = z.input<typeof schemas.SetSubnetDnsParams>
+
+/**
+ * The backends sharing one SNI route, keyed by device tunnel IP: at most one
+ * per device. New connections rotate across the enabled backends and skip
+ * any that fail to connect.
+ */
+export type SniPool = z.output<typeof schemas.SniPool>
+
+/**
+ * The backends sharing one SNI route, keyed by device tunnel IP: at most one
+ * per device. New connections rotate across the enabled backends and skip
+ * any that fail to connect.
+ */
+export type SniPoolInput = z.input<typeof schemas.SniPool>
 export type TransportWire = z.output<typeof schemas.TransportWire>
 export type TransportWireInput = z.input<typeof schemas.TransportWire>
 export type UpdatePortForwardLabelParams = z.output<
@@ -290,8 +292,18 @@ export type NetworkInterfaceInfo = z.output<typeof schemas.NetworkInterfaceInfo>
 export type NetworkInterfaceInfoInput = z.input<
   typeof schemas.NetworkInterfaceInfo
 >
-export type PortForwards = z.output<typeof schemas.PortForwards>
-export type PortForwardsInput = z.input<typeof schemas.PortForwards>
+
+/**
+ * One external-port forward: an nftables DNAT or an SNI-demultiplexed shared
+ * port. Mutually exclusive for a given external address.
+ */
+export type PortForward = z.output<typeof schemas.PortForward>
+
+/**
+ * One external-port forward: an nftables DNAT or an SNI-demultiplexed shared
+ * port. Mutually exclusive for a given external address.
+ */
+export type PortForwardInput = z.input<typeof schemas.PortForward>
 
 /**
  * Non-empty selected transports, serialized as a sorted, deduplicated array.
@@ -306,6 +318,8 @@ export type Transport = z.output<typeof schemas.Transport>
 export type TransportInput = z.input<typeof schemas.Transport>
 export type WgSubnetClients = z.output<typeof schemas.WgSubnetClients>
 export type WgSubnetClientsInput = z.input<typeof schemas.WgSubnetClients>
+export type PortForwards = z.output<typeof schemas.PortForwards>
+export type PortForwardsInput = z.input<typeof schemas.PortForwards>
 export type RemovePinholeParams = z.output<typeof schemas.RemovePinholeParams>
 export type RemovePinholeParamsInput = z.input<
   typeof schemas.RemovePinholeParams

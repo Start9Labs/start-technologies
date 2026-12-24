@@ -34,7 +34,7 @@ use crate::tunnel::context::TunnelContext;
 use crate::tunnel::db::{PortForward, PortForwards};
 use crate::tunnel::forward::address::ForwardAddress;
 use crate::tunnel::forward::lease::{self, LeaseKey};
-use crate::tunnel::wg::WIREGUARD_INTERFACE_NAME;
+use crate::tunnel::wg::{WIREGUARD_INTERFACE_NAME, WgSubnetMap};
 
 /// Run the IGD server (SSDP responder + HTTP control server) for the life of
 /// the tunnel. Both halves self-restart on error.
@@ -330,10 +330,6 @@ pub(super) async fn apply_peer_forward_range(
         .await
         .filter(|e| matches!(e, PortForward::Sni { .. }) && transport == TransportProtocol::Tcp));
     match existing {
-        // The external port is SNI-demuxed. A single hostname-less MAP becomes the
-        // port's fallback (a bare public IP sharing the port with named domains);
-        // `persist_fallback_forward` stamps its own SniFallback lease. A range
-        // can't be a single-port fallback, so it still conflicts.
         Some(PortForward::Sni { .. }) => {
             if count != 1 {
                 return Err(718); // ConflictInMappingEntry
@@ -496,14 +492,20 @@ pub(in crate::tunnel) async fn external_ipv4(
     ctx: &TunnelContext,
     peer: Ipv4Addr,
 ) -> Option<Ipv4Addr> {
-    assigned_wan_for(ctx, peer)
+    ctx.db
+        .peek()
         .await
+        .as_wg()
+        .as_subnets()
+        .de()
+        .ok()
+        .and_then(|subnets| assigned_wan_for(&subnets, peer))
         .or_else(|| default_wan(ctx))
 }
 
 /// First usable WAN candidate across the gateway's non-loopback, non-wg
 /// interfaces — the egress when no `wan_ip` is pinned for the peer or its subnet.
-fn default_wan(ctx: &TunnelContext) -> Option<Ipv4Addr> {
+pub(in crate::tunnel) fn default_wan(ctx: &TunnelContext) -> Option<Ipv4Addr> {
     ctx.net_iface.peek(|ifaces| {
         ifaces.iter().find_map(|(id, info)| {
             if id.as_str() == WIREGUARD_INTERFACE_NAME {
@@ -529,8 +531,10 @@ fn default_wan(ctx: &TunnelContext) -> Option<Ipv4Addr> {
 }
 
 /// The WAN IP pinned for `peer`: its device override, else its subnet's `wan_ip`.
-async fn assigned_wan_for(ctx: &TunnelContext, peer: Ipv4Addr) -> Option<Ipv4Addr> {
-    let subnets = ctx.db.peek().await.as_wg().as_subnets().de().ok()?;
+pub(in crate::tunnel) fn assigned_wan_for(
+    subnets: &WgSubnetMap,
+    peer: Ipv4Addr,
+) -> Option<Ipv4Addr> {
     subnets.0.values().find_map(|cfg| {
         let client = cfg.clients.0.get(&peer)?;
         client.wan_ip.or(cfg.wan_ip)

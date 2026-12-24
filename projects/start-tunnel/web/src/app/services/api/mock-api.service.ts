@@ -21,6 +21,8 @@ import { toObservable } from '@angular/core/rxjs-interop'
 import { mockTunnelData, TunnelData } from '../patch-db/data-model'
 import { parseForwardKey } from '../../routes/home/routes/published-ports/utils'
 
+type SniForward = Extract<T.Tunnel.PortForward, { kind: 'sni' }>
+
 @Injectable({
   providedIn: 'root',
 })
@@ -214,22 +216,27 @@ export class MockApiService extends ApiService {
       const existing = forwards[source]
 
       if (params.sni?.length) {
-        const routes: { [hostname: string]: T.Tunnel.SniRoute } =
+        const routes: { [hostname: string]: T.Tunnel.SniPool } =
           existing?.kind === 'sni' ? { ...existing.routes } : {}
+        const [ip, port] = params.target.split(':')
 
-        for (const hostname of params.sni ?? []) {
+        for (const host of params.sni) {
+          const hostname = host.toLowerCase()
           routes[hostname] = {
-            target: params.target,
-            label: params.label || null,
-            enabled: true,
-            auto: false,
+            ...routes[hostname],
+            [ip!]: {
+              port: Number(port),
+              label: params.label || null,
+              enabled: true,
+              auto: false,
+            },
           }
         }
 
         const value: T.Tunnel.PortForward = {
           kind: 'sni',
           routes,
-          fallback: null,
+          fallback: existing?.kind === 'sni' ? existing.fallback : {},
         }
         forwards[source] = value
         this.mockRevision([
@@ -266,25 +273,14 @@ export class MockApiService extends ApiService {
       const entry = mockTunnelData.portForwards[params.source]
       if (!entry) return null
 
-      if (params.hostname && entry.kind === 'sni') {
-        const route = entry.routes[params.hostname]
-        if (route) route.label = params.label ?? null
-        this.mockRevision([
-          {
-            op: PatchOp.REPLACE,
-            path: `/portForwards/${params.source}/routes/${params.hostname}/label`,
-            value: params.label,
-          },
-        ])
-      } else if (entry.kind === 'dnat') {
+      if (entry.kind === 'sni') {
+        for (const backend of this.sniBackends(entry, params)) {
+          backend.label = params.label ?? null
+        }
+        this.replaceForward(params.source, entry)
+      } else if (!params.hostname && !params.backend) {
         entry.label = params.label ?? null
-        this.mockRevision([
-          {
-            op: PatchOp.REPLACE,
-            path: `/portForwards/${params.source}/label`,
-            value: params.label,
-          },
-        ])
+        this.replaceForward(params.source, entry)
       }
 
       return null
@@ -295,57 +291,49 @@ export class MockApiService extends ApiService {
       const entry = mockTunnelData.portForwards[params.source]
       if (!entry) return null
 
-      if (params.hostname && entry.kind === 'sni') {
-        const route = entry.routes[params.hostname]
-        if (route) route.enabled = params.enabled
-        this.mockRevision([
-          {
-            op: PatchOp.REPLACE,
-            path: `/portForwards/${params.source}/routes/${params.hostname}/enabled`,
-            value: params.enabled,
-          },
-        ])
-      } else if (entry.kind === 'dnat') {
+      if (entry.kind === 'sni') {
+        for (const backend of this.sniBackends(entry, params)) {
+          backend.enabled = params.enabled
+        }
+      } else if (!params.hostname && !params.backend) {
         entry.enabled = params.enabled
-        this.mockRevision([
-          {
-            op: PatchOp.REPLACE,
-            path: `/portForwards/${params.source}/enabled`,
-            value: params.enabled,
-          },
-        ])
+      } else {
+        return null
       }
+      this.replaceForward(params.source, entry)
 
       return null
     },
     'port-forward.remove': async params => {
       await pauseFor(1000)
 
-      const entry = mockTunnelData.portForwards[params.source]
+      const { source, backend } = params
+      const hostname = params.hostname?.toLowerCase()
+      const entry = mockTunnelData.portForwards[source]
       if (!entry) return null
 
-      if (params.hostname && entry.kind === 'sni') {
-        delete entry.routes[params.hostname]
+      if (hostname || backend) {
+        if (entry.kind !== 'sni') return null
+        const pool = this.sniPool(entry, hostname)
+        if (!pool) return null
 
-        if (Object.keys(entry.routes).length) {
-          this.mockRevision([
-            {
-              op: PatchOp.REMOVE,
-              path: `/portForwards/${params.source}/routes/${params.hostname}`,
-            },
-          ])
-        } else {
-          delete mockTunnelData.portForwards[params.source]
-          this.mockRevision([
-            { op: PatchOp.REMOVE, path: `/portForwards/${params.source}` },
-          ])
+        if (backend) delete pool[backend]
+        if (hostname && (!backend || !Object.keys(pool).length)) {
+          delete entry.routes[hostname]
         }
-      } else {
-        delete mockTunnelData.portForwards[params.source]
-        this.mockRevision([
-          { op: PatchOp.REMOVE, path: `/portForwards/${params.source}` },
-        ])
+        if (
+          Object.keys(entry.routes).length ||
+          Object.keys(entry.fallback).length
+        ) {
+          this.replaceForward(source, entry)
+          return null
+        }
       }
+
+      delete mockTunnelData.portForwards[source]
+      this.mockRevision([
+        { op: PatchOp.REMOVE, path: `/portForwards/${source}` },
+      ])
 
       return null
     },
@@ -524,6 +512,35 @@ export class MockApiService extends ApiService {
   private defaultWan(): string {
     const gw = Object.values(mockTunnelData.gateways)[0]
     return gw?.ipInfo?.subnets[0]?.split('/')[0] ?? '0.0.0.0'
+  }
+
+  private sniPool(
+    entry: SniForward,
+    hostname?: string,
+  ): T.Tunnel.SniPool | undefined {
+    return hostname ? entry.routes[hostname] : entry.fallback
+  }
+
+  private sniBackends(
+    entry: SniForward,
+    params: { hostname?: string | null; backend?: string | null },
+  ): T.Tunnel.SniBackend[] {
+    const hostname = params.hostname?.toLowerCase()
+    if (!hostname && !params.backend) return []
+
+    const pool = this.sniPool(entry, hostname)
+    const backend = params.backend ? pool?.[params.backend] : undefined
+    return params.backend
+      ? backend
+        ? [backend]
+        : []
+      : Object.values(pool ?? {})
+  }
+
+  private replaceForward(source: string, value: T.Tunnel.PortForward) {
+    this.mockRevision([
+      { op: PatchOp.REPLACE, path: `/portForwards/${source}`, value },
+    ])
   }
 
   private async mockRevision<T>(patch: Operation<T>[]): Promise<void> {

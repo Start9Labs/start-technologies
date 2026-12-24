@@ -117,32 +117,47 @@ export const mockTunnelData: TunnelData = {
     '203.0.113.42:443': {
       kind: 'sni',
       routes: {
+        // Pooled: connections rotate across both devices.
         'cloud.example.com': {
-          target: '10.59.0.2:443',
-          label: 'Nextcloud',
-          enabled: true,
-          auto: true,
+          '10.59.0.2': {
+            port: 443,
+            label: 'Nextcloud',
+            enabled: true,
+            auto: true,
+          },
+          '10.59.0.4': {
+            port: 443,
+            label: 'Nextcloud replica',
+            enabled: true,
+            auto: false,
+          },
         },
         'photos.example.com': {
-          target: '10.59.0.2:443',
-          label: 'Immich',
-          enabled: true,
-          auto: true,
+          '10.59.0.2': {
+            port: 443,
+            label: 'Immich',
+            enabled: true,
+            auto: true,
+          },
         },
         'blog.example.com': {
-          target: '10.59.0.4:443',
-          label: 'Blog',
-          enabled: true,
-          auto: false,
+          '10.59.0.4': {
+            port: 443,
+            label: 'Blog',
+            enabled: true,
+            auto: false,
+          },
         },
       },
       // Hostname-less fallback: catches bare-IP / non-matching-SNI traffic on
       // this shared port.
       fallback: {
-        target: '10.59.0.2:443',
-        label: 'Server One (fallback)',
-        enabled: true,
-        auto: false,
+        '10.59.0.2': {
+          port: 443,
+          label: 'Server One (fallback)',
+          enabled: true,
+          auto: false,
+        },
       },
     },
     'tcp@203.0.113.42:8333': {

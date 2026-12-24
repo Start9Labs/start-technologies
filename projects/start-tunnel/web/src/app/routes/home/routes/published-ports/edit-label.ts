@@ -16,8 +16,9 @@ import { ApiService } from 'src/app/services/api/api.service'
 
 export interface EditLabelData {
   readonly source: string
-  readonly label: T.Tunnel.SniRoute['label']
+  readonly label: T.Tunnel.SniBackend['label']
   readonly hostname: string | null
+  readonly backend: string | null
   readonly pinhole?: Pick<
     T.Tunnel.UpdatePinholeLabelParams,
     'gua' | 'externalPort' | 'transport'
@@ -62,14 +63,19 @@ export class PublishedPortsEditLabel {
   })
 
   protected async onSave() {
-    const { pinhole, source, hostname } = this.context.data
+    const { pinhole, source, hostname, backend } = this.context.data
     const label = this.form.getRawValue().label
 
     this.tasks.run(async () => {
       if (pinhole) {
         await this.api.rpc.pinhole.updateLabel({ ...pinhole, label })
       } else {
-        await this.api.rpc.portForward.updateLabel({ source, label, hostname })
+        await this.api.rpc.portForward.updateLabel({
+          source,
+          label,
+          hostname,
+          backend,
+        })
       }
       this.context.$implicit.complete()
     })
