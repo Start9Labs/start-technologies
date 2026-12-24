@@ -54,6 +54,7 @@ impl ServiceActorSeed {
         Transition {
             kind: TransitionKind::BackingUp,
             future: async {
+                self.admit_continuation().await?;
                 if let Some(backup) = self.backup.replace(None) {
                     let _ = backup.started.send(());
                     let result = self.create_backup(backup.id, backup.path).await;

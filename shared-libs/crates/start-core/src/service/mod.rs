@@ -543,7 +543,7 @@ impl Service {
             .persistent_container
             .state
             .send_modify(|state| {
-                state.stop_rpc_completed = true;
+                state.stop_rpc_result = Some(Ok(()));
                 state.quiescing = quiescing;
                 state.rt_initialized = true;
             });

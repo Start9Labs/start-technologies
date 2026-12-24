@@ -73,28 +73,50 @@ async fn shutdown_rpc_server<ExitFuture, ExitError, Shutdown, ServerFuture>(
     errs.handle(server);
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ServiceState {
     pub(super) rt_initialized: bool,
-    pub(super) stop_rpc_completed: bool,
-    /// Retiring runtimes reject starts without changing persisted run intent.
+    pub(super) stop_rpc_result: Option<Result<(), (ErrorKind, crate::error::ErrorData)>>,
+    /// Retiring runtimes refuse and interrupt starts without changing persisted run intent.
     pub(super) quiescing: bool,
     pub(super) callbacks: BTreeSet<Arc<CallbackId>>,
 }
 
 impl ServiceState {
+    pub(super) fn needs_stop(&self, status: &crate::status::StatusInfo) -> bool {
+        status.started.is_some() || !matches!(self.stop_rpc_result, Some(Ok(())))
+    }
+
+    pub(super) fn retirement_error(&self) -> Option<Error> {
+        if self.quiescing {
+            self.stop_error()
+        } else {
+            None
+        }
+    }
+
+    fn stop_error(&self) -> Option<Error> {
+        let (kind, data) = self.stop_rpc_result.as_ref()?.as_ref().err()?;
+        Some(Error::new(data.clone(), *kind).with_info(data.info.clone()))
+    }
+
+    pub(super) fn finish_stop(&mut self, result: Result<(), Error>) -> Result<(), Error> {
+        self.stop_rpc_result = Some(result.map_err(|error| (error.kind, error.into())));
+        self.stop_error().map_or(Ok(()), Err)
+    }
+
     fn begin_start(&mut self) -> bool {
         if self.quiescing {
             return false;
         }
-        self.stop_rpc_completed = false;
+        self.stop_rpc_result = None;
         true
     }
 
     pub fn new() -> Self {
         Self {
             rt_initialized: false,
-            stop_rpc_completed: true,
+            stop_rpc_result: Some(Ok(())),
             quiescing: false,
             callbacks: Default::default(),
         }
@@ -596,12 +618,16 @@ impl PersistentContainer {
 
     #[instrument(skip_all)]
     pub async fn stop(&self) -> Result<(), Error> {
+        self.state.send_modify(|state| state.stop_rpc_result = None);
+        let result = self
+            .rpc_client
+            .request(rpc::Stop, Empty {})
+            .await
+            .map_err(Error::from);
+        let mut outcome = Ok(());
         self.state
-            .send_modify(|state| state.stop_rpc_completed = false);
-        self.rpc_client.request(rpc::Stop, Empty {}).await?;
-        self.state
-            .send_modify(|state| state.stop_rpc_completed = true);
-        Ok(())
+            .send_modify(|state| outcome = state.finish_stop(result));
+        outcome
     }
 
     #[instrument(skip_all)]
@@ -710,6 +736,23 @@ impl Drop for PersistentContainer {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn failed_stop_remains_a_failure_in_retiring_runtimes() {
+        for quiescing in [false, true] {
+            let mut state = super::ServiceState::new();
+            state.quiescing = quiescing;
+            let error = crate::error::Error::new(
+                color_eyre::eyre::eyre!("runtime exited"),
+                crate::error::ErrorKind::Network,
+            );
+            assert!(state.finish_stop(Err(error)).is_err());
+            assert!(state.needs_stop(&crate::status::StatusInfo::default()));
+            let error = state.stop_error().unwrap();
+            assert_eq!(error.kind, crate::error::ErrorKind::Network);
+            assert!(error.to_string().contains("runtime exited"));
+        }
+    }
+
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
@@ -723,7 +766,10 @@ mod tests {
             }
             state.send_modify(|state| state.quiescing = true);
             assert!(!state.send_if_modified(ServiceState::begin_start));
-            assert_eq!(state.borrow().stop_rpc_completed, !start_first);
+            assert_eq!(
+                matches!(state.borrow().stop_rpc_result, Some(Ok(()))),
+                !start_first
+            );
         }
     }
 

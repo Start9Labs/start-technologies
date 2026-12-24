@@ -101,38 +101,36 @@ async fn service_actor_loop<'a>(
     seed: &'a Arc<ServiceActorSeed>,
     transition: &mut Option<Transition<'a>>,
 ) -> Result<(), Error> {
-    let entry = watch.peek_and_mark_seen()?;
-    let mut status = entry.as_status_info().de()?;
+    watch.peek_and_mark_seen()?;
     let id = &seed.id;
-    let previous_deadline = status.force_stop_at;
     let delay = seed.ctx.force_stop_delay;
-    status.sync_force_stop_deadline(chrono::Utc::now(), delay);
-    if status.force_stop_at != previous_deadline {
-        seed.ctx
-            .db
-            .mutate(|db| {
-                db.as_public_mut()
-                    .as_package_data_mut()
-                    .as_idx_mut(id)
-                    .or_not_found(id)?
-                    .as_status_info_mut()
-                    .mutate(|status| {
-                        status.sync_force_stop_deadline(chrono::Utc::now(), delay);
-                        Ok(())
-                    })
-            })
-            .await
-            .result?;
-    }
-    let kind = required_transition(
-        &entry,
-        &seed.id,
-        transition.as_ref().map(|task| task.kind),
-        seed.persistent_container
-            .forcing_stop
-            .load(std::sync::atomic::Ordering::SeqCst),
-        &seed.persistent_container.state.borrow(),
-    )?;
+    let current = transition.as_ref().map(|task| task.kind);
+    let forcing_stop = &seed.persistent_container.forcing_stop;
+    let state = seed.persistent_container.state.borrow().clone();
+    let kind = seed
+        .ctx
+        .db
+        .mutate(|db| {
+            let entry = db
+                .as_public_mut()
+                .as_package_data_mut()
+                .as_idx_mut(id)
+                .or_not_found(id)?;
+            let plan = transition_plan(
+                entry,
+                id,
+                current,
+                forcing_stop.load(std::sync::atomic::Ordering::SeqCst),
+                &state,
+            )?;
+            entry.as_status_info_mut().mutate(|status| {
+                status.sync_force_stop_deadline(plan.recoverable_stop, chrono::Utc::now(), delay);
+                Ok(())
+            })?;
+            Ok(plan.kind)
+        })
+        .await
+        .result?;
     let task = transition.take().filter(|task| Some(task.kind) == kind);
     *transition = task.or_else(|| match kind {
         Some(TransitionKind::Starting) => Some(seed.start()),
@@ -143,6 +141,63 @@ async fn service_actor_loop<'a>(
     Ok(())
 }
 
+struct TransitionPlan {
+    kind: Option<TransitionKind>,
+    /// Critical-task-only suspension and active backup work never issue recovery episodes.
+    recoverable_stop: bool,
+}
+
+fn transition_plan(
+    entry: &Model<PackageDataEntry>,
+    id: &PackageId,
+    current: Option<TransitionKind>,
+    forcing_stop: bool,
+    runtime: &ServiceState,
+) -> Result<TransitionPlan, Error> {
+    let status = entry.as_status_info().de()?;
+    let blocked = entry.has_blocking_task(id)?;
+    let next = if runtime.quiescing {
+        (runtime.retirement_error().is_none() && runtime.needs_stop(&status))
+            .then_some(TransitionKind::Stopping)
+    } else if (blocked && status.started.is_some())
+        || (runtime.needs_stop(&status) && status.started.is_none())
+    {
+        Some(TransitionKind::Stopping)
+    } else {
+        match status {
+            StatusInfo {
+                desired: DesiredStatus::Running | DesiredStatus::Restarting { .. },
+                started: None,
+                ..
+            } if !blocked => Some(TransitionKind::Starting),
+            StatusInfo {
+                desired:
+                    DesiredStatus::Stopped
+                    | DesiredStatus::Restarting { .. }
+                    | DesiredStatus::BackingUp { .. }
+                    | DesiredStatus::Updating { .. },
+                started: Some(_),
+                ..
+            } => Some(TransitionKind::Stopping),
+            StatusInfo {
+                desired: DesiredStatus::BackingUp { .. },
+                started: None,
+                ..
+            } => Some(TransitionKind::BackingUp),
+            _ => None,
+        }
+    };
+    Ok(TransitionPlan {
+        kind: current
+            .filter(|kind| !runtime.quiescing || *kind != TransitionKind::Starting)
+            .or(next.filter(|kind| !forcing_stop || *kind == TransitionKind::Stopping)),
+        recoverable_stop: next == Some(TransitionKind::Stopping)
+            && current != Some(TransitionKind::BackingUp)
+            && (runtime.quiescing || status.desired != DesiredStatus::Running),
+    })
+}
+
+#[cfg(test)]
 fn required_transition(
     entry: &Model<PackageDataEntry>,
     id: &PackageId,
@@ -150,47 +205,7 @@ fn required_transition(
     forcing_stop: bool,
     runtime: &ServiceState,
 ) -> Result<Option<TransitionKind>, Error> {
-    if current.is_some() {
-        return Ok(current);
-    }
-
-    let status = entry.as_status_info().de()?;
-    let blocked = entry.has_blocking_task(id)?;
-
-    if runtime.quiescing {
-        return Ok((status.started.is_some() || !runtime.stop_rpc_completed)
-            .then_some(TransitionKind::Stopping));
-    }
-
-    if (blocked && status.started.is_some())
-        || (!runtime.stop_rpc_completed && status.started.is_none())
-    {
-        return Ok(Some(TransitionKind::Stopping));
-    }
-
-    Ok((match status {
-        StatusInfo {
-            desired: DesiredStatus::Running | DesiredStatus::Restarting { .. },
-            started: None,
-            ..
-        } if !blocked => Some(TransitionKind::Starting),
-        StatusInfo {
-            desired:
-                DesiredStatus::Stopped
-                | DesiredStatus::Restarting { .. }
-                | DesiredStatus::BackingUp { .. }
-                | DesiredStatus::Updating { .. },
-            started: Some(_),
-            ..
-        } => Some(TransitionKind::Stopping),
-        StatusInfo {
-            desired: DesiredStatus::BackingUp { .. },
-            started: None,
-            ..
-        } => Some(TransitionKind::BackingUp),
-        _ => None,
-    })
-    .filter(|kind| !forcing_stop || *kind == TransitionKind::Stopping))
+    transition_plan(entry, id, current, forcing_stop, runtime).map(|plan| plan.kind)
 }
 
 #[cfg(test)]
@@ -285,12 +300,12 @@ mod tests {
         ] {
             let entry = entry(desired, false);
             let mut state = ServiceState::new();
-            state.stop_rpc_completed = false;
+            state.stop_rpc_result = None;
             assert_eq!(
                 super::required_transition(&entry, &id, None, false, &state).unwrap(),
                 Some(TransitionKind::Stopping)
             );
-            state.stop_rpc_completed = true;
+            state.stop_rpc_result = Some(Ok(()));
             assert_eq!(
                 super::required_transition(&entry, &id, None, false, &state).unwrap(),
                 expected
@@ -304,12 +319,12 @@ mod tests {
         let entry = entry(DesiredStatus::Running, false);
         let mut state = ServiceState::new();
         state.quiescing = true;
-        state.stop_rpc_completed = false;
+        state.stop_rpc_result = None;
         assert_eq!(
             super::required_transition(&entry, &id, None, false, &state).unwrap(),
             Some(TransitionKind::Stopping)
         );
-        state.stop_rpc_completed = true;
+        state.stop_rpc_result = Some(Ok(()));
         assert_eq!(
             super::required_transition(&entry, &id, None, false, &state).unwrap(),
             None
@@ -323,7 +338,7 @@ mod tests {
     #[test]
     fn never_started_runtime_does_not_need_a_stop_rpc() {
         let state = ServiceState::new();
-        assert!(state.stop_rpc_completed);
+        assert!(matches!(state.stop_rpc_result, Some(Ok(()))));
         let id = "service".parse().unwrap();
         let entry = entry(
             DesiredStatus::Updating {
@@ -391,19 +406,28 @@ mod tests {
             required_transition(&entry, &id, None).unwrap(),
             Some(TransitionKind::Stopping)
         );
+        let plan = transition_plan(&entry, &id, None, false, &ServiceState::new()).unwrap();
         entry
             .as_status_info_mut()
             .mutate(|status| {
-                status.sync_force_stop_deadline(now, delay);
+                status.sync_force_stop_deadline(plan.recoverable_stop, now, delay);
                 Ok(())
             })
             .unwrap();
         assert_eq!(entry.as_status_info().de().unwrap().force_stop_at, None);
         entry.as_status_info_mut().stop().unwrap();
+        let plan = transition_plan(
+            &entry,
+            &id,
+            Some(TransitionKind::Stopping),
+            false,
+            &ServiceState::new(),
+        )
+        .unwrap();
         entry
             .as_status_info_mut()
             .mutate(|status| {
-                status.sync_force_stop_deadline(now, delay);
+                status.sync_force_stop_deadline(plan.recoverable_stop, now, delay);
                 Ok(())
             })
             .unwrap();
@@ -414,6 +438,114 @@ mod tests {
             required_transition(&entry, &id, Some(TransitionKind::Stopping)).unwrap(),
             Some(TransitionKind::Stopping)
         );
+    }
+
+    #[test]
+    fn only_a_retiring_runtime_interrupts_a_start_in_progress() {
+        let id = "service".parse().unwrap();
+        let entry = entry(DesiredStatus::Running, false);
+        for (quiescing, start_admitted, expected) in [
+            (false, true, Some(TransitionKind::Starting)),
+            (true, true, Some(TransitionKind::Stopping)),
+            (true, false, None),
+        ] {
+            let mut state = ServiceState::new();
+            state.quiescing = quiescing;
+            state.stop_rpc_result = (!start_admitted).then_some(Ok(()));
+            assert_eq!(
+                super::required_transition(
+                    &entry,
+                    &id,
+                    Some(TransitionKind::Starting),
+                    false,
+                    &state,
+                )
+                .unwrap(),
+                expected,
+            );
+        }
+    }
+
+    #[test]
+    fn retiring_actor_leaves_stop_failure_for_its_lifecycle_owner() {
+        let id = "service".parse().unwrap();
+        let entry = entry(DesiredStatus::Stopped, true);
+        for quiescing in [false, true] {
+            let mut state = ServiceState::new();
+            state.quiescing = quiescing;
+            let error = Error::new(eyre!("runtime exited"), ErrorKind::Network);
+            assert!(state.finish_stop(Err(error)).is_err());
+            let plan = transition_plan(&entry, &id, None, false, &state).unwrap();
+            assert_eq!(plan.kind, (!quiescing).then_some(TransitionKind::Stopping));
+            assert_eq!(plan.recoverable_stop, !quiescing);
+        }
+    }
+
+    #[test]
+    fn shutdown_episodes_follow_stop_obligations_across_workflows() {
+        let id = "service".parse().unwrap();
+        for desired in [
+            DesiredStatus::Stopped,
+            DesiredStatus::Restarting {
+                restart_again: false,
+            },
+            DesiredStatus::BackingUp {
+                on_complete: StartStop::Start,
+            },
+            DesiredStatus::BackingUp {
+                on_complete: StartStop::Stop,
+            },
+            DesiredStatus::Updating {
+                on_complete: StartStop::Start,
+            },
+            DesiredStatus::Updating {
+                on_complete: StartStop::Stop,
+            },
+        ] {
+            for observed_running in [false, true] {
+                for stop_completed in [false, true] {
+                    let mut state = ServiceState::new();
+                    state.stop_rpc_result = stop_completed.then_some(Ok(()));
+                    let entry = entry(desired, observed_running);
+                    let plan =
+                        transition_plan(&entry, &id, Some(TransitionKind::Stopping), false, &state)
+                            .unwrap();
+                    assert_eq!(plan.recoverable_stop, observed_running || !stop_completed);
+                    assert_eq!(plan.kind, Some(TransitionKind::Stopping));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn server_quiescing_issues_an_episode_without_replacing_run_intent() {
+        let id = "service".parse().unwrap();
+        let entry = entry(DesiredStatus::Running, true);
+        let mut state = ServiceState::new();
+        state.quiescing = true;
+        let plan = transition_plan(&entry, &id, None, false, &state).unwrap();
+        assert!(plan.recoverable_stop);
+        assert_eq!(plan.kind, Some(TransitionKind::Stopping));
+        assert_eq!(
+            entry.as_status_info().de().unwrap().desired,
+            DesiredStatus::Running
+        );
+    }
+
+    #[test]
+    fn stop_episodes_cover_draining_start_but_exclude_active_backup() {
+        let id = "service".parse().unwrap();
+        let entry = entry(DesiredStatus::Stopped, false);
+        let mut state = ServiceState::new();
+        state.stop_rpc_result = None;
+        let starting =
+            transition_plan(&entry, &id, Some(TransitionKind::Starting), false, &state).unwrap();
+        assert!(starting.recoverable_stop);
+        assert_eq!(starting.kind, Some(TransitionKind::Starting));
+        let backup =
+            transition_plan(&entry, &id, Some(TransitionKind::BackingUp), false, &state).unwrap();
+        assert!(!backup.recoverable_stop);
+        assert_eq!(backup.kind, Some(TransitionKind::BackingUp));
     }
 
     #[test]

@@ -168,6 +168,23 @@ impl ServiceEntry {
         }
     }
 
+    /// A failed Stop returns its slot for consuming teardown.
+    async fn retire(
+        &self,
+        ctx: &RpcContext,
+        id: &PackageId,
+        service: OwnedRwLockWriteGuard<Option<ServiceRef>>,
+    ) -> (OwnedRwLockWriteGuard<Option<ServiceRef>>, Result<(), Error>) {
+        let Some(runtime) = service.as_ref() else {
+            return (service, Ok(()));
+        };
+        runtime.request_quiesce();
+        match self.while_stopping(ctx, id, service).await {
+            Ok(service) => (service, Ok(())),
+            Err(error) => (self.service.clone().write_owned().await, Err(error)),
+        }
+    }
+
     async fn finish_backup(
         service: OwnedRwLockWriteGuard<Option<ServiceRef>>,
         completion: impl Future<Output = Result<(), Error>>,
@@ -478,22 +495,11 @@ impl ServiceMap {
         id: &PackageId,
         disposition: LoadDisposition,
     ) -> Result<(), Error> {
-        let mut shutdown_err = Ok(());
         let entry = self.entry(id);
-        let mut service = entry.service.clone().write_owned().await;
-        if let Some(runtime) = service.as_ref() {
-            runtime.request_quiesce();
-            service = match entry.while_stopping(ctx, id, service).await {
-                Ok(service) => service,
-                Err(error) => {
-                    shutdown_err = Err(error);
-                    entry.service.clone().write_owned().await
-                }
-            };
-            if let Some(runtime) = service.take() {
-                let result = runtime.shutdown(None).await;
-                shutdown_err = shutdown_err.and(result);
-            }
+        let service = entry.service.clone().write_owned().await;
+        let (mut service, mut shutdown_err) = entry.retire(ctx, id, service).await;
+        if let Some(runtime) = service.take() {
+            shutdown_err = shutdown_err.and(runtime.shutdown(None).await);
         }
         let load_result = Self::reload_locked(ctx, id, disposition, &mut service).await;
         shutdown_err?;
@@ -986,14 +992,14 @@ impl ServiceMap {
                     let mut service = entry.service.clone().write_owned().await;
                     if let Some(runtime) = service.as_ref() {
                         let ctx = runtime.seed.ctx.clone();
-                        runtime.request_quiesce();
-                        service = entry
-                            .while_stopping(&ctx, &id, service)
-                            .await
-                            .with_ctx(|e| (e.kind, &id))?;
+                        let (retired, stop_result) = entry.retire(&ctx, &id, service).await;
+                        service = retired;
+                        let mut errors = ErrorCollection::new();
+                        errors.handle(stop_result);
                         if let Some(runtime) = service.take() {
-                            runtime.shutdown(None).await.with_ctx(|e| (e.kind, &id))?;
+                            errors.handle(runtime.shutdown(None).await);
                         }
+                        errors.into_result().with_ctx(|e| (e.kind, &id))?;
                     }
                     Ok::<_, Error>(())
                 });

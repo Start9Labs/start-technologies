@@ -167,9 +167,6 @@ pub async fn set_main_status(
             {
                 return Ok(());
             }
-            if status == SetMainStatusStatus::Stopped {
-                s.as_force_stop_at_mut().ser(&None)?;
-            }
             let prev = s.as_started_mut().replace(&match status {
                 SetMainStatusStatus::Running => Some(Utc::now()),
                 SetMainStatusStatus::Stopped => None,

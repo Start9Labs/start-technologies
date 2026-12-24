@@ -26,14 +26,16 @@ pub struct StatusInfo {
 rpc_toolkit::reflect_ts!(StatusInfo);
 impl StatusInfo {
     pub fn can_force_stop(&self, deadline: DateTime<Utc>, now: DateTime<Utc>) -> bool {
-        self.desired == DesiredStatus::Stopped
-            && self.started.is_some()
-            && self.force_stop_at == Some(deadline)
-            && now >= deadline
+        self.force_stop_at == Some(deadline) && now >= deadline
     }
 
-    pub fn sync_force_stop_deadline(&mut self, now: DateTime<Utc>, delay: std::time::Duration) {
-        if self.desired == DesiredStatus::Stopped && self.started.is_some() {
+    pub fn sync_force_stop_deadline(
+        &mut self,
+        stopping: bool,
+        now: DateTime<Utc>,
+        delay: std::time::Duration,
+    ) {
+        if stopping {
             self.force_stop_at.get_or_insert_with(|| {
                 chrono::TimeDelta::from_std(delay)
                     .ok()
@@ -57,7 +59,6 @@ impl Model<StatusInfo> {
         Ok(())
     }
     pub fn started(&mut self) -> Result<(), Error> {
-        self.as_force_stop_at_mut().ser(&None)?;
         self.as_started_mut()
             .map_mutate(|s| Ok(Some(s.unwrap_or_else(|| Utc::now()))))?;
         self.as_desired_mut().map_mutate(|s| Ok(s.started()))?;
@@ -69,7 +70,6 @@ impl Model<StatusInfo> {
         Ok(())
     }
     pub fn stopped(&mut self) -> Result<(), Error> {
-        self.as_force_stop_at_mut().ser(&None)?;
         self.as_started_mut().ser(&None)?;
         self.as_health_mut().ser(&Default::default())?;
         Ok(())
@@ -83,6 +83,7 @@ impl Model<StatusInfo> {
         Ok(())
     }
     pub fn init(&mut self) -> Result<(), Error> {
+        self.as_force_stop_at_mut().ser(&None)?;
         self.stopped()?;
         self.as_desired_mut().map_mutate(|s| {
             Ok(match s {
@@ -241,22 +242,17 @@ mod tests {
         assert!(!status.can_force_stop(deadline, deadline - chrono::TimeDelta::milliseconds(1)));
         assert!(!status.can_force_stop(deadline - chrono::TimeDelta::seconds(1), deadline));
         status.desired = DesiredStatus::Running;
-        assert!(!status.can_force_stop(deadline, deadline));
-        status.desired = DesiredStatus::Restarting {
-            restart_again: false,
-        };
-        assert!(!status.can_force_stop(deadline, deadline));
-        status.desired = DesiredStatus::Stopped;
+        assert!(status.can_force_stop(deadline, deadline));
         status.started = None;
+        assert!(status.can_force_stop(deadline, deadline));
+        status.force_stop_at = None;
         assert!(!status.can_force_stop(deadline, deadline));
     }
 
     #[test]
-    fn force_stop_deadline_clears_on_start_completion_and_cancellation() {
+    fn force_stop_deadline_clears_on_new_intent_and_initialization() {
         for operation in [
             Model::<StatusInfo>::start,
-            Model::<StatusInfo>::started,
-            Model::<StatusInfo>::stopped,
             Model::<StatusInfo>::restart,
             Model::<StatusInfo>::init,
         ] {
@@ -278,20 +274,31 @@ mod tests {
             started: Some(now),
             ..Default::default()
         };
-        status.sync_force_stop_deadline(now, delay);
+        status.sync_force_stop_deadline(true, now, delay);
         let deadline = status.force_stop_at.unwrap();
         assert_eq!(deadline, now + chrono::TimeDelta::seconds(30));
-        status.sync_force_stop_deadline(now + chrono::TimeDelta::seconds(10), delay);
+        status.sync_force_stop_deadline(true, now + chrono::TimeDelta::seconds(10), delay);
         assert_eq!(status.force_stop_at, Some(deadline));
-        status.desired = DesiredStatus::Running;
-        status.sync_force_stop_deadline(now, delay);
+        status.sync_force_stop_deadline(false, now, delay);
         assert_eq!(status.force_stop_at, None);
-        status.desired = DesiredStatus::Stopped;
-        status.sync_force_stop_deadline(now + chrono::TimeDelta::seconds(20), delay);
+        status.sync_force_stop_deadline(true, now + chrono::TimeDelta::seconds(20), delay);
         assert_ne!(status.force_stop_at, Some(deadline));
-        status.started = None;
-        status.sync_force_stop_deadline(now, delay);
+        status.sync_force_stop_deadline(false, now, delay);
         assert_eq!(status.force_stop_at, None);
+    }
+
+    #[test]
+    fn observed_main_status_preserves_the_shutdown_episode() {
+        for operation in [Model::<StatusInfo>::started, Model::<StatusInfo>::stopped] {
+            let deadline = Utc::now();
+            let mut status = Model::new(&StatusInfo {
+                force_stop_at: Some(deadline),
+                ..Default::default()
+            })
+            .unwrap();
+            operation(&mut status).unwrap();
+            assert_eq!(status.de().unwrap().force_stop_at, Some(deadline));
+        }
     }
 
     #[test]
