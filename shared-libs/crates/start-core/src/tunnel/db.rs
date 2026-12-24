@@ -111,7 +111,9 @@ impl Model<TunnelDatabase> {
                             !pool.is_empty()
                         });
                         dropped_fallbacks.extend(
-                            fallback.remove_absent(&keep_targets).map(|target| (k.address, target)),
+                            fallback
+                                .remove_absent(&keep_targets)
+                                .map(|target| (k.address, target)),
                         );
                         !routes.is_empty() || !fallback.is_empty()
                     }
@@ -224,7 +226,8 @@ impl SniPool {
     /// Rekeying cannot authorize new cross-subnet sharing for an automatic backend.
     pub(super) fn admits_rekey(&self, incoming: &Self, subnets: &[Ipv4Net]) -> bool {
         let admits = |held: &Self, moved: &Self| {
-            moved.0
+            moved
+                .0
                 .iter()
                 .filter(|(_, backend)| backend.auto)
                 .all(|(&device, _)| held.admits_automatic(device, subnets))

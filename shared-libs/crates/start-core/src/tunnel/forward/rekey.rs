@@ -23,9 +23,8 @@ pub(in crate::tunnel) fn plan_forward_rekey(
     let mut dnat_leases = BTreeMap::new();
     let mut pools = Vec::new();
     for (source, entry) in &old.0 {
-        let destination = |device| {
-            SocketAddrV4::new(wan_for(device).unwrap_or(*source.ip()), source.port())
-        };
+        let destination =
+            |device| SocketAddrV4::new(wan_for(device).unwrap_or(*source.ip()), source.port());
         if let PortForward::Dnat { target, auto, .. } = entry {
             let key = ForwardAddress::new(destination(*target.ip()), source.transport.clone());
             dnat_leases.insert(key.clone(), auto.then(|| source.clone()));

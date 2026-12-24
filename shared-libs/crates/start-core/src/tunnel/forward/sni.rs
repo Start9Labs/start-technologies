@@ -1436,7 +1436,7 @@ mod tests {
     async fn rollback_restores_only_the_selected_fallback_backend() {
         let demux = SniDemux::new();
         let ip = Ipv4Addr::LOCALHOST;
-        let port = 0;
+        let port = free_port();
         let original = "10.59.0.2:443".parse().unwrap();
         let other = "10.59.0.3:8443".parse().unwrap();
         demux.join_fallback(ip, port, original).unwrap();

@@ -646,7 +646,10 @@ impl TunnelContext {
         auto_only: bool,
     ) {
         let _guard = self.forward_write_lock.lock().await;
-        let hostnames: Vec<_> = hostnames.iter().map(|host| canonical_hostname(host)).collect();
+        let hostnames: Vec<_> = hostnames
+            .iter()
+            .map(|host| canonical_hostname(host))
+            .collect();
         self.remove_sni_routes_locked(source, target, &hostnames, auto_only)
             .await;
     }
@@ -668,7 +671,9 @@ impl TunnelContext {
                     };
                     let mut removed = Vec::new();
                     for hostname in hostnames {
-                        let Some(pool) = routes.get_mut(hostname) else { continue };
+                        let Some(pool) = routes.get_mut(hostname) else {
+                            continue;
+                        };
                         let owned = pool
                             .get(target.ip())
                             .is_some_and(|backend| !auto_only || backend.auto);
@@ -694,10 +699,7 @@ impl TunnelContext {
         self.sni
             .unregister(*source.ip(), source.port(), &removed, target);
         for hostname in removed {
-            lease::forget(
-                self,
-                &LeaseKey::sni(source, Some(&hostname), *target.ip()),
-            );
+            lease::forget(self, &LeaseKey::sni(source, Some(&hostname), *target.ip()));
         }
     }
 
@@ -718,7 +720,10 @@ impl TunnelContext {
         } else {
             label
         };
-        let hostnames: Vec<_> = hostnames.iter().map(|host| canonical_hostname(host)).collect();
+        let hostnames: Vec<_> = hostnames
+            .iter()
+            .map(|host| canonical_hostname(host))
+            .collect();
         let err_code = AtomicU8::new(RESULT_NO_RESOURCES);
         let persisted = self
             .db
@@ -833,10 +838,7 @@ impl TunnelContext {
             });
             if let Some(exp) = carried {
                 self.leases.mutate(|l| {
-                    l.insert(
-                        LeaseKey::sni(source, None, *dnat_target.ip()),
-                        exp,
-                    );
+                    l.insert(LeaseKey::sni(source, None, *dnat_target.ip()), exp);
                 });
             }
         }

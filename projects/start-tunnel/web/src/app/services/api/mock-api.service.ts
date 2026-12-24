@@ -322,7 +322,8 @@ export class MockApiService extends ApiService {
           delete entry.routes[hostname]
         }
         if (
-          Object.keys(entry.routes).length || Object.keys(entry.fallback).length
+          Object.keys(entry.routes).length ||
+          Object.keys(entry.fallback).length
         ) {
           this.replaceForward(source, entry)
           return null

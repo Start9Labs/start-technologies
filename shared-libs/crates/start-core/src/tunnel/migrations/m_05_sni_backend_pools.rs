@@ -34,7 +34,9 @@ impl TunnelMigration for SniBackendPools {
     }
 }
 
-fn migrate_routes(routes: &InOMap) -> Result<InOMap, Error> {
+fn migrate_routes(
+    routes: &InOMap<InternedString, Value>,
+) -> Result<InOMap<InternedString, Value>, Error> {
     let mut ordered: Vec<_> = routes.iter().collect();
     ordered.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
     let mut canonical = InOMap::new();

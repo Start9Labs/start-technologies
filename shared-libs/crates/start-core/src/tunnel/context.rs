@@ -493,10 +493,7 @@ impl TunnelContext {
 
     pub(super) async fn remove_clients_and_forwards(
         &self,
-        edit: impl FnOnce(&mut Model<TunnelDatabase>) -> Result<(), Error>
-        + UnwindSafe
-        + Send
-        + 'static,
+        edit: impl FnOnce(&mut Model<TunnelDatabase>) -> Result<(), Error> + UnwindSafe + Send + 'static,
     ) -> Result<(), Error> {
         let ctx = self.clone();
         tokio::spawn(async move {

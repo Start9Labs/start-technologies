@@ -1864,7 +1864,9 @@ async fn set_forward_enabled_at(
                         std::slice::from_ref(host),
                         target,
                     ),
-                    None => ctx.sni.unregister_fallback(*source.ip(), source.port(), target),
+                    None => ctx
+                        .sni
+                        .unregister_fallback(*source.ip(), source.port(), target),
                 }
             }
         }
@@ -1893,11 +1895,14 @@ async fn enable_sni_pool(
                     target,
                     None,
                 ),
-                None => ctx.sni.join_fallback_transaction(*source.ip(), source.port(), target),
+                None => ctx
+                    .sni
+                    .join_fallback_transaction(*source.ip(), source.port(), target),
             };
-            registrations.push(registration.map_err(|code| {
-                sni_demux_error(source.address, host.as_deref(), code)
-            })?);
+            registrations.push(
+                registration
+                    .map_err(|code| sni_demux_error(source.address, host.as_deref(), code))?,
+            );
         }
         ctx.db
             .mutate(|db| update_forward_enabled(db, source.clone(), true, Some(selection)))

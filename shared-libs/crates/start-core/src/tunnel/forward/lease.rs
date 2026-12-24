@@ -113,7 +113,9 @@ pub(in crate::tunnel) fn rekey_v4(leases: &mut Leases, mut sources: BTreeMap<Lea
             if matches!(key, LeaseKey::Pinhole(_)) {
                 Some((key, expiry))
             } else {
-                sources.remove(&key).map(|destination| (destination, expiry))
+                sources
+                    .remove(&key)
+                    .map(|destination| (destination, expiry))
             }
         })
         .collect();
