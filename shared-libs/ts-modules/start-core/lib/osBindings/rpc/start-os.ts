@@ -136,6 +136,7 @@ export type BackupTargetIdInput = z.input<typeof schemas.BackupTargetId>
 export type BasicCredential = z.output<typeof schemas.BasicCredential>
 export type CapabilityVerdict = z.output<typeof schemas.CapabilityVerdict>
 export type Celsius = z.output<typeof schemas.Celsius>
+export type CertificatePurpose = z.output<typeof schemas.CertificatePurpose>
 export type CheckPortRes = z.output<typeof schemas.CheckPortRes>
 
 /**
@@ -247,6 +248,7 @@ export type ModifyNotificationBeforeParamsInput = z.input<
 export type ModifyNotificationParamsInput = z.input<
   typeof schemas.ModifyNotificationParams
 >
+export type MokEnrollment = z.output<typeof schemas.MokEnrollment>
 
 /**
  * JSON Patch 'move' operation representation
@@ -344,6 +346,12 @@ export type SetServerHostnameParamsInput = z.input<
 export type SetWifiEnabledParamsInput = z.input<
   typeof schemas.SetWifiEnabledParams
 >
+
+/**
+ * Persisted setup intent, independent of firmware enrollment and effective protection.
+ * Pausing precedes native withdrawal; Paused retains signing, administrator and DEFAULT authority.
+ */
+export type SetupState = z.output<typeof schemas.SetupState>
 export type SharedVolumeAvailability = z.output<
   typeof schemas.SharedVolumeAvailability
 >
@@ -447,6 +455,7 @@ export type AuthKeys = z.output<typeof schemas.AuthKeys>
 export type CancelInstallParamsInput = z.input<
   typeof schemas.CancelInstallParams
 >
+export type CertificateProgress = z.output<typeof schemas.CertificateProgress>
 export type CheckChallengeParamsInput = z.input<
   typeof schemas.CheckChallengeParams
 >
@@ -646,6 +655,7 @@ export type BackupReport = z.output<typeof schemas.BackupReport>
  * A registered backup destination and its last source observation.
  */
 export type BackupTarget = z.output<typeof schemas.BackupTarget>
+export type BeginEnableParamsInput = z.input<typeof schemas.BeginEnableParams>
 export type CompatibleAlpnInfo = z.output<typeof schemas.CompatibleAlpnInfo>
 
 /**
@@ -656,6 +666,13 @@ export type CreateSharedVolumeParamsInput = z.input<
   typeof schemas.CreateSharedVolumeParams
 >
 export type DumpParamsInput = z.input<typeof schemas.DumpParams>
+
+/**
+ * Firmware enrollment observation, not proof of active disk protection.
+ */
+export type FdeEnrollmentProgress = z.output<
+  typeof schemas.FdeEnrollmentProgress
+>
 export type HardwareInfo = z.output<typeof schemas.HardwareInfo>
 export type HostAddress = z.output<typeof schemas.HostAddress>
 export type HostnameInfo = z.output<typeof schemas.HostnameInfo>
@@ -679,6 +696,7 @@ export type NutConfigInput = z.input<typeof schemas.NutConfig>
  * Representation of JSON Patch (list of patch operations)
  */
 export type Patch = z.output<typeof schemas.Patch>
+export type PauseParamsInput = z.input<typeof schemas.PauseParams>
 export type Progress = z.output<typeof schemas.Progress>
 export type ProxyOptions = z.output<typeof schemas.ProxyOptions>
 export type ResetPasswordParamsInput = z.input<
@@ -724,6 +742,11 @@ export type DeviceInfo = z.output<typeof schemas.DeviceInfo>
  * Database-generated patches contain only add, remove and replace operations.
  */
 export type DiffPatch = z.output<typeof schemas.DiffPatch>
+
+/**
+ * Setup intent and firmware observations never imply active disk protection.
+ */
+export type EnableStatus = z.output<typeof schemas.EnableStatus>
 export type Metrics = z.output<typeof schemas.Metrics>
 export type NetworkGatewayInfo = z.output<typeof schemas.NetworkGatewayInfo>
 

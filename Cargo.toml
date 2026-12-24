@@ -28,6 +28,9 @@ members = [
 ]
 resolver = "3"
 
+[patch.crates-io]
+serde_json = { git = "https://github.com/helix-red/json", rev = "8d420dff84a2e24f272881147f26a28fc112673f" }
+
 [profile.test]
 opt-level = 3
 

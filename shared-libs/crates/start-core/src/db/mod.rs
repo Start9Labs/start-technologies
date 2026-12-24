@@ -1,6 +1,8 @@
 pub mod model;
 pub mod prelude;
 
+pub(crate) const DATABASE_NAME: &str = "embassy.db";
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;

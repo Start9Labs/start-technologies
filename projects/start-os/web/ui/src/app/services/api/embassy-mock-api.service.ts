@@ -169,12 +169,59 @@ export class MockApiService extends ApiService implements StartupApiService {
     return (this.history ??= structuredClone(Mock.BackupHistory))
   }
 
+  private fdeStatus: Result<'server.fde.status'> = {
+    supportedPlatform: true,
+    enableRequested: false,
+    setupState: null,
+    memoryRestricted: false,
+    protectionActive: false,
+    progress: null,
+  }
+
+  private beginFde(
+    params: Params<'server.fde.begin-enable'>,
+  ): Result<'server.fde.begin-enable'> {
+    if (!params.password || !params.acknowledgedOffline)
+      throw new Error(this.i18n.transform('Invalid password'))
+    const progress = {
+      firmwareEnrolled: false,
+      approvalCode: 'EXAMPLE-FIRMWARE',
+      certificates: [],
+    }
+    this.fdeStatus = {
+      ...this.fdeStatus,
+      enableRequested: true,
+      setupState: 'enabling',
+      memoryRestricted: true,
+      progress,
+    }
+    return structuredClone(progress)
+  }
+
   private readonly pushSubscriptions = new Map<
     string,
     Params<'notification.push.subscribe'>
   >()
   sequence = 1
   private readonly handlers: RpcHandlers<Api> = {
+    'server.fde.status': async () => structuredClone(this.fdeStatus),
+    'server.fde.begin-enable': async params => this.beginFde(params),
+    'server.fde.resume': async params => this.beginFde(params),
+    'server.fde.pause': async params => {
+      if (!params.password)
+        throw new Error(this.i18n.transform('Invalid password'))
+      if (this.fdeStatus.enableRequested) {
+        this.fdeStatus = {
+          ...this.fdeStatus,
+          setupState: 'paused',
+          progress: this.fdeStatus.progress && {
+            ...this.fdeStatus.progress,
+            approvalCode: null,
+          },
+        }
+      }
+      return null
+    },
     'server.set-nut': params => this.setNut(params),
     'server.nut-status': params => this.getNutStatus(params),
     'server.nut-list-ups': async () => {
