@@ -32,7 +32,7 @@ type PortKey = (Ipv4Addr, u16);
 const CLIENTHELLO_CAP: usize = 16384;
 const CLIENTHELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
-/// How long a backend has to accept before the next one in the pool is tried.
+/// Connect deadline when a route has multiple backends.
 const BACKEND_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -885,7 +885,7 @@ async fn handle_conn(
     }
 }
 
-/// Relays to the first backend that accepts within [`BACKEND_CONNECT_TIMEOUT`].
+/// Relays to the first backend that connects.
 async fn relay(
     mut conn: TcpStream,
     client_hello: &[u8],
@@ -895,12 +895,13 @@ async fn relay(
 ) {
     let mut upstream = None;
     for &target in targets {
-        match timeout(
-            BACKEND_CONNECT_TIMEOUT,
-            connect_backend(peer, target, local_prefix),
-        )
-        .await
-        {
+        let connect = connect_backend(peer, target, local_prefix);
+        let attempt = if targets.len() > 1 {
+            timeout(BACKEND_CONNECT_TIMEOUT, connect).await
+        } else {
+            Ok(connect.await)
+        };
+        match attempt {
             Ok(Ok(stream)) => {
                 upstream = Some(stream);
                 break;
@@ -1778,6 +1779,31 @@ mod tests {
         let before = events.peek(|e| e.len());
         demux.rekey_ipv4(new_ip);
         assert_eq!(events.peek(|e| e.len()), before);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_single_backend_is_not_subject_to_the_failover_deadline() {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let (client, accepted) = tokio::join!(
+            TcpStream::connect(listener.local_addr().unwrap()),
+            listener.accept(),
+        );
+        let _client = client.unwrap();
+        let (conn, _) = accepted.unwrap();
+        let peer = "127.0.0.1:5000".parse().unwrap();
+        let target = "127.0.0.2:443".parse().unwrap();
+        let resolver: LocalPrefix = Arc::new(|_| Box::pin(std::future::pending()));
+
+        assert!(
+            timeout(
+                BACKEND_CONNECT_TIMEOUT * 2,
+                relay(conn, &[], peer, &[target], &Some(resolver)),
+            )
+            .await
+            .is_err()
+        );
     }
 
     #[tokio::test]

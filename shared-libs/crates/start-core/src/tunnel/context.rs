@@ -738,39 +738,23 @@ impl TunnelContext {
             assigned_wan_for(&subnets, device).or(default_wan)
         });
 
-        let old_dnat: BTreeSet<ForwardAddress> = old
-            .0
-            .iter()
-            .filter_map(|(src, e)| matches!(e, PortForward::Dnat { .. }).then_some(src.clone()))
-            .collect();
-        let new_dnat: BTreeMap<ForwardAddress, (SocketAddrV4, u16, bool)> = rekey
+        let enabled_dnat: BTreeMap<_, _> = rekey
             .forwards
             .0
             .iter()
             .filter_map(|(src, e)| match e {
                 PortForward::Dnat {
                     target,
-                    enabled,
+                    enabled: true,
                     count,
                     ..
-                } => Some((src.clone(), (*target, *count, *enabled))),
+                } => Some((src.clone(), (*target, *count))),
                 _ => None,
             })
             .collect();
-        for src in &old_dnat {
-            if !new_dnat.contains_key(src) {
-                if let Some(rc) = self.active_forwards.mutate(|m| m.remove(src)) {
-                    drop(rc);
-                }
-            }
-        }
-        for (src, (target, count, enabled)) in &new_dnat {
-            if !enabled {
-                continue;
-            }
-            if self.active_forwards.peek(|m| m.contains_key(src)) {
-                continue;
-            }
+        self.active_forwards
+            .mutate(|active| active.retain(|source, _| enabled_dnat.contains_key(source)));
+        for (src, (target, count)) in &enabled_dnat {
             let prefix = crate::tunnel::forward::igd::prefix_for(self, target.ip()).await;
             let rc = self
                 .forward
@@ -1115,6 +1099,58 @@ mod tests {
 
         let colliding = isolation_subnets("2001:db8:abcd::a3b:0/120", "10.59.1.2");
         assert!(intra_subnet_rules(&colliding).1.is_empty());
+    }
+
+    #[tokio::test]
+    async fn rekey_retires_a_live_rule_if_its_replacement_is_disabled() {
+        use crate::tunnel::wg::{WgClientKind, WgConfig, WgSubnetClients, WgSubnetConfig};
+
+        let stay: SocketAddrV4 = "192.0.2.1:443".parse().unwrap();
+        let moved: SocketAddrV4 = "192.0.2.2:443".parse().unwrap();
+        let active = SocketAddrV4::new([10, 59, 0, 2].into(), 443);
+        let disabled = SocketAddrV4::new([10, 59, 0, 3].into(), 8443);
+        let mut db = TunnelDatabase::default();
+        db.wg.subnets.0.insert(
+            "10.59.0.1/24".parse().unwrap(),
+            WgSubnetConfig {
+                wan_ip: Some(*stay.ip()),
+                clients: WgSubnetClients(BTreeMap::from([
+                    (
+                        *active.ip(),
+                        WgConfig::generate("Active".into(), WgClientKind::Server),
+                    ),
+                    (
+                        *disabled.ip(),
+                        WgConfig::generate("Disabled".into(), WgClientKind::Server),
+                    ),
+                ])),
+                ..Default::default()
+            },
+        );
+        let dnat = |target, enabled| PortForward::Dnat {
+            target,
+            enabled,
+            label: None,
+            count: 1,
+            auto: false,
+        };
+        let source = ForwardAddress::from(stay);
+        db.port_forwards.0.extend([
+            (source.clone(), dnat(active, true)),
+            (moved.into(), dnat(disabled, false)),
+        ]);
+        let (_dir, ctx) = TunnelContext::for_test(db).await;
+        let owner = Arc::new(());
+        let live = Arc::downgrade(&owner);
+        ctx.active_forwards.mutate(|active| {
+            active.insert(source.clone(), owner);
+        });
+
+        ctx.resync_forward_keys().await.unwrap();
+
+        assert!(live.upgrade().is_none());
+        let forwards = ctx.db.peek().await.as_port_forwards().de().unwrap();
+        assert_eq!(forwards.0[&source], dnat(disabled, false));
     }
 
     #[tokio::test]
