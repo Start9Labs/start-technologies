@@ -1048,7 +1048,8 @@ fn dhcpv4_name_observations(
 type Bridges = HashMap<String, String>;
 
 /// An unleased name cannot use an address held by a live lease.
-/// A remembered DHCP hostname stays on its lease profile.
+/// A remembered DHCP hostname stays on its lease profile. A device that never
+/// leased keeps every reservation unless its learned profile has one.
 fn unleased_addrs(
     snapshot: &NetSnapshot,
     leased_addrs: &HashSet<Ipv4Addr>,
@@ -1096,16 +1097,19 @@ fn unleased_addrs(
     if let Some((ip, _)) = seen {
         return vec![ip];
     }
-    reserved
+    let (expected, other): (Vec<_>, Vec<_>) = reserved
         .iter()
-        .copied()
-        .filter(|ip| {
-            available_profile(*ip).is_some_and(|p| match bridge {
-                Some(bridge) => p.device == bridge,
-                None => last.is_none() || on_last(p),
-            })
-        })
-        .collect()
+        .filter_map(|&ip| Some((ip, available_profile(ip)?)))
+        .partition(|(_, p)| match bridge {
+            Some(bridge) => p.device == bridge,
+            None => on_last(p),
+        });
+    let ips = if expected.is_empty() && last.is_none() {
+        other
+    } else {
+        expected
+    };
+    ips.into_iter().map(|(ip, _)| ip).collect()
 }
 
 /// An addressless name still claims its remembered lease profile.
@@ -4342,6 +4346,26 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad
             rendered_on_bridges(&snapshot, &reach, &remembered, &seen, &on_guest)[2],
             "192.168.1.60 nas.lan\n"
         );
+    }
+
+    #[test]
+    fn a_device_that_never_leased_keeps_a_reservation_off_its_learned_profile() {
+        let (mut snapshot, reach, _) = reboot_fixture();
+        snapshot.named.insert(REBOOTED.into(), "switch".into());
+        let own = [192, 168, 101, 60].into();
+        snapshot.reserved.insert(REBOOTED.into(), vec![own]);
+        let mut seen = [neighbor(REBOOTED, own, "br-lan.101")];
+        seen[0].state = "STALE".into();
+        let on_lan = Bridges::from([(REBOOTED.into(), "br-lan.1".into())]);
+        let served = |snapshot: &NetSnapshot| {
+            rendered_on_bridges(snapshot, &reach, &HashMap::new(), &seen, &on_lan)[2].clone()
+        };
+        assert_eq!(served(&snapshot), "192.168.101.60 switch.lan\n");
+        let on_learned = [192, 168, 1, 60].into();
+        snapshot
+            .reserved
+            .insert(REBOOTED.into(), vec![own, on_learned]);
+        assert_eq!(served(&snapshot), "192.168.1.60 switch.lan\n");
     }
 
     #[test]
