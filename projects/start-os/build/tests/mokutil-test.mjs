@@ -290,6 +290,10 @@ test(
 )
 for (const [namespace, name] of [
   [
+    'fde::enrollment::tests',
+    'native_public_observation_keeps_pending_requests_and_authentication_unchanged',
+  ],
+  [
     'fde::enrollment::pause::tests',
     'native_application_pause_recovers_before_journal_with_current_credentials',
   ],

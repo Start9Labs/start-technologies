@@ -356,15 +356,6 @@ export const EchoParams: z.ZodObject<{ message: z.ZodString }> =
   /* @__PURE__ */ object({ message: z.string() }).meta({
     id: 'EchoParams',
   })
-export const EnableStatus: z.ZodObject<{
-  supportedPlatform: z.ZodBoolean
-  enableRequested: z.ZodBoolean
-}> = /* @__PURE__ */ object({
-  supportedPlatform: z.boolean(),
-  enableRequested: z.boolean(),
-}).meta({
-  id: 'EnableStatus',
-})
 export const EncryptedWire: z.ZodObject<{ encrypted: z.ZodUnknown }> =
   /* @__PURE__ */ object({ encrypted: z.unknown() }).meta({
     id: 'EncryptedWire',
@@ -1236,6 +1227,20 @@ export const SetWifiEnabledParams: z.ZodObject<{ enabled: z.ZodBoolean }> =
   /* @__PURE__ */ object({ enabled: z.boolean() }).meta({
     id: 'SetWifiEnabledParams',
   })
+
+/**
+ * Persisted setup intent, independent of firmware enrollment and effective protection.
+ * Pausing precedes native withdrawal; Paused retains signing, administrator and DEFAULT authority.
+ */
+export const SetupState: z.ZodEnum<{
+  enabling: 'enabling'
+  pausing: 'pausing'
+  paused: 'paused'
+}> = /* @__PURE__ */ z.enum(['enabling', 'pausing', 'paused']).meta({
+  id: 'SetupState',
+  description:
+    'Persisted setup intent, independent of firmware enrollment and effective protection.\nPausing precedes native withdrawal; Paused retains signing, administrator and DEFAULT authority.',
+})
 export const SharedVolumeAvailability: z.ZodEnum<{
   unknown: 'unknown'
   available: 'available'
@@ -4243,6 +4248,10 @@ export const Patch: z.ZodArray<typeof PatchOperation> = /* @__PURE__ */ z
     id: 'Patch',
     description: 'Representation of JSON Patch (list of patch operations)',
   })
+export const PauseParams: z.ZodObject<{ password: typeof PasswordType }> =
+  /* @__PURE__ */ object({ password: PasswordType }).meta({
+    id: 'PauseParams',
+  })
 export const Progress: z.ZodUnion<
   readonly [
     z.ZodNull,
@@ -4948,6 +4957,40 @@ export const DiffPatch: typeof Patch = /* @__PURE__ */ Patch.meta({
   id: 'DiffPatch',
   description:
     'Database-generated patches contain only add, remove and replace operations.',
+})
+
+/**
+ * Setup intent and firmware observations never imply active disk protection.
+ */
+export const EnableStatus: z.ZodObject<{
+  supportedPlatform: z.ZodBoolean
+  enableRequested: z.ZodBoolean
+  setupState: z.ZodDefault<z.ZodNullable<typeof SetupState>>
+  memoryRestricted: z.ZodBoolean
+  protectionActive: z.ZodBoolean
+  /**
+   * None when no enrollment exists or its firmware observation failed.
+   */
+  progress: z.ZodDefault<z.ZodNullable<typeof FdeEnrollmentProgress>>
+}> = /* @__PURE__ */ object({
+  supportedPlatform: z.boolean(),
+  enableRequested: z.boolean(),
+  setupState: SetupState.nullable().default(() => null),
+  memoryRestricted: z.boolean(),
+  protectionActive: z.boolean(),
+  /**
+   * None when no enrollment exists or its firmware observation failed.
+   */
+  progress: FdeEnrollmentProgress.nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'None when no enrollment exists or its firmware observation failed.',
+    }),
+}).meta({
+  id: 'EnableStatus',
+  description:
+    'Setup intent and firmware observations never imply active disk protection.',
 })
 export const Metrics: z.ZodObject<{
   general: typeof MetricsGeneral
@@ -6398,8 +6441,26 @@ export const Api = {
               _ITEM: /* @__PURE__ */ z.never(),
               _FINAL: /* @__PURE__ */ z.null(),
             },
+            pause: {
+              _PARAMS: /* @__PURE__ */ PauseParams,
+              _RETURN: /* @__PURE__ */ z.null(),
+              _ITEM: /* @__PURE__ */ z.never(),
+              _FINAL: /* @__PURE__ */ z.null(),
+            },
+            resume: {
+              _PARAMS: /* @__PURE__ */ BeginEnableParams,
+              _RETURN: /* @__PURE__ */ FdeEnrollmentProgress,
+              _ITEM: /* @__PURE__ */ z.never(),
+              _FINAL: /* @__PURE__ */ z.null(),
+            },
             status: {
-              _PARAMS: /* @__PURE__ */ empty,
+              _PARAMS: /* @__PURE__ */ z.intersection(
+                z.intersection(
+                  object({ format: IoFormat.nullable().default(() => null) }),
+                  empty,
+                ),
+                empty,
+              ),
               _RETURN: /* @__PURE__ */ EnableStatus,
               _ITEM: /* @__PURE__ */ z.never(),
               _FINAL: /* @__PURE__ */ z.null(),

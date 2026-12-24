@@ -36,6 +36,7 @@ boundary(
     'EmptyPipe',
     'MARKDOWN',
     'CopyService',
+    'MokEnrollmentSteps',
     'DialogService',
     'DocsLinkDirective',
     'ErrorService',
@@ -5860,4 +5861,100 @@ test('patch cache discards its snapshot after a failed write and clears on deman
     id: 0,
     value: {},
   })
+})
+
+const { default: FdePage } =
+  await import('../src/app/routes/portal/routes/system/routes/fde/index.ts')
+
+function fdePage(setupState, operation = async () => {}) {
+  const calls = []
+  const page = Object.create(FdePage.prototype)
+  page.form = new FormBuilder().nonNullable.group({
+    password: ['', Validators.required],
+    acknowledgedOffline: [false, Validators.requiredTrue],
+  })
+  page.status = {
+    value: () => ({
+      supportedPlatform: true,
+      enableRequested: setupState !== null,
+      setupState,
+    }),
+    reload: () => calls.push('reload'),
+  }
+  page.api = {
+    rpc: {
+      server: {
+        fde: Object.fromEntries(
+          ['beginEnable', 'resume', 'pause'].map(name => [
+            name,
+            async params => {
+              calls.push({ name, params })
+              await operation()
+            },
+          ]),
+        ),
+      },
+    },
+  }
+  page.tasks = {
+    run: async task => {
+      try {
+        await task()
+        return true
+      } catch {
+        return false
+      }
+    },
+  }
+  return { page, calls }
+}
+
+test('FDE begin and resume require acknowledgment and preserve password whitespace', async () => {
+  for (const state of [null, 'enabling', 'paused']) {
+    const { page, calls } = fdePage(state)
+    page.form.controls.password.setValue('  current password  ')
+    await page.begin()
+    assert.deepEqual(calls, [])
+    page.form.controls.acknowledgedOffline.setValue(true)
+    await page.begin()
+    assert.deepEqual(calls, [
+      {
+        name: state === null ? 'beginEnable' : 'resume',
+        params: { password: '  current password  ', acknowledgedOffline: true },
+      },
+      'reload',
+    ])
+    assert.equal(page.form.getRawValue().password, '')
+    assert.equal(page.form.getRawValue().acknowledgedOffline, false)
+  }
+  const { page, calls } = fdePage('pausing')
+  page.form.setValue({ password: 'current', acknowledgedOffline: true })
+  await page.begin()
+  assert.deepEqual(calls, [])
+})
+
+test('FDE pause needs a fresh password but no resume acknowledgment', async () => {
+  const { page, calls } = fdePage('pausing')
+  await page.pause()
+  assert.deepEqual(calls, [])
+  page.form.controls.password.setValue('  current password  ')
+  await page.pause()
+  assert.deepEqual(calls, [
+    { name: 'pause', params: { password: '  current password  ' } },
+    'reload',
+  ])
+  assert.equal(page.form.getRawValue().password, '')
+})
+
+test('FDE mutation failure reloads persisted intent and clears the submitted credential', async () => {
+  for (const method of ['begin', 'pause']) {
+    const { page, calls } = fdePage('enabling', async () => {
+      throw new Error('operation interrupted after intent')
+    })
+    page.form.setValue({ password: 'current', acknowledgedOffline: true })
+    await page[method]()
+    assert.equal(calls.at(-1), 'reload')
+    assert.equal(page.form.getRawValue().password, '')
+    assert.equal(page.form.getRawValue().acknowledgedOffline, false)
+  }
 })

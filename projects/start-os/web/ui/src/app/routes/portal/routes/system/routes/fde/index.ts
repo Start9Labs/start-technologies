@@ -1,4 +1,4 @@
-import { Component, inject, resource, signal } from '@angular/core'
+import { Component, inject, resource } from '@angular/core'
 import { toSignal } from '@angular/core/rxjs-interop'
 import {
   NonNullableFormBuilder,
@@ -57,43 +57,87 @@ type Certificate = Enrollment['certificates'][number]
         {{ 'Try again' | i18n }}
       </button>
     } @else if (status.hasValue()) {
-      @if (status.value().supportedPlatform) {
+      @let current = status.value();
+      @if (!current.protectionActive) {
+        <div tuiNotification appearance="warning">
+          {{ 'Disk protection is inactive.' | i18n }}
+        </div>
+      }
+      @switch (current.setupState) {
+        @case ('enabling') {
+          <p>{{ 'Setup is in progress.' | i18n }}</p>
+        }
+        @case ('pausing') {
+          <p>
+            {{
+              'Setup pause is pending. Retry pausing with your current password.'
+                | i18n
+            }}
+          </p>
+        }
+        @case ('paused') {
+          <p>{{ 'Setup is paused.' | i18n }}</p>
+        }
+      }
+      @if (current.memoryRestricted) {
+        <p>
+          {{
+            'ZRAM remains disabled and secret-memory restrictions remain in effect while signing or recovery authorities are retained.'
+              | i18n
+          }}
+        </p>
+      }
+      @if (current.enableRequested && !current.progress) {
+        <div tuiNotification appearance="warning">
+          {{
+            'Firmware status could not be read. You can still pause setup.'
+              | i18n
+          }}
+        </div>
+        <button tuiButton type="button" (click)="status.reload()">
+          {{ 'Try again' | i18n }}
+        </button>
+      }
+      @if (current.supportedPlatform) {
         <div tuiNotification appearance="warning" role="alert">
           {{
             'After every restart, your server and its services will remain offline until you unlock it with your password.'
               | i18n
           }}
         </div>
-        @if (progress(); as progress) {
-          <section tuiForm="m">
-            <h4>{{ 'Firmware enrollment' | i18n }}</h4>
-            <div tuiNotification appearance="info">
+      }
+      @if (current.progress; as progress) {
+        <section tuiForm="m">
+          <h4>{{ 'Firmware enrollment' | i18n }}</h4>
+          <div tuiNotification appearance="info">
+            {{
+              'Firmware enrollment does not activate disk protection.' | i18n
+            }}
+          </div>
+          @if (progress.firmwareEnrolled) {
+            <p>
               {{
-                'Firmware enrollment does not activate disk protection.' | i18n
+                'Firmware enrollment complete. Activation is pending.' | i18n
               }}
-            </div>
-            @if (progress.firmwareEnrolled) {
-              <p>
-                {{
-                  'Firmware enrollment complete. Activation is pending.' | i18n
-                }}
-              </p>
-            } @else {
-              @if (progress.approvalCode; as code) {
-                <tui-textfield>
-                  <label tuiLabel>{{ 'Firmware approval code' | i18n }}</label>
-                  <input tuiInput [readonly]="true" [value]="code" />
-                  <button
-                    tuiIconButton
-                    type="button"
-                    appearance="flat"
-                    iconStart="@tui.copy"
-                    (click)="copy.copy(code)"
-                  >
-                    {{ 'Copy' | i18n }}
-                  </button>
-                </tui-textfield>
-              }
+            </p>
+          } @else {
+            @if (
+              current.setupState === 'enabling' && progress.approvalCode;
+              as code
+            ) {
+              <tui-textfield>
+                <label tuiLabel>{{ 'Firmware approval code' | i18n }}</label>
+                <input tuiInput [readonly]="true" [value]="code" />
+                <button
+                  tuiIconButton
+                  type="button"
+                  appearance="flat"
+                  iconStart="@tui.copy"
+                  (click)="copy.copy(code)"
+                >
+                  {{ 'Copy' | i18n }}
+                </button>
+              </tui-textfield>
               <p>
                 {{
                   'Review every pending key in firmware. This code also applies to other pending enrollment requests.'
@@ -116,35 +160,45 @@ type Certificate = Enrollment['certificates'][number]
                 {{ 'When prompted, enter the firmware approval code' | i18n }}
               </mok-enrollment-steps>
             }
-            @for (
-              certificate of progress.certificates;
-              track certificate.purpose
-            ) {
-              <h5>
-                {{ purposes[certificate.purpose] | i18n }} —
-                {{ states[certificate.enrollment] | i18n }}
-              </h5>
-              <tui-textfield>
-                <label tuiLabel>
-                  {{ 'Fingerprint' | i18n }} (MokManager / SHA-1)
-                </label>
-                <input
-                  tuiInput
-                  [readonly]="true"
-                  [value]="certificate.firmwareFingerprint"
-                />
-                <button
-                  tuiIconButton
-                  type="button"
-                  appearance="flat"
-                  iconStart="@tui.copy"
-                  (click)="copy.copy(certificate.firmwareFingerprint)"
-                >
-                  {{ 'Copy' | i18n }}
-                </button>
-              </tui-textfield>
-            }
-          </section>
+          }
+          @for (
+            certificate of progress.certificates;
+            track certificate.purpose
+          ) {
+            <h5>
+              {{ purposes[certificate.purpose] | i18n }} —
+              {{ states[certificate.enrollment] | i18n }}
+            </h5>
+            <tui-textfield>
+              <label tuiLabel>
+                {{ 'Fingerprint' | i18n }} (MokManager / SHA-1)
+              </label>
+              <input
+                tuiInput
+                [readonly]="true"
+                [value]="certificate.firmwareFingerprint"
+              />
+              <button
+                tuiIconButton
+                type="button"
+                appearance="flat"
+                iconStart="@tui.copy"
+                (click)="copy.copy(certificate.firmwareFingerprint)"
+              >
+                {{ 'Copy' | i18n }}
+              </button>
+            </tui-textfield>
+          }
+        </section>
+      }
+      @if (current.supportedPlatform || current.enableRequested) {
+        @if (current.enableRequested) {
+          <p>
+            {{
+              'Pausing preserves your current administrator credentials, recovery authority, signing keys and enrolled firmware keys.'
+                | i18n
+            }}
+          </p>
         }
         <form tuiForm="m" [formGroup]="form" (submit.prevent)="begin()">
           <tui-textfield>
@@ -157,23 +211,48 @@ type Certificate = Enrollment['certificates'][number]
             />
             <tui-icon tuiPassword />
           </tui-textfield>
-          <label>
-            <input
-              tuiCheckbox
-              type="checkbox"
-              formControlName="acknowledgedOffline"
-            />
-            {{ 'I understand that every restart requires my password' | i18n }}
-          </label>
-          <footer>
-            <button tuiButton [disabled]="formStatus() !== 'VALID'">
+          @if (current.supportedPlatform && current.setupState !== 'pausing') {
+            <label>
+              <input
+                tuiCheckbox
+                type="checkbox"
+                formControlName="acknowledgedOffline"
+              />
               {{
-                (status.value().enableRequested
-                  ? 'Continue enabling'
-                  : 'Enable full-disk encryption'
-                ) | i18n
+                'I understand that every restart requires my password' | i18n
               }}
-            </button>
+            </label>
+          }
+          <footer>
+            @if (current.enableRequested && current.setupState !== 'paused') {
+              <button
+                tuiButton
+                type="button"
+                appearance="secondary"
+                (click)="pause()"
+              >
+                {{
+                  (current.setupState === 'pausing'
+                    ? 'Retry pausing'
+                    : 'Pause setup'
+                  ) | i18n
+                }}
+              </button>
+            }
+            @if (
+              current.supportedPlatform && current.setupState !== 'pausing'
+            ) {
+              <button tuiButton [disabled]="formStatus() !== 'VALID'">
+                {{
+                  (current.setupState === 'paused'
+                    ? 'Resume setup'
+                    : current.enableRequested
+                      ? 'Continue enabling'
+                      : 'Enable full-disk encryption'
+                  ) | i18n
+                }}
+              </button>
+            }
           </footer>
         </form>
       }
@@ -207,7 +286,6 @@ export default class Fde {
   protected readonly status = resource({
     loader: () => this.api.rpc.server.fde.status({}),
   })
-  protected readonly progress = signal<Enrollment | null>(null)
   protected readonly form = inject(NonNullableFormBuilder).group({
     password: ['', Validators.required],
     acknowledgedOffline: [false, Validators.requiredTrue],
@@ -226,14 +304,40 @@ export default class Fde {
   } satisfies Record<Certificate['enrollment'], i18nKey>
 
   protected async begin() {
+    if (
+      !this.status.value()?.supportedPlatform ||
+      this.status.value()?.setupState === 'pausing'
+    )
+      return
     this.form.markAllAsTouched()
     if (this.form.invalid) return
     await this.tasks.run(async () => {
-      this.progress.set(
-        await this.api.rpc.server.fde.beginEnable(this.form.getRawValue()),
-      )
-      this.form.reset()
-      this.status.reload()
+      try {
+        const params = this.form.getRawValue()
+        if (this.status.value()?.enableRequested) {
+          await this.api.rpc.server.fde.resume(params)
+        } else {
+          await this.api.rpc.server.fde.beginEnable(params)
+        }
+      } finally {
+        this.form.reset()
+        this.status.reload()
+      }
     }, 'Enabling full-disk encryption')
+  }
+
+  protected async pause() {
+    this.form.controls.password.markAsTouched()
+    if (this.form.controls.password.invalid) return
+    await this.tasks.run(async () => {
+      try {
+        await this.api.rpc.server.fde.pause({
+          password: this.form.getRawValue().password,
+        })
+      } finally {
+        this.form.reset()
+        this.status.reload()
+      }
+    }, 'Pausing setup')
   }
 }

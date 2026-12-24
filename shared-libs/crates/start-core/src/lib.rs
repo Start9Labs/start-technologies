@@ -593,7 +593,7 @@ pub fn server<C: Context>() -> ParentHandler<C> {
                 .with_about("about.nut-list-ups")
                 .with_call_remote::<CliContext>(),
         )
-        .subcommand("fde", fde::api::api::<C>().no_cli())
+        .subcommand("fde", fde::api::api::<C>().with_about("about.fde-commands"))
         .subcommand(
             "host",
             net::host::server_host_api::<C>().with_about("about.commands-host-system-ui"),

@@ -164,7 +164,6 @@ export type DbCursorInput = z.input<typeof schemas.DbCursor>
 export type DnsSource = z.output<typeof schemas.DnsSource>
 export type Dump = z.output<typeof schemas.Dump>
 export type EchoParamsInput = z.input<typeof schemas.EchoParams>
-export type EnableStatus = z.output<typeof schemas.EnableStatus>
 export type EncryptedWireInput = z.input<typeof schemas.EncryptedWire>
 export type EndpointParamsInput = z.input<typeof schemas.EndpointParams>
 
@@ -347,6 +346,12 @@ export type SetServerHostnameParamsInput = z.input<
 export type SetWifiEnabledParamsInput = z.input<
   typeof schemas.SetWifiEnabledParams
 >
+
+/**
+ * Persisted setup intent, independent of firmware enrollment and effective protection.
+ * Pausing precedes native withdrawal; Paused retains signing, administrator and DEFAULT authority.
+ */
+export type SetupState = z.output<typeof schemas.SetupState>
 export type SharedVolumeAvailability = z.output<
   typeof schemas.SharedVolumeAvailability
 >
@@ -691,6 +696,7 @@ export type NutConfigInput = z.input<typeof schemas.NutConfig>
  * Representation of JSON Patch (list of patch operations)
  */
 export type Patch = z.output<typeof schemas.Patch>
+export type PauseParamsInput = z.input<typeof schemas.PauseParams>
 export type Progress = z.output<typeof schemas.Progress>
 export type ProxyOptions = z.output<typeof schemas.ProxyOptions>
 export type ResetPasswordParamsInput = z.input<
@@ -736,6 +742,11 @@ export type DeviceInfo = z.output<typeof schemas.DeviceInfo>
  * Database-generated patches contain only add, remove and replace operations.
  */
 export type DiffPatch = z.output<typeof schemas.DiffPatch>
+
+/**
+ * Setup intent and firmware observations never imply active disk protection.
+ */
+export type EnableStatus = z.output<typeof schemas.EnableStatus>
 export type Metrics = z.output<typeof schemas.Metrics>
 export type NetworkGatewayInfo = z.output<typeof schemas.NetworkGatewayInfo>
 

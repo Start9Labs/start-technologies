@@ -188,6 +188,8 @@ mod test {
             "package.sideload",
             "registry.db.subscribe",
             "server.fde.begin-enable",
+            "server.fde.pause",
+            "server.fde.resume",
             "server.kernel-logs.follow",
             "server.logs.follow",
             "server.metrics.follow",
@@ -230,8 +232,14 @@ mod test {
                 tool.name
             );
         }
-        let begin = api.method_from_dots("server.fde.begin-enable").unwrap();
-        assert_eq!(Effect::of(&api.metadata(begin)), Some(Effect::Destructive));
+        for name in [
+            "server.fde.begin-enable",
+            "server.fde.pause",
+            "server.fde.resume",
+        ] {
+            let method = api.method_from_dots(name).unwrap();
+            assert_eq!(Effect::of(&api.metadata(method)), Some(Effect::Destructive));
+        }
     }
 
     #[test]

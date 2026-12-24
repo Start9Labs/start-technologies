@@ -96,6 +96,22 @@ impl MokRequest {
         self.finish_setup_withdrawal(&hash_file).await
     }
 
+    /// The caller has confirmed that this host has no EFI runtime services.
+    pub(crate) async fn forget_setup_without_firmware(&self) -> Result<(), Error> {
+        self.setup().read_withdrawal().await?;
+        self.clear_setup_withdrawal().await
+    }
+
+    async fn clear_setup_withdrawal(&self) -> Result<(), Error> {
+        let setup = self.setup();
+        let pending = setup.withdrawal_pending().await?;
+        setup.clear_coverage().await?;
+        if pending {
+            tokio::fs::remove_file(&setup.withdrawal).await?;
+        }
+        setup.sync().await
+    }
+
     async fn require_withdrawal_support(&self) -> Result<(), Error> {
         self.require_support(&["--refresh-import-auth", "--test-import", "--cancel-import"])
             .await
@@ -135,9 +151,7 @@ impl MokRequest {
             setup.write_withdrawal(&Withdrawal::Handoff).await?;
         }
         self.refresh_import_authentication(hash_file).await?;
-        setup.clear_coverage().await?;
-        tokio::fs::remove_file(&setup.withdrawal).await?;
-        setup.sync().await
+        self.clear_setup_withdrawal().await
     }
 }
 

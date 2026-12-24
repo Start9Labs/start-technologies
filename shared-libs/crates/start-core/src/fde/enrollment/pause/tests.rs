@@ -1,3 +1,5 @@
+use patch_db::ModelExt;
+
 use super::super::recovery_tests::{commit, console_hash, database, variable};
 use super::*;
 use crate::account::AccountInfo;
@@ -47,6 +49,85 @@ fn authorities(enrollment: &Enrollment) -> serde_json::Value {
 }
 
 #[tokio::test]
+async fn public_status_keeps_setup_intent_and_memory_policy_separate_from_protection() {
+    let root = tempfile::tempdir().unwrap();
+    let (db, _) = database(root.path()).await;
+    let status = crate::fde::api::status_intent(&db.peek().await).unwrap();
+    assert!(!status.enable_requested);
+    assert_eq!(status.setup_state, None);
+    assert!(!status.memory_restricted);
+    assert!(!status.protection_active);
+    let mut record = enrollment(&db, None).await;
+    for state in [
+        SetupState::Enabling,
+        SetupState::Pausing,
+        SetupState::Paused,
+    ] {
+        record.state = state;
+        db.mutate(|db| {
+            db.as_private_mut()
+                .as_fde_enrollment_mut()
+                .ser(&Some(record.clone()))
+        })
+        .await
+        .result
+        .unwrap();
+        let snapshot = db.peek().await;
+        let status = crate::fde::api::status_intent(&snapshot).unwrap();
+        assert!(status.enable_requested);
+        assert_eq!(status.setup_state, Some(state));
+        assert!(status.memory_restricted);
+        assert!(!status.protection_active);
+        assert!(status.progress.is_none());
+        let wire = serde_json::to_value(status).unwrap();
+        assert_eq!(wire["setupState"], serde_json::to_value(state).unwrap());
+        assert_eq!(wire["protectionActive"], false);
+        assert!(!wire.to_string().contains("PRIVATE KEY"));
+        assert_eq!(
+            serde_json::to_value(
+                snapshot
+                    .as_private()
+                    .as_fde_enrollment()
+                    .de()
+                    .unwrap()
+                    .unwrap()
+            )
+            .unwrap(),
+            serde_json::to_value(&record).unwrap()
+        );
+    }
+}
+
+#[tokio::test]
+async fn public_status_reads_intent_without_decoding_private_authorities() {
+    let root = tempfile::tempdir().unwrap();
+    let (db, _) = database(root.path()).await;
+    enrollment(&db, None).await;
+    db.mutate(|db| {
+        let mut enrollment = db.as_private_mut().as_fde_enrollment_mut();
+        let fields = enrollment.as_value_mut().as_object_mut().unwrap();
+        for key in ["image_key", "manifest_key", "policy_key", "administrator"] {
+            fields.insert(key.into(), "opaque private authority".into());
+        }
+        Ok(())
+    })
+    .await
+    .result
+    .unwrap();
+    let snapshot = db.peek().await;
+    assert!(snapshot.as_private().as_fde_enrollment().de().is_err());
+    let status = crate::fde::api::status_intent(&snapshot).unwrap();
+    assert_eq!(status.setup_state, Some(SetupState::Enabling));
+    assert!(status.memory_restricted);
+    assert!(!status.protection_active);
+    assert!(
+        super::super::EnrollmentObservation::read(&snapshot)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
 async fn pause_authenticates_before_persisting_intent_and_survives_database_reopen() {
     let root = tempfile::tempdir().unwrap();
     let (db, _) = database(root.path()).await;
@@ -80,7 +161,13 @@ async fn pause_without_enrollment_never_creates_authority() {
     let root = tempfile::tempdir().unwrap();
     let (db, _) = database(root.path()).await;
     request_pause(&db, OLD).await.unwrap();
-    assert!(!recover_pending_pause(&db, root.path()).await.unwrap());
+    assert!(
+        !finish_pause(&db, async {
+            panic!("no credential is needed without pause intent")
+        })
+        .await
+        .unwrap()
+    );
     assert!(
         db.peek()
             .await
@@ -91,6 +178,71 @@ async fn pause_without_enrollment_never_creates_authority() {
             .is_none()
     );
     assert!(!root.path().join("reservation").exists());
+}
+
+#[test]
+fn protected_boot_refuses_setup_pause() {
+    use crate::fde::initramfs::BootMode;
+    require_pause_mode(BootMode::Ordinary).unwrap();
+    assert!(require_pause_mode(BootMode::Protected).is_err());
+}
+
+#[tokio::test]
+async fn unavailable_firmware_pause_retires_only_local_request_ownership() {
+    let root = tempfile::tempdir().unwrap();
+    let (db, _) = database(root.path()).await;
+    let original = enrollment(&db, None).await;
+    request_pause(&db, OLD).await.unwrap();
+    let request = MokRequest::in_fixture(root.path()).await.unwrap();
+    request
+        .setup()
+        .reserve(
+            &request,
+            &original.image_certificate.to_der().unwrap(),
+            None,
+            Some("approval"),
+        )
+        .await
+        .unwrap();
+    let journal = root.path().join("reservation/withdrawal.json");
+    std::fs::write(&journal, br#"{"stage":"handoff"}"#).unwrap();
+    let firmware = root.path().join("firmware-request");
+    std::fs::write(&firmware, b"unrelated firmware state").unwrap();
+    pause_without_firmware(&db, &request).await.unwrap();
+    let paused = db
+        .peek()
+        .await
+        .as_private()
+        .as_fde_enrollment()
+        .de()
+        .unwrap()
+        .unwrap();
+    assert_eq!(paused.state, SetupState::Paused);
+    assert_eq!(paused.approval_code, None);
+    assert_eq!(authorities(&paused), authorities(&original));
+    assert!(!journal.exists());
+    assert!(!request.setup().withdrawal_pending().await.unwrap());
+    assert_eq!(
+        std::fs::read(firmware).unwrap(),
+        b"unrelated firmware state"
+    );
+}
+
+#[tokio::test]
+async fn failed_credential_recovery_keeps_pause_intent_without_native_work() {
+    let root = tempfile::tempdir().unwrap();
+    let (db, _) = database(root.path()).await;
+    enrollment(&db, None).await;
+    request_pause(&db, OLD).await.unwrap();
+    let result = finish_pause(&db, async {
+        Err(Error::new(
+            eyre!("fixture credential error"),
+            ErrorKind::IncorrectPassword,
+        ))
+    })
+    .await;
+    assert!(matches!(result, Err(error) if error.kind == ErrorKind::IncorrectPassword));
+    assert!(pause_pending(&db.peek().await).unwrap());
 }
 
 #[tokio::test]

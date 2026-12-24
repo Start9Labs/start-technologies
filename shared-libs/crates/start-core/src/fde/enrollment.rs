@@ -5,12 +5,11 @@
 
 use std::fmt;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
-#[cfg(test)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use openssl::pkey::{PKey, Private};
 use openssl::x509::X509;
+use patch_db::ModelExt;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 use visit_rs::{VisitFields, VisitVariants};
@@ -130,7 +129,7 @@ impl Enrollment {
     }
 }
 
-fn require_acknowledgment(acknowledged: bool) -> Result<(), Error> {
+pub(super) fn require_acknowledgment(acknowledged: bool) -> Result<(), Error> {
     if !acknowledged {
         return Err(Error::new(
             eyre!(t!("fde.enrollment.offline-acknowledgment")),
@@ -181,13 +180,7 @@ pub async fn begin(
         )?;
         #[cfg(target_os = "linux")]
         super::capture::check_eligibility().await?;
-        let current_hash = Zeroizing::new(
-            crate::auth::with_blocking_password(
-                &password,
-                crate::util::crypto::shadow_password_hash,
-            )
-            .await?,
-        );
+        let current_hash = crate::auth::shadow_hash(&password).await?;
         let request = MokRequest::acquire_for_enrollment().await?;
         recover_before_enrollment(&ctx.db, &request, Path::new("/"), &current_hash).await?;
         let zram_was_active = crate::system::zram_active().await?;
@@ -269,20 +262,12 @@ async fn enroll(ctx: &RpcContext, request: &MokRequest) -> Result<FdeEnrollmentP
             .result?;
     }
     let workspace = TmpDir::new().await?;
-    let image_certificate = workspace.join("image.der");
+    let required = required_certificates(&enrollment.image_certificate, &workspace).await?;
     let certificate = enrollment.image_certificate.to_der()?;
-    write_file_private_atomic(&image_certificate, &certificate).await?;
-    let modules = if request_marker(Path::new(DKMS_MOK_PUB)).await? {
-        Some(tokio::fs::read(DKMS_MOK_PUB).await?)
-    } else {
-        None
+    let modules = match required.get(1) {
+        Some((_, path)) => Some(tokio::fs::read(path).await?),
+        None => None,
     };
-    let mut required = vec![(CertificatePurpose::Image, image_certificate)];
-    if let Some(bytes) = &modules {
-        let path = workspace.join("modules.der");
-        write_file_private_atomic(&path, bytes).await?;
-        required.push((CertificatePurpose::Modules, path));
-    }
     let reservation = request.setup();
     let mut pending = Vec::new();
     let mut needs_request = false;
@@ -306,26 +291,18 @@ async fn enroll(ctx: &RpcContext, request: &MokRequest) -> Result<FdeEnrollmentP
         let hash = crate::util::crypto::shadow_password_hash(code)?;
         request.submit_setup(&pending, &hash).await?;
     }
-    let mut certificates = Vec::new();
-    for (purpose, path) in required {
-        let enrollment = enrollment_status(&path).await?;
-        if enrollment == MokEnrollment::NotEnrolled {
-            return Err(Error::new(
-                eyre!(t!("fde.enrollment.request-not-recorded")),
-                ErrorKind::Bios,
-            ));
-        }
-        let der = tokio::fs::read(path).await?;
-        certificates.push(CertificateProgress {
-            purpose,
-            sha256: hex::encode(openssl::sha::sha256(&der)),
-            firmware_fingerprint: hex::encode(openssl::sha::sha1(&der)),
-            enrollment,
-        });
-    }
-    let firmware_enrolled = certificates
+    let mut progress = observe_certificates(enrollment.approval_code.clone(), required).await?;
+    if progress
+        .certificates
         .iter()
-        .all(|certificate| certificate.enrollment == MokEnrollment::Enrolled);
+        .any(|certificate| certificate.enrollment == MokEnrollment::NotEnrolled)
+    {
+        return Err(Error::new(
+            eyre!(t!("fde.enrollment.request-not-recorded")),
+            ErrorKind::Bios,
+        ));
+    }
+    let firmware_enrolled = progress.firmware_enrolled;
     if firmware_enrolled && !reservation.is_live(request).await? {
         enrollment.approval_code = None;
         ctx.db
@@ -340,17 +317,85 @@ async fn enroll(ctx: &RpcContext, request: &MokRequest) -> Result<FdeEnrollmentP
     }
     workspace.delete().await?;
     memory.check()?;
+    progress.approval_code = enrollment.approval_code;
+    Ok(progress)
+}
+
+async fn required_certificates(
+    image_certificate: &X509,
+    workspace: &Path,
+) -> Result<Vec<(CertificatePurpose, PathBuf)>, Error> {
+    let image = workspace.join("image.der");
+    write_file_private_atomic(&image, &image_certificate.to_der()?).await?;
+    let mut required = vec![(CertificatePurpose::Image, image)];
+    if request_marker(Path::new(DKMS_MOK_PUB)).await? {
+        let modules = workspace.join("modules.der");
+        write_file_private_atomic(&modules, &tokio::fs::read(DKMS_MOK_PUB).await?).await?;
+        required.push((CertificatePurpose::Modules, modules));
+    }
+    Ok(required)
+}
+
+async fn observe_certificates(
+    approval_code: Option<String>,
+    required: Vec<(CertificatePurpose, PathBuf)>,
+) -> Result<FdeEnrollmentProgress, Error> {
+    let mut certificates = Vec::new();
+    for (purpose, path) in required {
+        let enrollment = enrollment_status(&path).await?;
+        let der = tokio::fs::read(path).await?;
+        certificates.push(CertificateProgress {
+            purpose,
+            sha256: hex::encode(openssl::sha::sha256(&der)),
+            firmware_fingerprint: hex::encode(openssl::sha::sha1(&der)),
+            enrollment,
+        });
+    }
     Ok(FdeEnrollmentProgress {
-        firmware_enrolled,
-        approval_code: enrollment.approval_code,
+        firmware_enrolled: certificates
+            .iter()
+            .all(|certificate| certificate.enrollment == MokEnrollment::Enrolled),
+        approval_code,
         certificates,
     })
 }
 
+/// Public enrollment projection; deserialization never decodes signing or recovery keys.
+#[derive(Deserialize)]
+pub(crate) struct EnrollmentObservation {
+    image_certificate: Pem<X509>,
+    approval_code: Option<String>,
+    #[serde(default)]
+    pub(super) state: SetupState,
+}
+
+impl EnrollmentObservation {
+    pub(super) fn read(db: &crate::db::model::DatabaseModel) -> Result<Option<Self>, Error> {
+        Ok(from_value(
+            db.as_private().as_fde_enrollment().as_value().clone(),
+        )?)
+    }
+
+    /// Observes firmware without submitting requests or advancing persisted setup intent.
+    pub(super) async fn progress(&self) -> Result<FdeEnrollmentProgress, Error> {
+        let _request = MokRequest::acquire().await?;
+        let workspace = TmpDir::new().await?;
+        let result = observe_certificates(
+            (self.state == SetupState::Enabling)
+                .then(|| self.approval_code.clone())
+                .flatten(),
+            required_certificates(&self.image_certificate, &workspace).await?,
+        )
+        .await;
+        workspace.delete().await?;
+        result
+    }
+}
+
 mod pause;
-pub use pause::pause;
 use pause::recover_pause;
-pub(crate) use pause::{SetupState, pause_pending, recover_on_access, recover_pending_pause};
+pub use pause::{SetupState, pause};
+pub(crate) use pause::{pause_pending, recover_on_access, recover_with_password};
 
 #[cfg(test)]
 mod recovery_tests;
@@ -374,6 +419,31 @@ mod tests {
                 "certificates": [],
             })
         );
+    }
+
+    #[test]
+    fn status_projection_defaults_legacy_intent_without_decoding_private_authorities() {
+        let account = crate::account::AccountInfo::new(
+            "fixture-password",
+            std::time::SystemTime::now(),
+            None,
+        )
+        .unwrap();
+        let mut record = serde_json::json!({
+            "image_certificate": Pem(account.root_ca_cert),
+            "approval_code": "approval",
+            "image_key": "unreadable-private-key",
+            "manifest_key": "unreadable-private-key",
+            "policy_key": "unreadable-private-key",
+            "administrator": "unreadable-recovery-authority"
+        });
+        let legacy: EnrollmentObservation = serde_json::from_value(record.clone()).unwrap();
+        assert_eq!(legacy.state, SetupState::Enabling);
+        record["state"] = serde_json::json!("paused");
+        let paused: EnrollmentObservation = serde_json::from_value(record.clone()).unwrap();
+        assert_eq!(paused.state, SetupState::Paused);
+        record["state"] = serde_json::json!("unknown");
+        assert!(serde_json::from_value::<EnrollmentObservation>(record).is_err());
     }
 
     #[test]
@@ -508,6 +578,56 @@ mod tests {
         assert!(!reservation.is_live(&lease).await.unwrap());
         reservation.clear().await.unwrap();
         assert!(markers.iter().all(|path| !path.exists()));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the native mokutil component fixture"]
+    async fn native_public_observation_keeps_pending_requests_and_authentication_unchanged() {
+        let root = PathBuf::from(std::env::var_os("FDE_MOK_NATIVE_ROOT").unwrap());
+        let _request = MokRequest::in_fixture(&root).await.unwrap();
+        let pending = root.join("efivars/MokNew-605dab50-e046-4300-abb6-3dd810dd8b23");
+        let auth = root.join("efivars/MokAuth-605dab50-e046-4300-abb6-3dd810dd8b23");
+        let before = (
+            std::fs::read(&pending).unwrap(),
+            std::fs::read(&auth).unwrap(),
+        );
+        let image = root.join("certificate.der");
+        let observation = observe_certificates(
+            Some("approval".into()),
+            vec![(CertificatePurpose::Image, image)],
+        )
+        .await
+        .unwrap();
+        assert!(!observation.firmware_enrolled);
+        assert_eq!(observation.approval_code.as_deref(), Some("approval"));
+        assert_eq!(
+            observation.certificates[0].enrollment,
+            MokEnrollment::Pending
+        );
+        assert_eq!(
+            (
+                std::fs::read(&pending).unwrap(),
+                std::fs::read(&auth).unwrap()
+            ),
+            before
+        );
+        let unenrolled = observe_certificates(
+            None,
+            vec![(CertificatePurpose::Image, root.join("replacement.der"))],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            unenrolled.certificates[0].enrollment,
+            MokEnrollment::NotEnrolled
+        );
+        assert_eq!(
+            (
+                std::fs::read(&pending).unwrap(),
+                std::fs::read(&auth).unwrap()
+            ),
+            before
+        );
     }
 
     #[tokio::test]

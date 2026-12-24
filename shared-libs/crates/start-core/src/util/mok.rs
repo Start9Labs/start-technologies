@@ -289,9 +289,13 @@ impl MokRequest {
 /// FDE-owned authentication remains unchanged. Returns request submission, not enrollment.
 /// Unset or locked credentials leave enrollment unchanged.
 /// The caller must retry after writing the start9 password.
+pub(crate) async fn efi_available() -> bool {
+    tokio::fs::metadata("/sys/firmware/efi").await.is_ok()
+}
+
 pub async fn enroll_mok(root: &Path) -> Result<bool, Error> {
     tracing::info!("enroll_mok: checking EFI");
-    if tokio::fs::metadata("/sys/firmware/efi").await.is_err() {
+    if !efi_available().await {
         tracing::info!("enroll_mok: no EFI, skipping");
         return Ok(false);
     }

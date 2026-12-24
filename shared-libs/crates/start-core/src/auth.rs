@@ -203,16 +203,10 @@ impl LoginContext for RpcContext {
         Ok(Some(db.as_private().as_password().de()?))
     }
     async fn post_login_hook(&self, password: &str) -> Result<(), Error> {
+        let snapshot = self.db.peek().await;
         if shadow_overlay_exists().await
-            && self
-                .db
-                .peek()
-                .await
-                .as_private()
-                .as_pending_shadow()
-                .de()?
-                .is_none()
-            && !crate::fde::enrollment::pause_pending(&self.db.peek().await)?
+            && snapshot.as_private().as_pending_shadow().de()?.is_none()
+            && !crate::fde::enrollment::pause_pending(&snapshot)?
         {
             return Ok(());
         }
@@ -220,19 +214,16 @@ impl LoginContext for RpcContext {
         let password = zeroize::Zeroizing::new(password.to_owned());
         crate::util::future::complete_owned_operation(async move {
             let _exclusive = ctx.password_changes.lock().await;
-            match crate::fde::enrollment::recover_on_access(&ctx.db, Path::new("/")).await {
-                Some(true) => {
-                    crate::util::mok::enroll_mok(Path::new("/")).await.log_err();
-                }
-                Some(false) => {}
-                None => return Ok(()),
-            }
-            if shadow_overlay_exists().await
-                || verify_password::<Self>(&ctx, &password).await.is_err()
-            {
+            let root = Path::new("/");
+            let repaired = crate::account::password::recover_shadow_on_access(&ctx.db, root).await;
+            if repaired.is_none() || verify_password::<Self>(&ctx, &password).await.is_err() {
                 return Ok(());
             }
-            write_shadow(&password).await
+            if !shadow_overlay_exists().await {
+                write_shadow_hash(root, &shadow_hash(&password).await?).await?;
+            }
+            crate::fde::enrollment::recover_with_password(&ctx.db, &password).await;
+            Ok(())
         })
         .await
     }
@@ -247,12 +238,16 @@ async fn shadow_overlay_exists() -> bool {
 }
 
 pub async fn write_shadow(password: &str) -> Result<(), Error> {
-    let hash = zeroize::Zeroizing::new(
-        with_blocking_password(password, crate::util::crypto::shadow_password_hash).await?,
-    );
-    write_shadow_hash(Path::new("/"), &hash).await?;
+    write_shadow_hash(Path::new("/"), &shadow_hash(password).await?).await?;
     crate::util::mok::enroll_mok(Path::new("/")).await.log_err();
     Ok(())
+}
+
+/// The crypt(3) hash shared by shadow files and MOK request authentication.
+pub(crate) async fn shadow_hash(password: &str) -> Result<zeroize::Zeroizing<String>, Error> {
+    with_blocking_password(password, crate::util::crypto::shadow_password_hash)
+        .await
+        .map(zeroize::Zeroizing::new)
 }
 
 /// The caller serializes credential writers; existing projected file aliases stay intact.
