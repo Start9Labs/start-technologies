@@ -288,14 +288,22 @@ test(
     assert.match(result.stdout, /1 passed; 0 failed/)
   },
 )
-for (const name of [
-  'native_pending_refresh_preserves_subjects_and_changes_authentication',
-  'native_unpatched_tool_rejects_before_request_mutation',
-  'native_auth_failure_preserves_other_subjects_and_retry_finishes',
+for (const [namespace, name] of [
+  ...[
+    'native_pending_refresh_preserves_subjects_and_changes_authentication',
+    'native_unpatched_tool_rejects_before_request_mutation',
+    'native_auth_failure_preserves_other_subjects_and_retry_finishes',
+  ].map(name => ['util::mok::enrollment_tests', name]),
+  ...[
+    'native_setup_provenance_preserves_preexisting_subjects_across_reopen',
+    'native_failed_setup_submission_and_retry_do_not_adopt_unproved_subjects',
+    'native_managed_writes_invalidate_setup_provenance_before_firmware_mutation',
+  ].map(name => ['util::mok::setup::tests', name]),
 ]) {
   test(`production ${name}`, { skip: !productionBinary }, t => {
     const f = fixture(t)
     const other = createCertificate(f.root, 'other')
+    createCertificate(f.root, 'replacement')
     const env = {
       ...process.env,
       FDE_MOK_NATIVE_ROOT: f.root,
@@ -324,12 +332,7 @@ for (const name of [
     }
     const result = spawnSync(
       productionBinary,
-      [
-        '--exact',
-        `util::mok::enrollment_tests::${name}`,
-        '--ignored',
-        '--nocapture',
-      ],
+      ['--exact', `${namespace}::${name}`, '--ignored', '--nocapture'],
       { env, encoding: 'utf8', timeout: 30000 },
     )
     assert.equal(result.status, 0, result.stdout + result.stderr)

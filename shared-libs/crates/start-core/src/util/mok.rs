@@ -7,6 +7,9 @@ use crate::prelude::*;
 use crate::util::io::{maybe_open_file, write_file_private_atomic};
 use crate::util::{FileLock, GeneralBoxedGuard, Invoke, new_guid};
 
+mod setup;
+pub(crate) use setup::request_marker;
+
 pub const DKMS_MOK_KEY: &str = "/var/lib/dkms/mok.key";
 pub const DKMS_MOK_PUB: &str = "/var/lib/dkms/mok.pub";
 
@@ -128,7 +131,10 @@ async fn password_hash_file(
 
 /// Serializes managed host MOK submissions and their reservation decisions.
 /// Acquire after `password_changes` when both are required. External writers must cooperate.
-pub(crate) struct MokRequest(FileLock);
+pub(crate) struct MokRequest {
+    lease: FileLock,
+    setup: setup::SetupRequest,
+}
 
 impl MokRequest {
     pub(crate) async fn acquire() -> Result<Self, Error> {
@@ -143,13 +149,33 @@ impl MokRequest {
     }
 
     async fn at_path(path: &Path) -> Result<Self, Error> {
-        Ok(Self(FileLock::new_private(path, true).await?))
+        Self::at_paths(path, Path::new("/media/startos/config/fde")).await
+    }
+
+    pub(crate) fn setup(&self) -> &setup::SetupRequest {
+        &self.setup
+    }
+
+    async fn at_paths(path: &Path, setup_directory: &Path) -> Result<Self, Error> {
+        Ok(Self {
+            lease: FileLock::new_private(path, true).await?,
+            setup: setup::SetupRequest::new(setup_directory),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn in_fixture(directory: &Path) -> Result<Self, Error> {
+        Self::at_paths(
+            &directory.join("request.lock"),
+            &directory.join("reservation"),
+        )
+        .await
     }
 
     fn command(&self) -> Result<Command, Error> {
         let mut command = Command::new("mokutil");
         command.env("LC_ALL", "C");
-        self.0.inherit(&mut command, "STARTOS_MOK_REQUEST_FD")?;
+        self.lease.inherit(&mut command, "STARTOS_MOK_REQUEST_FD")?;
         Ok(command)
     }
 
@@ -202,6 +228,7 @@ impl MokRequest {
     pub(crate) async fn submit(&self, certificates: &[PathBuf], hash: &str) -> Result<(), Error> {
         self.require_enrollment_support().await?;
         let (hash_file, _cleanup) = password_hash_file(Path::new("/run"), hash).await?;
+        self.setup.invalidate_introductions().await?;
         self.command()?
             .arg("--import")
             .args(certificates)
@@ -242,7 +269,7 @@ pub async fn enroll_mok(root: &Path) -> Result<bool, Error> {
         return Ok(false);
     }
 
-    if crate::fde::enrollment::owns_enrollment_request(&request).await? {
+    if request.setup().is_live(&request).await? {
         return Ok(false);
     }
 
