@@ -14,6 +14,7 @@ RUN mkdir /output /disk-output && chown 65534:65534 /disk-output && chmod 0700 /
 COPY projects/start-os/build/tests/grub-hostfs-read-test.c projects/start-os/build/tests/grub-hostfs-read-test.mk /
 RUN make -C /grub-source/startos-query-build/grub-core -f Makefile -f /grub-hostfs-read-test.mk grub-hostfs-read-test
 COPY projects/start-os/build/tests/grub-query-test.mjs /grub-query-test.mjs
+COPY projects/start-os/debian/postinst /startos-postinst
 
 FROM scratch AS export
 COPY --from=builder /output/ /

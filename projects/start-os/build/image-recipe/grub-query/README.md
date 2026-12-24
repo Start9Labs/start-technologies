@@ -47,8 +47,13 @@ partial metadata.
 
 The context is **EMU**, not EFI. Successful selection does not establish an
 executable Linux image, EFI-conditioned evaluation, physical device availability,
-firmware enrollment or activation. Platform-loader additions such as
-`BOOT_IMAGE` are not synthesized into `command-line`.
+firmware enrollment or activation. StartOS's generated graphical header,
+conditional serial command and installer-device search are not supported by
+this query. Each can reject before Linux selection; a plain-console header
+fixture does not establish compatibility with an installed `grub.cfg`.
+Filesystem-UUID searches also depend on native device availability, not merely
+copied configuration files. Platform-loader additions such as `BOOT_IMAGE`
+are not synthesized into `command-line`.
 
 Environment operations reuse the native `load_env`/`save_env` block reader,
 variable mutation and codec. Regular hostfs files are identified by device and
@@ -117,7 +122,10 @@ same patch for each native architecture, exports the artifacts and exercises
 those actual exported files in an unprivileged, read-only, network-isolated
 container with private tmpfs. ARM execution on an x86 host uses the repository's
 configured binfmt emulation. Test kernels and initrds are metadata-only files;
-no kernel, firmware or block device is booted or modified.
+no kernel, firmware or block device is booted or modified. Rejection cases
+use the installed native graphical header and execute the serial/installer
+script generators extracted from StartOS's `debian/postinst`. They establish
+these compatibility limits, not successful installed-configuration evaluation.
 
 The fixture also exports `grub-hostfs-read-test`. It compiles the actual hostfs,
 query-snapshot and error owners against the same configured native kernel flags

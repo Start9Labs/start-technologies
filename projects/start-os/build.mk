@@ -74,7 +74,7 @@ start-os-image-upload-test: projects/start-os/build/tests/image-upload.test.mjs 
 start-os-scripts-test: start-os-upgrade-identity-test start-os-image-upload-test
 
 .PHONY: start-os-grub-query-test
-start-os-grub-query-test: $(call ls-files,projects/start-os/build/image-recipe/grub-query) projects/start-os/build/tests/grub-query.Dockerfile projects/start-os/build/tests/grub-query-test.sh projects/start-os/build/tests/grub-query-test.mjs projects/start-os/build/tests/grub-hostfs-read-test.c projects/start-os/build/tests/grub-hostfs-read-test.mk
+start-os-grub-query-test: $(call ls-files,projects/start-os/build/image-recipe/grub-query) projects/start-os/debian/postinst projects/start-os/build/tests/grub-query.Dockerfile projects/start-os/build/tests/grub-query-test.sh projects/start-os/build/tests/grub-query-test.mjs projects/start-os/build/tests/grub-hostfs-read-test.c projects/start-os/build/tests/grub-hostfs-read-test.mk
 	./projects/start-os/build/tests/grub-query-test.sh
 
 .PHONY: start-os-grub-query-source

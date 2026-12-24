@@ -115,7 +115,7 @@ function signEnvironment(f, file) {
   }
   return path.join(f.root, 'environment.pub')
 }
-function nativeHeader(defaultEntry = 'saved') {
+function nativeHeader(defaultEntry = 'saved', settings = {}) {
   return execFileSync('/etc/grub.d/00_header', [], {
     encoding: 'utf8',
     env: {
@@ -125,7 +125,50 @@ function nativeHeader(defaultEntry = 'saved') {
       GRUB_TIMEOUT: '0',
       GRUB_TERMINAL_INPUT: 'console',
       GRUB_TERMINAL_OUTPUT: 'console',
+      ...settings,
     },
+  })
+}
+function startosGrubScript(name) {
+  const postinst = fs.readFileSync('/startos-postinst', 'utf8')
+  const start = `cat > /etc/grub.d/${name} <<-'GRUBEOF'\n`
+  const begin = postinst.indexOf(start)
+  assert.notEqual(begin, -1)
+  const end = postinst.indexOf('\n\tGRUBEOF', begin + start.length)
+  assert.notEqual(end, -1)
+  return execFileSync('/bin/sh', [], {
+    input: postinst.slice(begin + start.length, end).replace(/^\t/gm, ''),
+    encoding: 'utf8',
+  })
+}
+for (const [name, configuration, message] of [
+  [
+    'graphical header',
+    f => {
+      fs.mkdirSync(path.join(f.root, 'fonts'))
+      fs.copyFileSync(
+        '/usr/share/grub/unicode.pf2',
+        path.join(f.root, 'fonts/unicode.pf2'),
+      )
+      return nativeHeader('0', { GRUB_TERMINAL_OUTPUT: 'gfxterm' })
+    },
+    /no suitable video mode/i,
+  ],
+  [
+    'conditional serial',
+    () => startosGrubScript('01_serial'),
+    /can't find command.*serial/i,
+  ],
+  [
+    'installer search without a device',
+    () => startosGrubScript('07_startos_installer'),
+    /no such device/i,
+  ],
+]) {
+  test(`unsupported StartOS ${name} refuses a complete query result`, t => {
+    const f = fixture(t)
+    f.config(configuration(f) + f.entries)
+    rejected(f, f.permanent(), message)
   })
 }
 function environments(f) {
