@@ -181,8 +181,15 @@ pub async fn begin(
         )?;
         #[cfg(target_os = "linux")]
         super::capture::check_eligibility().await?;
+        let current_hash = Zeroizing::new(
+            crate::auth::with_blocking_password(
+                &password,
+                crate::util::crypto::shadow_password_hash,
+            )
+            .await?,
+        );
         let request = MokRequest::acquire_for_enrollment().await?;
-        recover_before_enrollment(&ctx.db, &request, Path::new("/")).await?;
+        recover_before_enrollment(&ctx.db, &request, Path::new("/"), &current_hash).await?;
         let zram_was_active = crate::system::zram_active().await?;
         let result = async {
             crate::system::disable_zram().await?;
@@ -207,21 +214,17 @@ pub async fn begin(
     .await
 }
 
-/// The caller freshly authenticates and holds `password_changes` before the MOK lease.
+/// The caller holds `password_changes` before the MOK lease and hashes the freshly verified password.
 /// Console recovery and withdrawal complete before setup reserves shared authentication.
 async fn recover_before_enrollment(
     db: &TypedPatchDb<crate::db::model::Database>,
     request: &MokRequest,
     root: &Path,
+    current_hash: &str,
 ) -> Result<(), Error> {
     crate::account::password::recover_shadow_in(db, root).await?;
-    recover_pause(db, request, root).await?;
-    if request.setup().withdrawal_pending().await? {
-        request
-            .resume_setup_withdrawal(&current_console_hash(root).await?)
-            .await?;
-    }
-    Ok(())
+    recover_pause(db, request, current_hash).await?;
+    request.resume_setup_withdrawal(current_hash).await
 }
 
 /// The caller owns `password_changes` through the authority check and swap change.
@@ -346,8 +349,8 @@ async fn enroll(ctx: &RpcContext, request: &MokRequest) -> Result<FdeEnrollmentP
 
 mod pause;
 pub use pause::pause;
+use pause::recover_pause;
 pub(crate) use pause::{SetupState, pause_pending, recover_on_access, recover_pending_pause};
-use pause::{current_console_hash, recover_pause};
 
 #[cfg(test)]
 mod recovery_tests;

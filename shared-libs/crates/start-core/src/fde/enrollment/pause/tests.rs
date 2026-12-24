@@ -1,4 +1,4 @@
-use super::super::recovery_tests::{commit, database, variable};
+use super::super::recovery_tests::{commit, console_hash, database, variable};
 use super::*;
 use crate::account::AccountInfo;
 use crate::util::Invoke;
@@ -53,7 +53,8 @@ async fn pause_authenticates_before_persisting_intent_and_survives_database_reop
     let original = enrollment(&db, None).await;
     assert!(request_pause(&db, "wrong").await.is_err());
     assert!(!pause_pending(&db.peek().await).unwrap());
-    request_pause(&db, OLD).await.unwrap();
+    let verified_hash = request_pause(&db, OLD).await.unwrap();
+    crate::auth::check_shadow_password(&verified_hash, OLD).unwrap();
     drop(db);
     let db = TypedPatchDb::<Database>::load(
         PatchDb::open(root.path().join("account.db")).await.unwrap(),
@@ -123,7 +124,7 @@ async fn access_keeps_failed_pause_intent_and_suppresses_console_dependent_work(
     request_pause(&db, OLD).await.unwrap();
     std::fs::write(root.path().join("etc/shadow"), "start9:!:0:0:99999:7:::\n").unwrap();
     let request = MokRequest::in_fixture(root.path()).await.unwrap();
-    assert!(recover_pause(&db, &request, root.path()).await.is_err());
+    assert!(current_console_hash(root.path()).await.is_err());
     assert!(!request.setup().withdrawal_pending().await.unwrap());
     drop(request);
     assert_eq!(recover_on_access(&db, root.path()).await, None);
@@ -167,7 +168,7 @@ async fn native_application_pause_recovers_before_journal_with_current_credentia
     std::fs::create_dir(&auth).unwrap();
     let request = MokRequest::in_fixture(&root).await.unwrap();
     assert!(
-        super::super::recover_before_enrollment(&db, &request, &root)
+        super::super::recover_before_enrollment(&db, &request, &root, &console_hash(CURRENT))
             .await
             .is_err()
     );
@@ -217,9 +218,16 @@ async fn native_application_pause_recovers_before_journal_with_current_credentia
         .await
         .unwrap();
     let request = MokRequest::in_fixture(&root).await.unwrap();
-    super::super::recover_before_enrollment(&db, &request, &root)
+    let verified_hash = console_hash("latest password");
+    let locked = "start9:!:0:0:99999:7:::\n";
+    std::fs::write(root.join("etc/shadow"), locked).unwrap();
+    super::super::recover_before_enrollment(&db, &request, &root, &verified_hash)
         .await
         .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("etc/shadow")).unwrap(),
+        locked
+    );
     let paused = db
         .peek()
         .await
@@ -241,10 +249,9 @@ async fn native_application_pause_recovers_before_journal_with_current_credentia
     );
     assert!(!request.setup().withdrawal_pending().await.unwrap());
     let observed = std::fs::read(&auth).unwrap();
-    let current = current_console_hash(&root).await.unwrap();
-    crate::auth::check_shadow_password(&current, "latest password").unwrap();
+    crate::auth::check_shadow_password(&verified_hash, "latest password").unwrap();
     let expected = root.join("expected.hash");
-    crate::util::io::write_file_private_atomic(&expected, &current)
+    crate::util::io::write_file_private_atomic(&expected, &verified_hash)
         .await
         .unwrap();
     tokio::process::Command::new("mokutil")
@@ -256,10 +263,10 @@ async fn native_application_pause_recovers_before_journal_with_current_credentia
     assert_eq!(std::fs::read(&auth).unwrap(), observed);
     drop(request);
     assert_eq!(recover_on_access(&db, &root).await, Some(false));
-    request_pause(&db, "latest password").await.unwrap();
+    let authenticated_hash = request_pause(&db, "latest password").await.unwrap();
     assert!(!pause_pending(&db.peek().await).unwrap());
     let request = MokRequest::in_fixture(&root).await.unwrap();
-    super::super::recover_before_enrollment(&db, &request, &root)
+    super::super::recover_before_enrollment(&db, &request, &root, &authenticated_hash)
         .await
         .unwrap();
     let mut resumed = db
@@ -282,10 +289,53 @@ async fn native_application_pause_recovers_before_journal_with_current_credentia
         )
         .await
         .unwrap();
+    db.mutate(|db| {
+        db.as_private_mut()
+            .as_fde_enrollment_mut()
+            .ser(&Some(resumed))
+    })
+    .await
+    .result
+    .unwrap();
     assert!(
         request
             .import_pending(&root.join("certificate.der"))
             .await
             .unwrap()
     );
+    let authenticated_hash = request_pause(&db, "latest password").await.unwrap();
+    assert!(pause_pending(&db.peek().await).unwrap());
+    recover_pause(&db, &request, &authenticated_hash)
+        .await
+        .unwrap();
+    assert!(!pause_pending(&db.peek().await).unwrap());
+    assert_eq!(
+        std::fs::read_to_string(root.join("etc/shadow")).unwrap(),
+        locked
+    );
+    assert_eq!(
+        std::fs::read(variable(&root, "MokListRT")).unwrap(),
+        enrolled
+    );
+    let observed = std::fs::read(&auth).unwrap();
+    crate::util::io::write_file_private_atomic(&expected, &authenticated_hash)
+        .await
+        .unwrap();
+    tokio::process::Command::new("mokutil")
+        .args(["--refresh-import-auth", "--hash-file"])
+        .arg(&expected)
+        .invoke(ErrorKind::Bios)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&auth).unwrap(), observed);
+    let paused = db
+        .peek()
+        .await
+        .as_private()
+        .as_fde_enrollment()
+        .de()
+        .unwrap()
+        .unwrap();
+    assert_eq!(paused.state, SetupState::Paused);
+    assert_eq!(authorities(&paused), authorities(&original));
 }

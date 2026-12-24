@@ -46,6 +46,10 @@ pub(super) async fn commit(
     .unwrap();
 }
 
+pub(super) fn console_hash(password: &str) -> Zeroizing<String> {
+    Zeroizing::new(crate::util::crypto::shadow_password_hash(password).unwrap())
+}
+
 pub(super) fn variable(root: &Path, name: &str) -> PathBuf {
     root.join(format!(
         "efivars/{name}-605dab50-e046-4300-abb6-3dd810dd8b23"
@@ -58,7 +62,7 @@ async fn pending_console_recovery_precedes_enrollment_without_a_withdrawal() {
     let (db, account) = database(root.path()).await;
     commit(&db, &account, CURRENT).await;
     let request = MokRequest::in_fixture(root.path()).await.unwrap();
-    recover_before_enrollment(&db, &request, root.path())
+    recover_before_enrollment(&db, &request, root.path(), &console_hash(CURRENT))
         .await
         .unwrap();
     assert!(
@@ -117,7 +121,7 @@ async fn native_enrollment_recovery_repairs_console_and_withdrawal_before_reserv
     let residual = std::fs::read(variable(&root, "MokNew")).unwrap();
     commit(&db, &account, CURRENT).await;
     assert!(
-        recover_before_enrollment(&db, &request, &root)
+        recover_before_enrollment(&db, &request, &root, &console_hash(CURRENT))
             .await
             .is_err()
     );
@@ -144,7 +148,8 @@ async fn native_enrollment_recovery_repairs_console_and_withdrawal_before_reserv
         .unwrap();
     commit(&db, &account, "latest password").await;
     let request = MokRequest::in_fixture(&root).await.unwrap();
-    recover_before_enrollment(&db, &request, &root)
+    let verified_hash = console_hash("latest password");
+    recover_before_enrollment(&db, &request, &root, &verified_hash)
         .await
         .unwrap();
     let latest_hash = crate::auth::start9_password_hash(&root)
@@ -161,7 +166,7 @@ async fn native_enrollment_recovery_repairs_console_and_withdrawal_before_reserv
     );
     let observed_auth = std::fs::read(&auth).unwrap();
     let expected_hash = root.join("expected.hash");
-    write_file_private_atomic(&expected_hash, &latest_hash)
+    write_file_private_atomic(&expected_hash, &verified_hash)
         .await
         .unwrap();
     Command::new("mokutil")
@@ -192,7 +197,7 @@ async fn native_enrollment_recovery_repairs_console_and_withdrawal_before_reserv
 
 #[tokio::test]
 #[ignore = "requires the native mokutil component fixture"]
-async fn native_enrollment_recovery_rejects_unrepaired_or_locked_console_before_handoff() {
+async fn native_enrollment_recovery_requires_console_repair_but_not_an_unlocked_console() {
     let root = PathBuf::from(std::env::var_os("FDE_MOK_NATIVE_ROOT").unwrap());
     let (db, account) = database(&root).await;
     let request = MokRequest::in_fixture(&root).await.unwrap();
@@ -215,7 +220,7 @@ async fn native_enrollment_recovery_rejects_unrepaired_or_locked_console_before_
     std::fs::write(root.join("etc/shadow"), "start9:broken\n").unwrap();
     let pending = std::fs::read(variable(&root, "MokNew")).unwrap();
     assert!(
-        recover_before_enrollment(&db, &request, &root)
+        recover_before_enrollment(&db, &request, &root, &console_hash(CURRENT))
             .await
             .is_err()
     );
@@ -239,13 +244,29 @@ async fn native_enrollment_recovery_rejects_unrepaired_or_locked_console_before_
     .await
     .result
     .unwrap();
-    std::fs::write(root.join("etc/shadow"), "start9:!:0:0:99999:7:::\n").unwrap();
-    assert!(
-        recover_before_enrollment(&db, &request, &root)
-            .await
-            .is_err()
-    );
-    assert!(request.setup().withdrawal_pending().await.unwrap());
-    assert!(!auth.exists());
+    let locked = "start9:!:0:0:99999:7:::\n";
+    std::fs::write(root.join("etc/shadow"), locked).unwrap();
+    let verified_hash = console_hash(CURRENT);
+    recover_before_enrollment(&db, &request, &root, &verified_hash)
+        .await
+        .unwrap();
+    assert!(!request.setup().withdrawal_pending().await.unwrap());
+    assert!(auth.is_file());
     assert_eq!(std::fs::read(variable(&root, "MokNew")).unwrap(), pending);
+    assert_eq!(
+        std::fs::read_to_string(root.join("etc/shadow")).unwrap(),
+        locked
+    );
+    let observed = std::fs::read(&auth).unwrap();
+    let expected = root.join("expected.hash");
+    write_file_private_atomic(&expected, &verified_hash)
+        .await
+        .unwrap();
+    Command::new("mokutil")
+        .args(["--refresh-import-auth", "--hash-file"])
+        .arg(&expected)
+        .invoke(ErrorKind::Bios)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&auth).unwrap(), observed);
 }

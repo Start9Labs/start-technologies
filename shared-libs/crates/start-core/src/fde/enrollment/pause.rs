@@ -46,9 +46,16 @@ pub(crate) fn pause_pending(db: &DatabaseModel) -> Result<bool, Error> {
         .is_some_and(|enrollment| enrollment.state == SetupState::Pausing))
 }
 
-async fn request_pause(db: &TypedPatchDb<Database>, password: &str) -> Result<(), Error> {
+async fn request_pause(
+    db: &TypedPatchDb<Database>,
+    password: &str,
+) -> Result<Zeroizing<String>, Error> {
     let snapshot = db.peek().await;
     crate::auth::check_password_async(&snapshot.as_private().as_password().de()?, password).await?;
+    let current_hash = Zeroizing::new(
+        crate::auth::with_blocking_password(password, crate::util::crypto::shadow_password_hash)
+            .await?,
+    );
     db.mutate(|db| {
         db.as_private_mut()
             .as_fde_enrollment_mut()
@@ -62,7 +69,8 @@ async fn request_pause(db: &TypedPatchDb<Database>, password: &str) -> Result<()
             })
     })
     .await
-    .result
+    .result?;
+    Ok(current_hash)
 }
 
 /// Authenticates a pause without rolling back installed credentials or enrolled authorities.
@@ -70,10 +78,10 @@ async fn request_pause(db: &TypedPatchDb<Database>, password: &str) -> Result<()
 pub async fn pause(ctx: RpcContext, password: Zeroizing<String>) -> Result<(), Error> {
     complete_owned_operation(async move {
         let _exclusive = ctx.password_changes.lock().await;
-        request_pause(&ctx.db, &password).await?;
+        let current_hash = request_pause(&ctx.db, &password).await?;
         let request = MokRequest::acquire().await?;
         crate::account::password::recover_shadow(&ctx.db).await?;
-        recover_pause(&ctx.db, &request, Path::new("/")).await?;
+        recover_pause(&ctx.db, &request, &current_hash).await?;
         Ok(())
     })
     .await
@@ -100,7 +108,7 @@ pub(crate) async fn recover_pending_pause(
         return Ok(false);
     }
     let request = MokRequest::acquire().await?;
-    recover_pause(db, &request, root).await
+    recover_pause(db, &request, &current_console_hash(root).await?).await
 }
 
 /// Startup and login retain failed pause intent without blocking access or submitting MOKs.
@@ -110,17 +118,16 @@ pub(crate) async fn recover_on_access(db: &TypedPatchDb<Database>, root: &Path) 
     Some(shadow || paused)
 }
 
+/// The caller hashes the freshly verified password or supplies the recovered current console hash.
 pub(super) async fn recover_pause(
     db: &TypedPatchDb<Database>,
     request: &MokRequest,
-    root: &Path,
+    current_hash: &str,
 ) -> Result<bool, Error> {
     if !pause_pending(&db.peek().await)? {
         return Ok(false);
     }
-    request
-        .withdraw_setup(&current_console_hash(root).await?)
-        .await?;
+    request.withdraw_setup(current_hash).await?;
     db.mutate(|db| {
         db.as_private_mut()
             .as_fde_enrollment_mut()

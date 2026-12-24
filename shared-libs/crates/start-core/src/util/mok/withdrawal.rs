@@ -62,7 +62,7 @@ impl SetupRequest {
 
 impl MokRequest {
     /// Persists owned subjects before withdrawal; enrolled keys and unknown requests survive.
-    /// The caller authenticates pause intent and supplies the current console-password hash.
+    /// The caller supplies a hash of the freshly verified password or current console credential.
     pub(crate) async fn withdraw_setup(&self, current_hash: &str) -> Result<(), Error> {
         self.require_withdrawal_support().await?;
         self.prepare_setup_withdrawal().await?;

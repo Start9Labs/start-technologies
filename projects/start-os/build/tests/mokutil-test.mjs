@@ -295,7 +295,7 @@ for (const [namespace, name] of [
   ],
   ...[
     'native_enrollment_recovery_repairs_console_and_withdrawal_before_reserving',
-    'native_enrollment_recovery_rejects_unrepaired_or_locked_console_before_handoff',
+    'native_enrollment_recovery_requires_console_repair_but_not_an_unlocked_console',
   ].map(name => ['fde::enrollment::recovery_tests', name]),
   ...[
     'native_pending_refresh_preserves_subjects_and_changes_authentication',
