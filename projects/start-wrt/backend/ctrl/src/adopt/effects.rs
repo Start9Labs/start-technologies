@@ -45,9 +45,10 @@ const ALWAYS: &[(&str, &str)] = &[
     ),
     (
         "wireless",
-        "a radio on a channel it may not transmit on under its country moves to automatic \
-         channel selection, and one on an automatic channel with a width only radar channels \
-         reach is narrowed to 80 MHz, now and at every boot",
+        "StartWRT adds its default automatic channel list to 2.4 and 5 GHz radios without \
+         a list, and removes that default on other bands. It switches a radio off a \
+         disallowed channel to Auto and narrows a width the channel selection cannot use. \
+         These changes can briefly disconnect Wi-Fi clients",
     ),
     (
         "usb",
@@ -265,6 +266,11 @@ mod tests {
         };
         note(etc.path(), &mut report);
         assert_eq!(report.changes.len(), ALWAYS.len() + 3, "{report:?}");
+        assert!(report.changes.iter().any(|change| {
+            change.file == "wireless"
+                && change.what.contains("default automatic channel list")
+                && change.what.contains("disconnect Wi-Fi clients")
+        }));
         assert!(areas(&report).contains(&"avahi-daemon"));
         assert!(areas(&report).contains(&"nlbwmon"));
         assert!(!areas(&report).contains(&"dbus"));

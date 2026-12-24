@@ -20,6 +20,8 @@ const PROBLEMS: Record<ConfigFinding['problem'], i18nKey> = {
     'StartWRT shows one of these per radio. This one was added outside StartWRT.',
   unmanaged:
     'This section also has {option} {value}, set outside StartWRT. StartWRT shows the first value and leaves this one as it is.',
+  'channel-list':
+    'Auto picks only from channels {value}, set outside StartWRT.',
 }
 
 function key(finding: ConfigFinding): string {
