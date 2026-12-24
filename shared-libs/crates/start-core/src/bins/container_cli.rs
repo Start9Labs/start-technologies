@@ -82,6 +82,7 @@ fn effects_without_callbacks_or_streams_have_commands() {
         &["export-range-service-interface"],
         &["get-ssl-certificate"],
         &["get-ssl-key"],
+        &["get-system-metrics"],
         &["get-system-smtp"],
         &["notification", "create"],
         &["plugin", "url", "register"],

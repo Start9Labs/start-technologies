@@ -10,6 +10,9 @@ const { manifest } = createRequire(import.meta.url)(
   resolve('javascript/index.js'),
 )
 export const requiresSharedVolumes = !!manifest.sharedVolumes
+export const declaredCapabilities = ['sharedVolumes', 'systemMetrics'].filter(
+  key => manifest[key] === true,
+)
 
 function checkCli() {
   if (!requiresSharedVolumes) return
