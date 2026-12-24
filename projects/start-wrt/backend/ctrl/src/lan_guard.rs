@@ -1,4 +1,4 @@
-//! The LAN guard's router-advertisement exemption.
+//! The LAN guard's generated sets.
 //!
 //! `10-startwrt-lan-dhcp-guard.nft` drops router advertisements switched
 //! between bridge ports unless the sender's MAC is in its `ra_allow` set, and
@@ -61,10 +61,18 @@ fn ra_allow_ruleset(cfgs: &uciedit::Configs<'_>) -> String {
     out
 }
 
-/// Re-renders [`RA_ALLOW_PATH`] from the DHCP config on disk. Takes effect on
-/// the next firewall reload. Returns whether it wrote.
-pub(crate) async fn sync_ra_allow(uci_root: impl AsRef<Path>) -> Result<bool, Error> {
-    sync_ra_allow_file(uci_root.as_ref(), Path::new(RA_ALLOW_PATH)).await
+/// Returns whether either set changed, even if the other failed.
+pub(crate) async fn sync_sets(uci_root: impl AsRef<Path>) -> bool {
+    let uci_root = uci_root.as_ref();
+    let ra_changed = sync_ra_allow_file(uci_root, Path::new(RA_ALLOW_PATH))
+        .await
+        .inspect_err(|e| tracing::error!("LAN guard RA allow list not updated: {e}"))
+        .unwrap_or(false);
+    let peers_changed = crate::vpn_server::sync_vpn_peer_guard(uci_root)
+        .await
+        .inspect_err(|e| tracing::error!("LAN guard VPN peer set not updated: {e}"))
+        .unwrap_or(false);
+    ra_changed || peers_changed
 }
 
 async fn sync_ra_allow_file(uci_root: &Path, path: &Path) -> Result<bool, Error> {
@@ -90,15 +98,6 @@ where
 {
     sync_ra_allow_file(uci_root, path).await?;
     reload().await
-}
-
-/// Boot heal: the include lives outside `/etc` and is not kept by sysupgrade.
-pub async fn heal_ra_allow(uci_root: impl AsRef<Path>) -> Result<(), Error> {
-    if sync_ra_allow(uci_root).await? {
-        tracing::info!("lan-guard: router-advertisement allow list rewritten; reloading firewall");
-        crate::published_ports::reload_firewall();
-    }
-    Ok(())
 }
 
 #[derive(Debug, Serialize, Deserialize, visit_rs::VisitFields)]

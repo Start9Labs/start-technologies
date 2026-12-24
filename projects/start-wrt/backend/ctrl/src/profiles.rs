@@ -731,7 +731,7 @@ pub(crate) fn upsert_named<'a, T: TypedSection<'a>>(
 /// Makes the sections of type `T` named with `prefix` exactly `desired`, in
 /// that order. A kept section stays in place and keeps the options `T` does
 /// not model; a new one joins them, or goes last when there are none.
-fn reconcile_owned<'a, T: TypedSection<'a>>(
+pub(crate) fn reconcile_owned<'a, T: TypedSection<'a>>(
     config: &mut uciedit::Config<'a>,
     prefix: &str,
     desired: &[(String, T)],
@@ -1029,11 +1029,7 @@ pub async fn delete<C: CtrlContext>(
                     )
                     .await;
                     crate::published_ports::sync_v6_mac_bind_logged(ctx.uci_root()).await;
-                    if let Err(e) = crate::lan_guard::sync_ra_allow(ctx.uci_root()).await {
-                        tracing::error!(
-                            "lan-guard: router-advertisement allow list not updated: {e}"
-                        );
-                    }
+                    crate::lan_guard::sync_sets(ctx.uci_root()).await;
                     crate::dns_inject::permission_changed();
                     reload_system_and_wifi().await?;
                 }
@@ -1250,11 +1246,8 @@ fn delete_config(
             != Some(id.interface.as_str())
     });
 
-    // Remove WireGuard WAN firewall rule (src: "wan", not caught by zone cleanup above)
+    // The inbound VPN's WAN rule belongs to a different zone.
     crate::vpn_server::remove_wireguard_firewall_rule(cfgs, &wg_interface_name)?;
-
-    // Rebuild cross-subnet routes (the deleted profile's subnet is removed,
-    // and remaining VPN profiles no longer need a route to it)
     sync_cross_subnet_routes(cfgs)?;
     crate::vpn_server::sync_vpn_peer_cross_routes(cfgs)?;
 
@@ -2806,8 +2799,7 @@ pub(crate) fn rewrite_routing(
     //    egress while wan6's GUA path and inbound port-forwards stay intact.
     ensure_vpn_outbound_zone(cfgs, &profile.outbound)?;
 
-    // 8. Add /32 peer routes so locally-generated responses (DNS, HTTP) reach
-    //    VPN clients via wg_X instead of being caught by the /24 subnet route
+    // 8. The inbound server's routes and rule in this table.
     crate::vpn_server::sync_peer_policy_routes(cfgs, &profile.id.interface)?;
 
     Ok(())
@@ -2957,26 +2949,11 @@ fn ensure_dnat_return6_rule(cfgs: &mut Configs) -> Result<(), Error> {
     Ok(())
 }
 
-/// Ensure each VPN-routed profile's routing table has routes for all sibling
-/// profile subnets, so cross-VLAN traffic to/from the router stays local
-/// instead of being sent through the VPN tunnel's default route.
-///
-/// Without these routes, a response from the router's admin IP (e.g. 192.168.0.1)
-/// to a guest device (e.g. 192.168.8.X) would match the admin profile's
-/// source-based policy rule and exit through the VPN instead of br-lan.101.
+const CROSS_SUBNET_ROUTE_PREFIX: &str = "pxr_";
+
+/// Routes traffic to sibling LANs before the selected outbound VPN default.
 pub(crate) fn sync_cross_subnet_routes(cfgs: &mut Configs) -> Result<(), Error> {
-    // 1. Remove all old cross-subnet routes
-    cfgs["network"]
-        .sections
-        .retain(|s| !s.name().as_deref().map_or(false, |n| n.starts_with("pxr_")));
-
     let vpn_profiles = vpn_routing_tables(&cfgs["startwrt"]);
-
-    if vpn_profiles.is_empty() {
-        return Ok(());
-    }
-
-    // 3. Collect all profile subnets from static bridge network interfaces
     let subnets: Vec<(String, String)> = cfgs["network"]
         .sections
         .iter()
@@ -2996,25 +2973,24 @@ pub(crate) fn sync_cross_subnet_routes(cfgs: &mut Configs) -> Result<(), Error> 
         })
         .collect();
 
-    // 4. For each VPN profile, add routes for all sibling subnets
+    let mut routes = Vec::new();
     for (vpn_iface, table) in &vpn_profiles {
         for (sibling_iface, subnet) in &subnets {
             if sibling_iface == vpn_iface {
-                continue; // self-route already handled by rewrite_routing
+                continue;
             }
-            cfgs["network"].append(
-                &NetworkRoute {
+            routes.push((
+                format!("{CROSS_SUBNET_ROUTE_PREFIX}{vpn_iface}_{sibling_iface}"),
+                NetworkRoute {
                     interface: sibling_iface.clone(),
                     target: subnet.clone(),
                     table: Some(*table),
                     ..Default::default()
                 },
-                Some(&format!("pxr_{}_{}", vpn_iface, sibling_iface)),
-            )?;
+            ));
         }
     }
-
-    Ok(())
+    reconcile_owned(&mut cfgs["network"], CROSS_SUBNET_ROUTE_PREFIX, &routes)
 }
 
 /// The firewall zone name for a profile's outbound:
@@ -6867,6 +6843,7 @@ config vpn_server 'wg_guest'
 \toption label 'Guest VPN'
 \toption listen_port '51820'
 \toption endpoint 'vpn.example.com'
+\toption peer_subnet '192.168.255.0/24'
 ",
         );
         std::fs::write(dir.path().join("startwrt"), startwrt).unwrap();
@@ -6887,6 +6864,10 @@ config wireguard_wg_guest 'wg_guest_0'
 config interface 'prt_uplink'
 \toption proto 'dhcp'
 \toption device 'eth1'
+
+config rule 'pxr_existing'
+\toption src '192.0.2.0/24'
+\toption lookup '254'
 ",
         );
         std::fs::write(dir.path().join("network"), network).unwrap();
@@ -6927,6 +6908,8 @@ config interface 'prt_uplink'
             "prl6_guest",
             "prr6_guest",
             "vpr_guest_200",
+            "vsn_guest",
+            "vsr_guest",
             "vsl6_guest",
             "vsr6_guest",
         ];
@@ -6975,6 +6958,14 @@ config interface 'prt_uplink'
             .sections
             .iter()
             .any(|s| s.name().as_deref() == Some("prt_uplink")));
+        let existing = cfgs2["network"]
+            .sections
+            .iter()
+            .find(|s| s.name().as_deref() == Some("pxr_existing"))
+            .and_then(|s| s.get::<NetworkRule>().ok())
+            .expect("sibling route sync preserves unrelated section types");
+        assert_eq!(existing.src.as_deref(), Some("192.0.2.0/24"));
+        assert_eq!(existing.lookup, Some(254));
     }
 
     #[tokio::test]
@@ -6996,6 +6987,8 @@ config interface 'prt_uplink'
                 ("rule6", format!("prl6_{interface}")),
                 ("rule6", format!("prr6_{interface}")),
                 ("route", format!("vpr_{interface}_200")),
+                ("route", format!("vsn_{interface}")),
+                ("rule", format!("vsr_{interface}")),
                 ("rule6", format!("vsl6_{interface}")),
                 ("rule6", format!("vsr6_{interface}")),
             ]
