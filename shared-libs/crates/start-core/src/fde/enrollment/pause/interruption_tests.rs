@@ -33,7 +33,13 @@ fn ready() {
 
 async fn interrupt(root: &Path, boundary: &str) {
     let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--ignored", "--exact", CHILD, "--nocapture"])
+        .args([
+            "--ignored",
+            "--exact",
+            CHILD,
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env("FDE_PAUSE_PERSISTENCE_ROOT", root)
         .env("FDE_PAUSE_PERSISTENCE_BOUNDARY", boundary)
         .stdin(Stdio::null())
@@ -50,7 +56,8 @@ async fn interrupt(root: &Path, boundary: &str) {
                 .await
                 .unwrap()
                 .expect("child exited before its boundary");
-            if line == READY {
+            // A serial harness prints the test name first on this line.
+            if line.ends_with(READY) {
                 break;
             }
         }
