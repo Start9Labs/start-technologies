@@ -1119,4 +1119,10 @@ export const ENGLISH: Record<string, number> = {
   "This device's clock no longer matches the server's; try again": 1327,
   'Waiting': 1328,
   'BIOS': 1329,
+  'Vulnerabilities': 1330,
+  'Vulnerable when': 1331,
+  'Impact': 1332,
+  'Stopping this service is recommended until it is updated to a patched version.': 1333,
+  'This StartOS version has a known vulnerability': 1334,
+  'This version has a known vulnerability': 1335,
 }

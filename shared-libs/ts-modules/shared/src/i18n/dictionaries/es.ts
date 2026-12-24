@@ -1118,4 +1118,10 @@ export default {
   1327: 'El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo',
   1328: 'Esperando',
   1329: 'BIOS',
+  1330: 'Vulnerabilidades',
+  1331: 'Vulnerable cuando',
+  1332: 'Impacto',
+  1333: 'Se recomienda detener este servicio hasta que se actualice a una versión corregida.',
+  1334: 'Esta versión de StartOS tiene una vulnerabilidad conocida',
+  1335: 'Esta versión tiene una vulnerabilidad conocida',
 } satisfies i18n
