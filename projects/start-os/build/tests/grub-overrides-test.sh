@@ -6,6 +6,7 @@ ROOT=$(realpath "$(dirname "${BASH_SOURCE[0]}")/../../../..")
 POSTINST="$ROOT/projects/start-os/debian/postinst"
 LOADER="$ROOT/projects/start-os/build/lib/grub-user.cfg"
 ISOLATION="$ROOT/projects/start-os/build/lib/scripts/nvme-isolation-test"
+PRUNE_BOOT="$ROOT/projects/start-os/build/lib/scripts/prune-boot"
 MKCONFIG=$(command -v grub-mkconfig) || { echo 'Requires grub-common.' >&2; exit 1; }
 TMP=$(mktemp -d)
 trap 'rm -rf -- "$TMP"' EXIT
@@ -228,24 +229,36 @@ cat > "$TMP/bin/grub-mkrelpath" <<'EOF'
 #!/bin/sh
 printf '/boot\n'
 EOF
-chmod +x "$TMP/bin/grub-mkrelpath"
-sed "s| /boot/| $TMP/boot/|g; s| /vmlinuz-| $TMP/vmlinuz-|g" \
+cat > "$TMP/bin/uname" <<'EOF'
+#!/bin/sh
+case "$1" in
+    -m) printf '%s\n' "$MACHINE" ;;
+    -r) printf '%s\n' "$RUNNING" ;;
+esac
+EOF
+chmod +x "$TMP/bin/grub-mkrelpath" "$TMP/bin/uname"
+sed "s| /boot/| $TMP/boot/|g; s| /vmlinu| $TMP/vmlinu|g" \
     /etc/grub.d/10_linux > "$TMP/image/etc/grub.d/10_linux"
 awk '/^set_config\(\)/ { copying=1 } copying { print } copying && /^}/ { exit }' "$POSTINST" > "$TMP/kernel-default.sh"
 awk '/^[[:space:]]*grub_set\(\)/ { copying=1 } copying { print } copying && /^[[:space:]]*}/ { exit }' "$POSTINST" >> "$TMP/kernel-default.sh"
 grep -F 'grub_set GRUB_TOP_LEVEL' "$POSTINST" >> "$TMP/kernel-default.sh"
-sed -i "s|/etc/default/grub|$TMP/image/etc/default/grub|g; s|/boot/vmlinuz-|$TMP/boot/vmlinuz-|g" "$TMP/kernel-default.sh"
-for arch in amd64 arm64; do
+sed -i "s|/etc/default/grub|$TMP/image/etc/default/grub|g; s|/boot/vmlinu|$TMP/boot/vmlinu|g" "$TMP/kernel-default.sh"
+sed "s|\$UID|0|; s|cd /boot |cd $TMP/boot |" "$PRUNE_BOOT" > "$TMP/prune-boot"
+for target in x86_64:vmlinuz:amd64 aarch64:vmlinuz:arm64 riscv64:vmlinux:riscv64; do
+    IFS=: read -r machine stem arch <<< "$target"
     incoming="7.3.4+deb13-$arch"
     retained="7.3.4+deb14-$arch"
-    rm -f "$TMP/boot/"{vmlinuz,initrd.img}-*
-    touch "$TMP/boot/vmlinuz-$incoming" "$TMP/boot/initrd.img-$incoming"
+    rm -f "$TMP/boot/"{vmlinuz,vmlinux,initrd.img}-*
+    touch "$TMP/boot/$stem-$incoming" "$TMP/boot/initrd.img-$incoming"
     sh "$TMP/kernel-default.sh"
-    touch "$TMP/boot/vmlinuz-$retained" "$TMP/boot/initrd.img-$retained"
-    grub_probe="$TMP/bin/grub-probe" grub_mkrelpath="$TMP/bin/grub-mkrelpath" generate
+    touch "$TMP/boot/$stem-$retained" "$TMP/boot/initrd.img-$retained"
+    MACHINE="$machine" grub_probe="$TMP/bin/grub-probe" grub_mkrelpath="$TMP/bin/grub-mkrelpath" generate
     first_kernel=$(awk '$1 ~ /^linux(efi)?$/ { print $2; exit }' "$TMP/boot/grub/grub.cfg")
-    [ "$first_kernel" = "/boot/vmlinuz-$incoming" ] || fail "expected incoming $incoming, got $first_kernel"
-    has "/boot/vmlinuz-$retained"
+    [ "$first_kernel" = "/boot/$stem-$incoming" ] || fail "expected incoming $incoming, got $first_kernel"
+    has "/boot/$stem-$retained"
+    RUNNING="$incoming" bash "$TMP/prune-boot" > /dev/null
+    [ -e "$TMP/boot/$stem-$incoming" ] || fail "pruned the running kernel $incoming"
+    [ ! -e "$TMP/boot/$stem-$retained" ] || fail "kept the superseded kernel $retained"
 done
 
 printf 'GRUB override, kernel selection and NVMe isolation tests passed\n'

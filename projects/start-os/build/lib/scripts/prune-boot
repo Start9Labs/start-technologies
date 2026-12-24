@@ -11,7 +11,7 @@ current_kernel=$(uname -r)
 
 cd /boot || { echo "/boot directory not found!"; exit 1; }
 
-for file in vmlinuz-* initrd.img-* System.map-* config-*; do
+for file in vmlinu[xz]-* initrd.img-* System.map-* config-*; do
     [ -e "$file" ] || continue
     if [[ "$file" == *"$current_kernel"* ]]; then
         continue
