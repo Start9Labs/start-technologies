@@ -47,6 +47,7 @@ function harness(moduleOverrides = new Map(), globals = {}) {
       'RpcSocketService',
       'ServerIdentityService',
       'i18nPipe',
+      'i18nService',
       'StaleUiService',
       'PATCH_CACHE',
       'RELATIVE_URL',
@@ -173,6 +174,7 @@ function harness(moduleOverrides = new Map(), globals = {}) {
         Buffer,
         URL,
         TextEncoder,
+        AbortController,
         AbortSignal,
         structuredClone,
         ...globals,
@@ -518,6 +520,10 @@ test('StartOS derives the method path and forwards results untouched', async () 
   assert.equal(requests[2].method, 'package.action.get-input')
   await rpc.server.logs({ limit: 1 }, { timeout: 10000 })
   assert.equal(requests[3].timeout, 10000)
+  const forceStop = { id: 'demo', forceStopAt: '2026-10-10T12:00:30Z' }
+  assert.equal(await rpc.package.forceStop(forceStop), null)
+  assert.equal(requests[4].method, 'package.force-stop')
+  assert.equal(requests[4].params, forceStop)
 })
 
 function normalStreamFixture() {
@@ -1433,13 +1439,11 @@ test('StartOS mock routes keep build identity and UPS discovery and expose no re
   dependencies.set(tokens.WA_SESSION_STORAGE, null)
   dependencies.set(tokens.AuthService, { isVerified$: of(true) })
   dependencies.set(tokens.PATCH_CACHE, new BehaviorSubject({ value: {} }))
+  dependencies.set(tokens.ConfigService, { gitHash: 'configured-os-build' })
   const client = new (load(
     'projects/start-os/web/ui/src/app/services/api/embassy-mock-api.service.ts',
   ).MockApiService)()
-  assert.equal(
-    await client.rpc['git-info']({}),
-    dependencies.get(tokens.ConfigService).gitHash,
-  )
+  assert.equal(await client.rpc.gitInfo({}), 'configured-os-build')
   assert.equal(
     (await client.rpc.server['nut-scan']({}))[0].driver,
     'usbhid-ups',
@@ -1454,6 +1458,474 @@ test('StartOS mock routes keep build identity and UPS discovery and expose no re
     client.rpc.registry.package.get({ registry: 'https://registry.test/' }),
     /No handler for registry\.package\.get/,
   )
+})
+
+test('StartOS force-stop mock checks its live episode independently of seed and client cache', async () => {
+  const oldDeadline = new Date(Date.now() - 120000).toISOString()
+  const deadline = new Date(Date.now() - 60000).toISOString()
+  const status = {
+    desired: { main: 'stopped' },
+    started: new Date(Date.now() - 3600000).toISOString(),
+    forceStopAt: deadline,
+    error: null,
+    health: {},
+  }
+  const { dependencies, tokens, load } = harness(
+    new Map([
+      ['src/app/utils/acme', {}],
+      ['./api.fixures', { Mock: {} }],
+      [
+        './mock-patch',
+        {
+          mockPatchData: {
+            packageData: {
+              service: { statusInfo: { ...status, forceStopAt: oldDeadline } },
+            },
+          },
+        },
+      ],
+      ['./md-sample.md', ''],
+    ]),
+  )
+  dependencies.set(tokens.WA_SESSION_STORAGE, null)
+  dependencies.set(tokens.PATCH_CACHE, new BehaviorSubject({ value: {} }))
+  const client = new (load(
+    'projects/start-os/web/ui/src/app/services/api/embassy-mock-api.service.ts',
+  ).MockApiService)()
+  await client.mockRevision([
+    {
+      op: 'replace',
+      path: '/packageData/service/statusInfo',
+      value: status,
+    },
+  ])
+  await assert.rejects(
+    client.rpc.package.forceStop({ id: 'service', forceStopAt: oldDeadline }),
+    /not eligible/,
+  )
+  await assert.rejects(
+    client.rpc.package.forceStop({
+      id: 'service',
+      forceStopAt: deadline,
+      skipUninit: true,
+    }),
+    /not eligible/,
+  )
+  const revisions = []
+  const subscription = client.mockWsSource$.subscribe(revision =>
+    revisions.push(revision),
+  )
+  await client.rpc.package.forceStop({ id: 'service', forceStopAt: deadline })
+  assert.deepEqual(JSON.parse(JSON.stringify(revisions[0].patch)), [
+    {
+      op: 'replace',
+      path: '/packageData/service/statusInfo',
+      value: {
+        desired: { main: 'stopped' },
+        forceStopAt: null,
+        started: null,
+        error: null,
+        health: {},
+      },
+    },
+  ])
+  await assert.rejects(
+    client.rpc.package.forceStop({ id: 'service', forceStopAt: deadline }),
+    /not eligible/,
+  )
+  await assert.rejects(
+    client.rpc.package.forceStop({ id: 'missing', forceStopAt: deadline }),
+    /not eligible/,
+  )
+  await client.mockRevision([
+    {
+      op: 'replace',
+      path: '/packageData/service/statusInfo',
+      value: { ...status, started: null, forceStopSkipUninit: true },
+    },
+  ])
+  await assert.rejects(
+    client.rpc.package.forceStop({ id: 'service', forceStopAt: deadline }),
+    /not eligible/,
+  )
+  await client.rpc.package.forceStop({
+    id: 'service',
+    forceStopAt: deadline,
+    skipUninit: true,
+  })
+  await assert.rejects(
+    client.rpc.package.forceStop({
+      id: 'service',
+      forceStopAt: deadline,
+      skipUninit: true,
+    }),
+    /not eligible/,
+  )
+  subscription.unsubscribe()
+})
+
+function mockInstallation(seed = {}) {
+  const template = {
+    s9pk: { archive: 'outgoing' },
+    statusInfo: {
+      desired: { main: 'running' },
+      started: null,
+      forceStopAt: null,
+      error: null,
+      health: {},
+    },
+    stateInfo: {
+      state: 'installed',
+      manifest: { id: 'service', version: '1.0.0', title: 'Current' },
+    },
+  }
+  const timers = new Map()
+  let nextTimer = 0
+  const overrides = new Map([
+    ['src/app/utils/acme', {}],
+    ['./api.fixures', { Mock: { LocalPkgs: { service: template } } }],
+    ['./mock-patch', mockPatchFixture({ packageData: seed })],
+    ['./md-sample.md', ''],
+  ])
+  const { dependencies, tokens, load } = harness(overrides, {
+    setTimeout: callback => {
+      timers.set(++nextTimer, callback)
+      return nextTimer
+    },
+    clearTimeout: timer => timers.delete(timer),
+  })
+  const { pauseFor } = load(
+    'shared-libs/ts-modules/shared/src/util/misc.util.ts',
+  )
+  overrides.set('@start9labs/shared', {
+    i18nPipe: tokens.i18nPipe,
+    pauseFor: (ms, signal) =>
+      signal ? pauseFor(ms, signal) : Promise.resolve(),
+  })
+  dependencies.set(tokens.WA_SESSION_STORAGE, null)
+  dependencies.set(tokens.PATCH_CACHE, new BehaviorSubject({ value: {} }))
+  const client = new (load(
+    'projects/start-os/web/ui/src/app/services/api/embassy-mock-api.service.ts',
+  ).MockApiService)()
+  const revisions = []
+  client.mockWsSource$.subscribe(revision => revisions.push(revision))
+  const state = () => client.mockData('/packageData/service/stateInfo')
+  const advance = async () => {
+    const callbacks = Array.from(timers.values())
+    timers.clear()
+    callbacks.forEach(callback => callback())
+    await new Promise(setImmediate)
+  }
+  const until = async predicate => {
+    for (let step = 0; !predicate() && step < 40; step++) {
+      assert.ok(timers.size, 'Installation has pending progress')
+      await advance()
+    }
+    assert.ok(predicate(), 'Installation reached its expected phase')
+  }
+  return { client, template, state, timers, advance, until, revisions }
+}
+
+test('mock installation uses authoritative outgoing data and completes the requested version', async () => {
+  const fixture = mockInstallation()
+  const { client, template, state, until } = fixture
+  await client.mockRevision([
+    {
+      op: 'add',
+      path: '/packageData/service',
+      value: structuredClone(template),
+    },
+  ])
+  await client.rpc.package.install({ id: 'service', version: '2.0.0' })
+  assert.equal(state().state, 'updating')
+  assert.equal(state().manifest.version, '1.0.0')
+  assert.equal(state().manifest.title, 'Current')
+  assert.equal(state().installingInfo.newManifest.version, '2.0.0')
+  await assert.rejects(
+    client.rpc.package.install({ id: 'service', version: '3.0.0' }),
+    /Unavailable/,
+  )
+  await until(() => state().state === 'installed')
+  assert.equal(state().manifest.version, '2.0.0')
+  assert.equal(
+    client.mockData('/packageData/service/statusInfo/desired/main'),
+    'running',
+  )
+  await client.rpc.package.cancelInstall({ id: 'service' })
+  assert.equal(state().manifest.version, '2.0.0')
+  await client.rpc.package.install({ id: 'service', version: '3.0.0' })
+  assert.equal(state().manifest.version, '2.0.0')
+  assert.equal(state().installingInfo.progress.overall.done, 0)
+  assert.equal(state().installingInfo.progress.phases[0].progress.done, 0)
+  await until(() => state().state === 'installed')
+  assert.equal(state().manifest.version, '3.0.0')
+})
+
+for (const [phase, reached] of [
+  ['queued', () => true],
+  ['downloading', progress => progress.phases[0].progress?.done > 0],
+  ['validating', progress => progress.phases[0].progress === true],
+  [
+    'nested init',
+    progress =>
+      typeof progress.phases[2].progress === 'object' &&
+      progress.phases[2].progress !== null,
+  ],
+  ['finishing', progress => progress.overall === true],
+]) {
+  test(`cancelling a mock update during ${phase} retains the outgoing version and retires progress`, async () => {
+    const { client, template, state, until, timers, advance, revisions } =
+      mockInstallation()
+    await client.mockRevision([
+      {
+        op: 'add',
+        path: '/packageData/service',
+        value: structuredClone(template),
+      },
+    ])
+    await client.rpc.package.install({ id: 'service', version: '2.0.0' })
+    await until(() => reached(state().installingInfo.progress))
+    await client.mockRevision([
+      {
+        op: 'replace',
+        path: '/packageData/service/statusInfo/desired/main',
+        value: 'stopped',
+      },
+    ])
+    await client.rpc.package.cancelInstall({ id: 'service' })
+    const lastRevision = revisions.length
+    assert.equal(state().state, 'installed')
+    assert.equal(state().manifest.version, '1.0.0')
+    assert.equal(
+      client.mockData('/packageData/service/statusInfo/desired/main'),
+      'stopped',
+    )
+    assert.equal(timers.size, 0)
+    await advance()
+    assert.equal(revisions.length, lastRevision)
+    assert.equal(client.installations.size, 0)
+    await client.rpc.package.install({ id: 'service', version: '3.0.0' })
+    await until(() => state().state === 'installed')
+    assert.equal(state().manifest.version, '3.0.0')
+  })
+}
+
+test('fresh mock installs and restores cancel without reappearing or changing their fixtures', async () => {
+  const seed = {
+    service: {
+      stateInfo: { state: 'installed', manifest: { version: 'seed' } },
+    },
+  }
+  const { client, template, state, until, advance, revisions } =
+    mockInstallation(seed)
+  await client.mockRevision([{ op: 'remove', path: '/packageData/service' }])
+  await client.rpc.package.install({ id: 'service', version: '2.0.0' })
+  assert.equal(state().state, 'installing')
+  assert.equal(state().installingInfo.newManifest.version, '2.0.0')
+  await until(
+    () => state().installingInfo.progress.phases[0].progress?.done > 0,
+  )
+  await client.rpc.package.cancelInstall({ id: 'service' })
+  const cancelled = revisions.length
+  await advance()
+  assert.equal(client.mockData('/packageData/service'), undefined)
+  assert.equal(revisions.length, cancelled)
+  assert.equal(seed.service.stateInfo.manifest.version, 'seed')
+  assert.equal(template.stateInfo.manifest.version, '1.0.0')
+  await client.rpc.package.backup.restore({ ids: ['service'] })
+  assert.equal(state().state, 'restoring')
+  await client.rpc.package.cancelInstall({ id: 'service' })
+  await advance()
+  assert.equal(client.mockData('/packageData/service'), undefined)
+  assert.equal(client.installations.size, 0)
+})
+
+test('replacing mock restore progress retires its predecessor without retiring the new operation', async () => {
+  const { client, state, until, advance, revisions } = mockInstallation()
+  await client.rpc.package.backup.restore({ ids: ['service'] })
+  const old = client.installations.get('service')
+  await client.rpc.package.backup.restore({ ids: ['service'] })
+  const replacement = client.installations.get('service')
+  assert.notEqual(old, replacement)
+  assert.equal(old.signal.aborted, true)
+  await advance()
+  assert.equal(client.installations.get('service'), replacement)
+  await until(() => state().state === 'installed')
+  assert.equal(state().manifest.version, '1.0.0')
+  const completed = revisions.length
+  await advance()
+  assert.equal(revisions.length, completed)
+  assert.equal(client.installations.size, 0)
+})
+
+test('Force stop warns about the phase it confirms and sends that request', () => {
+  const { Subject } = require('rxjs')
+  const { PatchDB } = require('patch-db-client')
+  const ApiService = Symbol('ApiService')
+  const TimeService = Symbol('TimeService')
+  const stop = { id: 'service', forceStopAt: '2026-10-10T12:00:30.123456Z' }
+  for (const [request, expected] of [
+    [stop, /data loss.*bad state/],
+    [
+      { ...stop, skipUninit: true },
+      /skips its cleanup.*Data may be lost or incompatible/,
+    ],
+  ]) {
+    const { dependencies, tokens, load } = harness(
+      new Map([
+        ['src/app/services/api/embassy-api.service', { ApiService }],
+        ['./time.service', { TimeService }],
+      ]),
+    )
+    const confirmation = new Subject()
+    const requests = []
+    let warning
+    dependencies.set(ApiService, {
+      rpc: { package: { forceStop: async sent => requests.push(sent) } },
+    })
+    dependencies.set(TimeService, {})
+    dependencies.set(PatchDB, {})
+    dependencies.set(tokens.i18nService, {})
+    dependencies.set(tokens.TaskService, { run: task => task() })
+    dependencies.set(tokens.DialogService, {
+      openConfirm: ({ data }) => {
+        warning = data.content
+        return confirmation
+      },
+    })
+    const controls = new (load(
+      'projects/start-os/web/ui/src/app/services/controls.service.ts',
+    ).ControlsService)()
+    controls.forceStop(request)
+    assert.match(warning, expected)
+    confirmation.next(false)
+    confirmation.complete()
+    assert.deepEqual(requests, [])
+
+    const confirmed = new Subject()
+    dependencies.set(tokens.DialogService, {
+      openConfirm: () => confirmed,
+    })
+    const another = new (load(
+      'projects/start-os/web/ui/src/app/services/controls.service.ts',
+    ).ControlsService)()
+    const params = { ...request }
+    another.forceStop(params)
+    params.forceStopAt = '2026-10-10T12:05:30Z'
+    params.skipUninit = !request.skipUninit
+    confirmed.next(true)
+    confirmed.complete()
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].id, request.id)
+    assert.equal(requests[0].forceStopAt, request.forceStopAt)
+    assert.equal(requests[0].skipUninit, request.skipUninit)
+  }
+})
+
+test('a service the server is stopping reads as stopping whatever it does next', () => {
+  const { getInstalledBaseStatus } = harness().load(
+    'projects/start-os/web/ui/src/app/services/pkg-status-rendering.service.ts',
+  )
+  const time = '2026-10-10T12:00:30Z'
+  for (const [main, started, forceStopAt, expected] of [
+    ['running', time, time, 'stopping'],
+    ['running', null, time, 'stopping'],
+    ['running', time, null, 'running'],
+    ['running', null, null, 'starting'],
+    ['stopped', time, null, 'stopping'],
+    ['stopped', null, time, 'stopping'],
+    ['stopped', null, null, 'stopped'],
+    ['restarting', time, time, 'restarting'],
+    ['backing-up', null, time, 'backing-up'],
+  ]) {
+    assert.equal(
+      getInstalledBaseStatus({
+        desired: { main },
+        started,
+        forceStopAt,
+        health: {},
+        error: null,
+      }),
+      expected,
+      `${main}, started ${started}, deadline ${forceStopAt}`,
+    )
+  }
+})
+
+test('shutdown status takes precedence over critical tasks without hiding launch failures', () => {
+  const { getInstalledPrimaryStatus } = harness().load(
+    'projects/start-os/web/ui/src/app/services/pkg-status-rendering.service.ts',
+  )
+  const pkg = {
+    stateInfo: { state: 'installed', manifest: { id: 'service' } },
+    statusInfo: {
+      desired: { main: 'running' },
+      started: null,
+      health: {},
+      error: null,
+      forceStopAt: '2026-10-10T12:00:30Z',
+    },
+    currentDependencies: {},
+    tasks: {
+      task: {
+        active: true,
+        task: { packageId: 'service', severity: 'critical' },
+      },
+    },
+  }
+  assert.equal(getInstalledPrimaryStatus(pkg), 'stopping')
+  pkg.statusInfo.forceStopAt = null
+  assert.equal(getInstalledPrimaryStatus(pkg), 'task-required')
+  pkg.statusInfo.error = { details: 'initialization failed' }
+  assert.equal(getInstalledPrimaryStatus(pkg), 'error')
+})
+
+test('Force stop decoders default legacy deadlines and preserve the issued episode', () => {
+  const { load } = harness()
+  const status = {
+    desired: { main: 'stopped' },
+    started: null,
+    error: null,
+    health: {},
+  }
+  const deadline = '2026-10-10T12:00:30.123456Z'
+  for (const file of ['types.schemas.ts', 'rpc/effects.schemas.ts']) {
+    const { StatusInfo } = load(
+      `shared-libs/ts-modules/start-core/lib/osBindings/${file}`,
+    )
+    assert.equal(StatusInfo.parse(status).forceStopAt, null)
+    assert.equal(StatusInfo.parse(status).forceStopSkipUninit, undefined)
+    const cleanup = StatusInfo.parse({
+      ...status,
+      forceStopAt: deadline,
+      forceStopSkipUninit: true,
+    })
+    assert.equal(cleanup.forceStopAt, deadline)
+    assert.equal(cleanup.forceStopSkipUninit, true)
+    assert.equal(
+      StatusInfo.parse({ ...status, forceStopAt: null }).forceStopAt,
+      null,
+    )
+    assert.equal(
+      StatusInfo.parse({ ...status, forceStopAt: deadline }).forceStopAt,
+      deadline,
+    )
+  }
+})
+
+test('Force stop input decoders retain explicit cleanup confirmation', () => {
+  const { load } = harness()
+  const request = { id: 'demo', forceStopAt: '2026-10-10T12:00:30.123456Z' }
+  for (const file of ['types.schemas.ts', 'rpc/start-os.schemas.ts']) {
+    const { ForceStopParams } = load(
+      `shared-libs/ts-modules/start-core/lib/osBindings/${file}`,
+    )
+    assert.equal(ForceStopParams.parse(request).skipUninit, undefined)
+    assert.equal(
+      ForceStopParams.parse({ ...request, skipUninit: true }).skipUninit,
+      true,
+    )
+  }
 })
 
 test('StartOS generated UPS contracts preserve the selected USB location', () => {

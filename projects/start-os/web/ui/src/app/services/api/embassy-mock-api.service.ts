@@ -58,6 +58,7 @@ import { getDriveName } from 'src/app/utils/get-drive-name'
 import { parsePemPublicKey, parsePublicKeys } from 'src/app/utils/public-keys'
 import { sshKeyRows } from 'src/app/utils/ssh-keys'
 import { BackupRun } from 'src/app/routes/portal/routes/system/routes/backups/backup.types'
+import { forceStopAt } from '../force-stop'
 import { Mock } from './api.fixures'
 import { BTC_ICON, LND_ICON, PROXY_ICON } from './api-icons'
 import {
@@ -155,6 +156,8 @@ export class MockApiService extends ApiService implements StartupApiService {
   private drives?: Map<string, number>
   private history?: BackupRun[]
   private readonly conversionJobs: T.ServerStatus['backupConversions'] = {}
+  // An aborted installation cannot publish into its replacement.
+  private readonly installations = new Map<string, AbortController>()
 
   private get attachedDrives() {
     return (this.drives ??= new Map(
@@ -1416,14 +1419,15 @@ export class MockApiService extends ApiService implements StartupApiService {
     'package.install': async params => {
       await pauseFor(2000)
 
-      const existing = mockPatchData.packageData[params.id]
-
+      const existing: PackageDataEntry | undefined = this.mockData(
+        `/packageData/${params.id}`,
+      )
       let value: PackageDataEntry<InstallingState | UpdatingState>
       let finalManifest: T.Manifest
-      if (existing && existing.stateInfo.state === 'installed') {
-        // Updating: preserve the installed manifest so LocalPackagesService
-        // keeps the row visible and the item component renders its progress
-        // circle.
+      if (existing) {
+        if (existing.stateInfo.state !== 'installed') {
+          throw new Error(this.i18n.transform('Unavailable'))
+        }
         const manifest = existing.stateInfo.manifest
         finalManifest = { ...manifest, version: params.version }
         value = {
@@ -1434,28 +1438,26 @@ export class MockApiService extends ApiService implements StartupApiService {
             s9pk: existing.s9pk,
             installingInfo: {
               newManifest: finalManifest,
-              progress: PROGRESS,
+              progress: structuredClone(PROGRESS),
             },
           },
         }
       } else {
-        // Fresh install: no prior manifest to preserve.
-        finalManifest = Mock.LocalPkgs[params.id]?.stateInfo.manifest!
+        finalManifest = {
+          ...Mock.LocalPkgs[params.id]?.stateInfo.manifest!,
+          version: params.version,
+        }
         value = {
           ...Mock.LocalPkgs[params.id]!,
           stateInfo: {
             state: 'installing',
             installingInfo: {
               newManifest: finalManifest,
-              progress: PROGRESS,
+              progress: structuredClone(PROGRESS),
             },
           },
         }
       }
-
-      setTimeout(async () => {
-        this.installProgress(params.id, finalManifest)
-      }, 1000)
 
       const patch: AddOperation<
         PackageDataEntry<InstallingState | UpdatingState>
@@ -1467,19 +1469,32 @@ export class MockApiService extends ApiService implements StartupApiService {
         },
       ]
       this.mockRevision(patch)
+      this.startInstallProgress(params.id, finalManifest)
 
       return null
     },
     'package.cancel-install': async params => {
       await pauseFor(500)
-
-      const patch: RemoveOperation[] = [
-        {
-          op: PatchOp.REMOVE,
-          path: `/packageData/${params.id}`,
-        },
-      ]
-      this.mockRevision(patch)
+      this.installations.get(params.id)?.abort()
+      const state: StateInfo | undefined = this.mockData(
+        `/packageData/${params.id}/stateInfo`,
+      )
+      if (state?.state === 'updating') {
+        this.mockRevision([
+          {
+            op: PatchOp.REPLACE,
+            path: `/packageData/${params.id}/stateInfo`,
+            value: { state: 'installed', manifest: state.manifest },
+          },
+        ])
+      } else if (
+        state?.state === 'installing' ||
+        state?.state === 'restoring'
+      ) {
+        this.mockRevision([
+          { op: PatchOp.REMOVE, path: `/packageData/${params.id}` },
+        ])
+      }
 
       return null
     },
@@ -1591,10 +1606,6 @@ export class MockApiService extends ApiService implements StartupApiService {
     'package.backup.restore': async params => {
       await pauseFor(2000)
       const patch: AddOperation<PackageDataEntry>[] = params.ids.map(id => {
-        setTimeout(async () => {
-          this.installProgress(id)
-        }, 2000)
-
         return {
           op: PatchOp.ADD,
           path: `/packageData/${id}`,
@@ -1604,7 +1615,7 @@ export class MockApiService extends ApiService implements StartupApiService {
               state: 'restoring',
               installingInfo: {
                 newManifest: Mock.LocalPkgs[id]?.stateInfo.manifest!,
-                progress: PROGRESS,
+                progress: structuredClone(PROGRESS),
               },
             },
           },
@@ -1612,6 +1623,13 @@ export class MockApiService extends ApiService implements StartupApiService {
       })
 
       this.mockRevision(patch)
+      for (const id of params.ids) {
+        this.startInstallProgress(
+          id,
+          Mock.LocalPkgs[id]?.stateInfo.manifest!,
+          2000,
+        )
+      }
 
       return null
     },
@@ -1626,6 +1644,7 @@ export class MockApiService extends ApiService implements StartupApiService {
             op: PatchOp.REPLACE,
             path,
             value: {
+              forceStopAt: null,
               error: null,
               desired: { main: 'running' },
               started: new Date().toISOString(),
@@ -1669,6 +1688,7 @@ export class MockApiService extends ApiService implements StartupApiService {
           op: PatchOp.REPLACE,
           path,
           value: {
+            forceStopAt: null,
             desired: { main: 'running' },
             started: null,
             error: null,
@@ -1691,6 +1711,7 @@ export class MockApiService extends ApiService implements StartupApiService {
             op: PatchOp.REPLACE,
             path,
             value: {
+              forceStopAt: null,
               desired: { main: 'running' },
               error: null,
               started: new Date().toISOString(),
@@ -1734,6 +1755,7 @@ export class MockApiService extends ApiService implements StartupApiService {
           op: PatchOp.REPLACE,
           path,
           value: {
+            forceStopAt: null,
             desired: { main: 'restarting', restartAgain: false },
             started: null,
             error: null,
@@ -1756,6 +1778,7 @@ export class MockApiService extends ApiService implements StartupApiService {
             op: PatchOp.REPLACE,
             path: path,
             value: {
+              forceStopAt: null,
               desired: { main: 'stopped' },
               error: null,
               health: {},
@@ -1771,6 +1794,7 @@ export class MockApiService extends ApiService implements StartupApiService {
           op: PatchOp.REPLACE,
           path: path,
           value: {
+            forceStopAt: null,
             desired: { main: 'stopped' },
             error: null,
             health: {},
@@ -1781,6 +1805,34 @@ export class MockApiService extends ApiService implements StartupApiService {
 
       this.mockRevision(patch)
 
+      return null
+    },
+    'package.force-stop': async params => {
+      await pauseFor(2000)
+      // Eligibility uses mock-server state independently of client subscription projections.
+      const status = (
+        this.mockData('/packageData') as DataModel['packageData']
+      )[params.id]?.statusInfo
+      if (
+        !status ||
+        forceStopAt(status, Date.now()) !== params.forceStopAt ||
+        !!status.forceStopSkipUninit !== !!params.skipUninit
+      ) {
+        throw new Error('Service is not eligible for force stop')
+      }
+      this.mockRevision<T.StatusInfo>([
+        {
+          op: PatchOp.REPLACE,
+          path: `/packageData/${params.id}/statusInfo`,
+          value: {
+            desired: { main: 'stopped' },
+            forceStopAt: null,
+            started: null,
+            error: null,
+            health: {},
+          },
+        },
+      ])
       return null
     },
     'package.rebuild': async params => {
@@ -2483,20 +2535,36 @@ export class MockApiService extends ApiService implements StartupApiService {
     return progress
   }
 
+  private startInstallProgress(
+    id: string,
+    finalManifest: T.Manifest,
+    delay = 1000,
+  ): void {
+    this.installations.get(id)?.abort()
+    const controller = new AbortController()
+    this.installations.set(id, controller)
+    void pauseFor(delay, controller.signal)
+      .then(() => this.installProgress(id, finalManifest, controller.signal))
+      .catch(error => {
+        if (!controller.signal.aborted) console.error(error)
+      })
+      .finally(() => {
+        if (this.installations.get(id) === controller) {
+          this.installations.delete(id)
+        }
+      })
+  }
+
   private async installProgress(
     id: string,
-    finalManifest?: T.Manifest,
+    finalManifest: T.Manifest,
+    signal: AbortSignal,
   ): Promise<void> {
-    // Cast to any: the finalization phase becomes a nested FullProgress at
-    // runtime (a service's setInitProgress, injected by installInitProgress).
     const progress: any = JSON.parse(JSON.stringify(PROGRESS))
 
     for (let [i, phase] of progress.phases.entries() as [number, any][]) {
-      // The last phase is finalization ("Installing"): the service reports its
-      // own progress via setInitProgress, which the host nests here — but only
-      // now, once download/validation are done. Inject it then, and animate it.
       if (i === progress.phases.length - 1) {
-        await this.installInitProgress(id, i)
+        await this.installInitProgress(id, i, signal)
 
         if (
           progress.overall &&
@@ -2519,7 +2587,7 @@ export class MockApiService extends ApiService implements StartupApiService {
         phase.progress === true ||
         !phase.progress.total
       ) {
-        await pauseFor(2000)
+        await pauseFor(2000, signal)
 
         const patches: Operation<any>[] = [
           {
@@ -2529,7 +2597,6 @@ export class MockApiService extends ApiService implements StartupApiService {
           },
         ]
 
-        // overall
         if (
           progress.overall &&
           typeof progress.overall === 'object' &&
@@ -2551,7 +2618,7 @@ export class MockApiService extends ApiService implements StartupApiService {
         const step = phase.progress.total / 4
 
         while (phase.progress.done < phase.progress.total) {
-          await pauseFor(500)
+          await pauseFor(500, signal)
 
           phase.progress.done += step
 
@@ -2563,7 +2630,6 @@ export class MockApiService extends ApiService implements StartupApiService {
             },
           ]
 
-          // overall
           if (
             progress.overall &&
             typeof progress.overall === 'object' &&
@@ -2583,7 +2649,7 @@ export class MockApiService extends ApiService implements StartupApiService {
           this.mockRevision(patches)
 
           if (phase.progress.done === phase.progress.total) {
-            await pauseFor(250)
+            await pauseFor(250, signal)
             this.mockRevision([
               {
                 op: PatchOp.REPLACE,
@@ -2596,7 +2662,7 @@ export class MockApiService extends ApiService implements StartupApiService {
       }
     }
 
-    await pauseFor(1000)
+    await pauseFor(1000, signal)
     this.mockRevision([
       {
         op: PatchOp.REPLACE,
@@ -2605,30 +2671,24 @@ export class MockApiService extends ApiService implements StartupApiService {
       },
     ])
 
-    await pauseFor(1000)
+    await pauseFor(1000, signal)
     const patch2: Operation<StateInfo>[] = [
       {
         op: PatchOp.REPLACE,
         path: `/packageData/${id}/stateInfo`,
         value: {
           state: 'installed',
-          manifest: finalManifest ?? Mock.LocalPkgs[id]?.stateInfo.manifest!,
+          manifest: finalManifest,
         },
       },
     ]
     this.mockRevision(patch2)
   }
 
-  // Drives a service's nested init progress at the install's finalization
-  // ("Installing") phase. Injects INIT_PROGRESS in place of the not-started
-  // (null) phase — every sub-phase starting "waiting" — then runs them all at
-  // once (sub-phases can execute concurrently): an indeterminate sub-phase sits
-  // "in progress" for a beat, a determinate one climbs its percentage, and each
-  // completion advances the nested overall (the parent row's bar). Mirrors the
-  // host: the sub-phases appear only now, not earlier.
   private async installInitProgress(
     id: string,
     parentIdx: number,
+    signal: AbortSignal,
   ): Promise<void> {
     const base = `/packageData/${id}/stateInfo/installingInfo/progress/phases/${parentIdx}/progress`
     const init: any = JSON.parse(JSON.stringify(INIT_PROGRESS))
@@ -2647,7 +2707,6 @@ export class MockApiService extends ApiService implements StartupApiService {
 
     await Promise.all(
       init.phases.map(async (sub: any, j: number) => {
-        // start this sub-phase (it has been showing "waiting")
         this.mockRevision([
           {
             op: PatchOp.REPLACE,
@@ -2664,7 +2723,7 @@ export class MockApiService extends ApiService implements StartupApiService {
           const step = sub.progress.total / 4
 
           while (sub.progress.done < sub.progress.total) {
-            await pauseFor(600)
+            await pauseFor(600, signal)
             sub.progress.done += step
             this.mockRevision([
               {
@@ -2675,8 +2734,7 @@ export class MockApiService extends ApiService implements StartupApiService {
             ])
           }
         } else {
-          // indeterminate (false) — let the value-less bar animate before completing
-          await pauseFor(3000)
+          await pauseFor(3000, signal)
         }
 
         this.mockRevision([
@@ -2687,7 +2745,6 @@ export class MockApiService extends ApiService implements StartupApiService {
           },
         ])
 
-        // advance the nested overall as each sub-phase finishes
         if (overall && typeof overall === 'object' && overall.total) {
           overall.done += overall.total / init.phases.length
           this.mockRevision([

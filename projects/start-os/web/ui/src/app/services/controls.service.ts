@@ -9,11 +9,20 @@ import {
 } from '@start9labs/shared'
 import { T } from '@start9labs/start-core'
 import { PatchDB } from 'patch-db-client'
-import { defaultIfEmpty, defer, filter, firstValueFrom, of } from 'rxjs'
+import {
+  defaultIfEmpty,
+  defer,
+  filter,
+  firstValueFrom,
+  Observable,
+  of,
+} from 'rxjs'
 import { ApiService } from 'src/app/services/api/embassy-api.service'
 import { DataModel } from 'src/app/services/patch-db/data-model'
 import { getAllPackages } from 'src/app/utils/get-package-data'
 import { hasCurrentDeps } from 'src/app/utils/has-deps'
+import { forceStopAt$ } from './force-stop'
+import { TimeService } from './time.service'
 
 @Injectable({
   providedIn: 'root',
@@ -25,6 +34,35 @@ export class ControlsService {
   private readonly patch = inject<PatchDB<DataModel>>(PatchDB)
   private readonly i18n = inject(i18nPipe)
   private readonly i18nService = inject(i18nService)
+  private readonly time = inject(TimeService)
+
+  forceStopAt$(status$: Observable<T.StatusInfo>) {
+    return forceStopAt$(status$, this.time.now$)
+  }
+
+  /** The server rejects a request whose stop phase has ended or changed. */
+  forceStop(params: T.ForceStopParams) {
+    const request = { ...params }
+    this.dialog
+      .openConfirm({
+        label: 'Warning',
+        size: 's',
+        data: {
+          content: request.skipUninit
+            ? 'The outgoing version is stuck cleaning up for this update. Force stopping skips its cleanup and continues installing the new version. Data may be lost or incompatible with the new version. Continue?'
+            : 'Force stopping may cause data loss or leave the service in a bad state. Are you sure you want to force stop?',
+          yes: 'Force stop',
+          no: 'Cancel',
+        },
+      })
+      .pipe(filter(Boolean))
+      .subscribe(() =>
+        this.tasks.run(
+          () => this.api.rpc.package.forceStop(request),
+          'Force stopping',
+        ),
+      )
+  }
 
   async start({ title, id }: T.Manifest, unmet: boolean) {
     const deps =

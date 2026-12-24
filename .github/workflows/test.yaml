@@ -252,6 +252,10 @@ jobs:
           make -C projects/start-sdk bundle
           npm --prefix projects/start-os/container-runtime i --package-lock-only --ignore-scripts --no-audit --no-fund
           git diff --exit-code -- projects/start-os/container-runtime/package-lock.json
+      - name: Build PatchDB client
+        run: npm run build:patch-db
+      - name: Check UI logic
+        run: npm run test:ui
       - name: Validate package CI variants and forge operations
         run: make package-ci-test
       - name: Verify action entrypoints on Node 20
