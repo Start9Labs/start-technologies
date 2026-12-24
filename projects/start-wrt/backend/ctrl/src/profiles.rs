@@ -544,6 +544,29 @@ fn main_dnsmasq<'c, 'a>(cfgs: &'c mut Configs<'a>) -> Option<&'c mut Section<'a>
         .find(|section| is_main_dnsmasq(section))
 }
 
+/// A dnsmasq exclusion must name a device. OpenWrt cannot resolve a network name
+/// while netifd restarts, and the exclusion then matches nothing.
+const LOOPBACK_DEVICE: &str = "lo";
+
+/// The network's own name when it has no device.
+fn interface_device(cfgs: &Configs, interface: &str) -> String {
+    cfgs["network"]
+        .sections
+        .iter()
+        .find(|s| s.ty() == "interface" && s.name().as_deref() == Some(interface))
+        .and_then(|s| s.option("device"))
+        .map_or_else(|| interface.to_owned(), |device| device.to_string())
+}
+
+fn release_from_main_dnsmasq(cfgs: &mut Configs, names: &[&str]) {
+    if let Some(section) = main_dnsmasq(cfgs) {
+        section.lines.retain(|line| {
+            !matches!(line, Line::List { list, item, .. }
+                if list.as_str() == "notinterface" && names.contains(&&*item.as_str()))
+        });
+    }
+}
+
 /// Releases `noresolv` together with a managed upstream.
 fn remove_smartdns_servers(section: &mut Section<'_>, owns: impl Fn(&str) -> bool) -> bool {
     let changed = section.map_list("server", |server| {
@@ -913,13 +936,8 @@ pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> R
         .sections
         .retain(|s| s.name().as_deref() != Some(&section_name));
 
-    if let Some(section) = main_dnsmasq(cfgs) {
-        section.lines.retain(|line| {
-            !matches!(line, Line::List { list, item, .. }
-                if list.as_str() == "notinterface"
-                    && item.as_str() == profile.id.interface.as_str())
-        });
-    }
+    let device = interface_device(cfgs, &profile.id.interface);
+    release_from_main_dnsmasq(cfgs, &[&profile.id.interface, &device]);
 
     let resolution = profile_dns(cfgs, profile);
     let isp = resolution == dns::ProfileDns::Isp;
@@ -957,7 +975,7 @@ pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> R
             // Answers the router's name with this profile's own IPv4 gateway.
             localise_queries: Some("1".to_string()),
             listen_address: vec![profile.gateway_ip.to_string()],
-            notinterface: vec!["loopback".to_string()],
+            notinterface: vec![LOOPBACK_DEVICE.to_string()],
             rebind_domain: vec![],
             rebind_protection: filter_private.clone(),
             rebind_localhost: isp.then(|| "1".to_string()),
@@ -981,7 +999,7 @@ pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> R
         let arena = section.arena;
         section.lines.push(Line::List {
             list: Token::from_str("notinterface", arena),
-            item: Token::from_string(profile.id.interface.clone(), arena),
+            item: Token::from_string(device, arena),
             comment: LineComment::None,
         });
     }
@@ -1240,6 +1258,8 @@ fn delete_config(
         }
     }
 
+    let device = interface_device(cfgs, &id.interface);
+
     // Remove network interface, bridge-vlan, and WireGuard interface + peers
     let wg_peer_type = format!("wireguard_{}", wg_interface_name);
     cfgs["network"].sections.retain(|section| {
@@ -1320,12 +1340,7 @@ fn delete_config(
         .sections
         .retain(|s| s.name().as_deref() != Some(dns_section_name.as_str()));
 
-    if let Some(section) = main_dnsmasq(cfgs) {
-        section.lines.retain(|line| {
-            !matches!(line, Line::List { list, item, .. }
-                if list.as_str() == "notinterface" && item.as_str() == id.interface.as_str())
-        });
-    }
+    release_from_main_dnsmasq(cfgs, &[&id.interface, &device]);
 
     // Remove WiFi stations and VLAN sections referencing this profile's VLAN tag
     cfgs["wireless"].sections.retain(|section| {
@@ -7840,6 +7855,7 @@ config zone
                 vec![crate::dns_inject::inject_hosts_path(iface)]
             );
             assert_eq!(section.interface, vec![iface.to_string()]);
+            assert_eq!(section.notinterface, ["lo"]);
             assert_eq!(section.localise_queries.as_deref(), Some("1"));
             assert_eq!(
                 section.server,
@@ -7890,8 +7906,7 @@ config zone
                 _ => None,
             })
             .collect();
-        assert!(notinterface.contains(&"lan".to_string()));
-        assert!(notinterface.contains(&"guest".to_string()));
+        assert_eq!(notinterface, ["br-lan.1", "br-lan.101"]);
 
         // ISP mode never hijacks port-53 traffic.
         assert!(
@@ -9658,7 +9673,7 @@ config dhcp 'guest'
             for section in &mut cfgs["dhcp"].sections {
                 section.lines.retain(|line| {
                     !matches!(line, Line::List { list, item, .. }
-                        if list.as_str() == "notinterface" && item.as_str() == "guest")
+                        if list.as_str() == "notinterface" && item.as_str() == "br-lan.101")
                 });
             }
             assert!(guest_redirected(&cfgs));
@@ -9719,7 +9734,7 @@ config dhcp 'guest'
         append(
             dir.path(),
             "dhcp",
-            "\nconfig dnsmasq\n\toption domainneeded '1'\n\tlist server '/corp.example/10.0.0.1'\n",
+            "\nconfig dnsmasq\n\toption domainneeded '1'\n\tlist server '/corp.example/10.0.0.1'\n\tlist notinterface 'guest'\n",
         );
         let isp = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
         append(
@@ -9732,6 +9747,8 @@ config dhcp 'guest'
         let router = router_dnsmasq(dir.path()).await;
         assert_eq!(router.server, ["/corp.example/10.0.0.1", "127.0.0.1#5300"]);
         assert_eq!(router.noresolv.as_deref(), Some("1"));
+        assert!(router.notinterface.contains(&"br-lan.101".to_string()));
+        assert!(!router.notinterface.contains(&"guest".to_string()));
 
         let modified = || {
             std::fs::metadata(dir.path().join("dhcp"))
