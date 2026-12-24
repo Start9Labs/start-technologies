@@ -21,6 +21,11 @@ export const SYSTEM_MENU = [
       link: 'volumes',
     },
     {
+      icon: '@tui.usb',
+      item: 'Devices',
+      link: 'devices',
+    },
+    {
       icon: '@tui.hard-drive',
       item: 'Backup Targets',
       link: 'backup-targets',

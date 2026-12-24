@@ -16,6 +16,8 @@ use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 use crate::context::RpcContext;
+use crate::db::model::Database;
+use crate::devices::optical;
 use crate::disk::mount::confined::ConfinedMount;
 use crate::disk::mount::filesystem::bind::Bind;
 use crate::disk::mount::filesystem::block_dev::BlockDev;
@@ -25,7 +27,8 @@ use crate::disk::mount::guard::{GenericMountGuard, TmpMountGuard};
 use crate::disk::mount::util::unmount;
 use crate::prelude::*;
 use crate::service::ServiceStats;
-use crate::util::io::write_file_owned_atomic;
+use crate::util::future::NonDetachingJoinHandle;
+use crate::util::io::{open_file, write_file_owned_atomic};
 use crate::util::rpc_client::UnixRpcClient;
 use crate::util::{FromStrParser, Invoke, new_guid};
 use crate::{InvalidId, PackageId};
@@ -55,6 +58,7 @@ const HARDWARE_ACCELERATION_PATHS: &[&str] = &["/dev/dri", "/dev/nvidia*", "/dev
 const USERSPACE_FILESYSTEM_PATHS: &[&str] = &["/dev/fuse"];
 const VIRTUAL_NETWORKING_PATHS: &[&str] = &["/dev/net/tun"];
 const HARDWARE_VIRTUALIZATION_PATHS: &[&str] = &["/dev/kvm"];
+const DEVICE_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 #[cfg(all(test, target_os = "linux"))]
 mod gc_tests;
@@ -239,6 +243,7 @@ pub struct LxcContainer {
     rpc_bind: TmpMountGuard,
     log_mount: Option<ConfinedMount>,
     config: LxcConfig,
+    device_tracker: Option<NonDetachingJoinHandle<()>>,
     exited: bool,
 }
 impl LxcContainer {
@@ -360,6 +365,7 @@ impl LxcContainer {
             guid: Arc::new(ContainerId::try_from(&*guid)?),
             rpc_bind,
             config,
+            device_tracker: None,
             exited: false,
             log_mount,
         };
@@ -373,6 +379,30 @@ impl LxcContainer {
             .await?;
         }
         Ok(res)
+    }
+
+    /// Keeps the container's device nodes equal to the user's grants, following hotplug.
+    pub async fn track_devices(&mut self, db: TypedPatchDb<Database>, package: PackageId) {
+        let guid = self.guid.clone();
+        let rootfs = self.rootfs_dir().to_path_buf();
+        let mut applied = BTreeSet::new();
+        if let Err(e) = sync_devices(&**guid, &rootfs, &db, &package, &mut applied).await {
+            tracing::warn!("devices for {package}: {e}");
+            tracing::debug!("{e:?}");
+        }
+        self.device_tracker = Some(
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(DEVICE_POLL_INTERVAL).await;
+                    if let Err(e) =
+                        sync_devices(&**guid, &rootfs, &db, &package, &mut applied).await
+                    {
+                        tracing::debug!("devices for {package}: {e:?}");
+                    }
+                }
+            })
+            .into(),
+        );
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -535,6 +565,7 @@ impl LxcContainer {
 
     #[instrument(skip_all)]
     pub async fn exit(mut self) -> Result<(), Error> {
+        self.device_tracker.take();
         Command::new("lxc-stop")
             .arg("--name")
             .arg(&**self.guid)
@@ -596,11 +627,32 @@ impl LxcContainer {
         minor: u32,
         mode: u32,
     ) -> Result<(), Error> {
+        Self::mknod_in(
+            &**self.guid,
+            self.rootfs_dir(),
+            path,
+            ty,
+            major,
+            minor,
+            mode,
+        )
+        .await
+    }
+
+    async fn mknod_in(
+        guid: &str,
+        rootfs: &Path,
+        path: &Path,
+        ty: char,
+        major: u32,
+        minor: u32,
+        mode: u32,
+    ) -> Result<(), Error> {
         // -m so the node carries the host's mode instead of `0666 & ~umask(startd)`.
         let mode = format!("{mode:04o}");
         if let Ok(dev_rel) = path.strip_prefix("/dev") {
             let parent = dev_rel.parent();
-            let media_dev = self.rootfs_dir().join("media/startos/dev");
+            let media_dev = rootfs.join("media/startos/dev");
             let target_path = media_dev.join(dev_rel);
             if tokio::fs::metadata(&target_path).await.is_ok() {
                 return Ok(());
@@ -634,7 +686,7 @@ impl LxcContainer {
                 .await?;
             if let Some(parent) = parent {
                 Command::new("lxc-attach")
-                    .arg(&**self.guid)
+                    .arg(guid)
                     .arg("--")
                     .arg("mkdir")
                     .arg("-p")
@@ -643,14 +695,14 @@ impl LxcContainer {
                     .await?;
             }
             Command::new("lxc-attach")
-                .arg(&**self.guid)
+                .arg(guid)
                 .arg("--")
                 .arg("touch")
                 .arg(&path)
                 .invoke(ErrorKind::Lxc)
                 .await?;
             Command::new("lxc-attach")
-                .arg(&**self.guid)
+                .arg(guid)
                 .arg("--")
                 .arg("mount")
                 .arg("--bind")
@@ -659,9 +711,7 @@ impl LxcContainer {
                 .invoke(ErrorKind::Lxc)
                 .await?;
         } else {
-            let target_path = self
-                .rootfs_dir()
-                .join(path.strip_prefix("/").unwrap_or(&path));
+            let target_path = rootfs.join(path.strip_prefix("/").unwrap_or(&path));
             if tokio::fs::metadata(&target_path).await.is_ok() {
                 return Ok(());
             }
@@ -683,6 +733,81 @@ impl LxcContainer {
         Ok(())
     }
 }
+
+async fn sync_devices(
+    guid: &str,
+    rootfs: &Path,
+    db: &TypedPatchDb<Database>,
+    package: &PackageId,
+    applied: &mut BTreeSet<optical::OpticalNode>,
+) -> Result<(), Error> {
+    let desired = crate::devices::granted_nodes(&db.peek().await, package).await;
+    let (removed, added) = optical::plan(applied, &desired);
+    // A failure on one node must not hold up the others (a second drive, or a removal), so keep
+    // going and report the first error. A failed node stays unapplied and retries on the next tick.
+    let mut first_err = None;
+    let mut stuck = BTreeSet::new();
+    for node in removed {
+        match detach_node(guid, rootfs, &node.path).await {
+            Ok(()) => {
+                applied.remove(&node);
+            }
+            Err(e) => {
+                stuck.insert(node.path);
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    for node in added {
+        // `mknod_in` treats a node already at the path as the new one, so never add over a
+        // stale node that could not be detached.
+        if stuck.contains(&node.path) {
+            continue;
+        }
+        match LxcContainer::mknod_in(
+            guid, rootfs, &node.path, node.ty, node.major, node.minor, 0o660,
+        )
+        .await
+        {
+            Ok(()) => {
+                applied.insert(node);
+            }
+            Err(e) => {
+                detach_node(guid, rootfs, &node.path).await.log_err();
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    first_err.map_or(Ok(()), Err)
+}
+
+async fn detach_node(guid: &str, rootfs: &Path, path: &Path) -> Result<(), Error> {
+    let Ok(dev_rel) = path.strip_prefix("/dev") else {
+        return Ok(());
+    };
+    Command::new("lxc-attach")
+        .arg(guid)
+        .arg("--")
+        .arg("umount")
+        .arg("-l")
+        .arg(path)
+        .invoke(ErrorKind::Lxc)
+        .await
+        .log_err();
+    Command::new("lxc-attach")
+        .arg(guid)
+        .arg("--")
+        .arg("rm")
+        .arg("-f")
+        .arg(path)
+        .invoke(ErrorKind::Lxc)
+        .await?;
+    match tokio::fs::remove_file(rootfs.join("media/startos/dev").join(dev_rel)).await {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
 impl Drop for LxcContainer {
     fn drop(&mut self) {
         if !self.exited {

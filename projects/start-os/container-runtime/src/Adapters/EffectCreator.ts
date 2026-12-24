@@ -212,6 +212,12 @@ export function makeEffects(context: EffectContext): Effects {
         callback: context.callbacks?.addCallback(options.callback) || null,
       })
     },
+    getDevices(...[options]: Parameters<T.Effects['getDevices']>) {
+      return rpcRound('get-devices', {
+        ...options,
+        callback: context.callbacks?.addCallback(options.callback) || null,
+      })
+    },
     getSharedVolumes(...[options]: Parameters<T.Effects['getSharedVolumes']>) {
       return rpcRound('get-shared-volumes', {
         ...options,

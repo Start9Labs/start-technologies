@@ -1,0 +1,20 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH start-cli-devices 1  "devices "
+.SH NAME
+start\-cli\-devices \- Commands for granting devices to services
+.SH SYNOPSIS
+\fBstart\-cli devices\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIsubcommands\fR>
+.SH DESCRIPTION
+Commands for granting devices to services
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+start\-cli\-devices\-list(1)
+List grantable devices
+.TP
+start\-cli\-devices\-set\-grant(1)
+Grant a device to a service or revoke it

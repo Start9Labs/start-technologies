@@ -7,6 +7,13 @@ about.clear-nut:
   fr_FR: "Désactiver la surveillance de l'onduleur et effacer ses paramètres"
   pl_PL: "Wyłącz monitorowanie UPS i wyczyść jego ustawienia"
 
+about.commands-devices:
+  en_US: "Commands for granting devices to services"
+  de_DE: "Befehle zum Freigeben von Geräten für Dienste"
+  es_ES: "Comandos para conceder dispositivos a servicios"
+  fr_FR: "Commandes pour accorder des appareils aux services"
+  pl_PL: "Polecenia przyznawania urządzeń usługom"
+
 about.commands-push-subscriptions:
   en_US: "Commands for managing browser push notification subscriptions"
   de_DE: "Befehle zur Verwaltung von Browser-Push-Benachrichtigungsabonnements"
@@ -181,6 +188,13 @@ about.container-get-dependencies:
   es_ES: "Mostrar las dependencias declaradas de este servicio"
   fr_FR: "Afficher les dépendances déclarées de ce service"
   pl_PL: "Wyświetl zadeklarowane zależności tej usługi"
+
+about.container-get-devices:
+  en_US: "Get the devices granted to this service"
+  de_DE: "Die diesem Dienst freigegebenen Geräte abrufen"
+  es_ES: "Obtener los dispositivos concedidos a este servicio"
+  fr_FR: "Obtenir les appareils accordés à ce service"
+  pl_PL: "Pobierz urządzenia przyznane tej usłudze"
 
 about.container-get-host-info:
   en_US: "Display a host's addresses and bindings"
@@ -532,6 +546,13 @@ about.inspect-shared-volume:
   fr_FR: "Vérifier la disponibilité et l'espace libre d'un volume partagé"
   pl_PL: "Sprawdź dostępność i wolne miejsce współdzielonego woluminu"
 
+about.list-devices:
+  en_US: "List grantable devices"
+  de_DE: "Freigebbare Geräte auflisten"
+  es_ES: "Listar dispositivos concedibles"
+  fr_FR: "Lister les appareils attribuables"
+  pl_PL: "Wyświetl urządzenia do przyznania"
+
 about.list-push-subscriptions:
   en_US: "List browser push notification subscriptions"
   de_DE: "Browser-Push-Benachrichtigungsabonnements auflisten"
@@ -615,6 +636,13 @@ about.rename-shared-volume:
   es_ES: "Renombrar un volumen compartido"
   fr_FR: "Renommer un volume partagé"
   pl_PL: "Zmień nazwę współdzielonego woluminu"
+
+about.set-device-grant:
+  en_US: "Grant a device to a service or revoke it"
+  de_DE: "Ein Gerät für einen Dienst freigeben oder entziehen"
+  es_ES: "Conceder o revocar un dispositivo a un servicio"
+  fr_FR: "Accorder ou retirer un appareil à un service"
+  pl_PL: "Przyznaj lub odbierz usłudze urządzenie"
 
 about.set-nut:
   en_US: "Configure UPS monitoring with Network UPS Tools"
@@ -5615,6 +5643,20 @@ help.arg.backup-target-name:
   fr_FR: "Nom de la cible de sauvegarde"
   pl_PL: "Nazwa miejsca docelowego kopii zapasowej"
 
+help.arg.device-grant-revoke:
+  en_US: "Revoke the grant"
+  de_DE: "Freigabe widerrufen"
+  es_ES: "Revocar la concesión"
+  fr_FR: "Retirer l'autorisation"
+  pl_PL: "Cofnij przyznanie"
+
+help.arg.device-id:
+  en_US: "Device ID"
+  de_DE: "Geräte-ID"
+  es_ES: "ID del dispositivo"
+  fr_FR: "ID de l'appareil"
+  pl_PL: "ID urządzenia"
+
 help.arg.exec-stdin:
   en_US: "Text written to the command's standard input"
   de_DE: "Text, der in die Standardeingabe des Befehls geschrieben wird"
@@ -10136,3 +10178,10 @@ volume.restore-conflict:
   es_ES: "No se puede revertir %{id}: tanto la copia de seguridad como los datos activos contienen archivos, por lo que no está claro cuál es el actual. Resuélvalo manualmente antes de volver a intentarlo."
   fr_FR: "Impossible de restaurer %{id} : la sauvegarde et les données actives contiennent toutes deux des fichiers, on ne sait donc pas laquelle est à jour. Résolvez ce point manuellement avant de réessayer."
   pl_PL: "Nie można wycofać %{id}: zarówno kopia zapasowa, jak i dane bieżące zawierają pliki, więc nie jest jasne, które są aktualne. Rozwiąż to ręcznie przed ponowną próbą."
+
+devices.access-denied:
+  en_US: "This service cannot use that device"
+  de_DE: "Dieser Dienst kann dieses Gerät nicht verwenden"
+  es_ES: "Este servicio no puede usar ese dispositivo"
+  fr_FR: "Ce service ne peut pas utiliser cet appareil"
+  pl_PL: "Ta usługa nie może używać tego urządzenia"

@@ -39,6 +39,12 @@ export default [
         loadComponent: () => import('./routes/volumes'),
       },
       {
+        path: 'devices',
+        title: titleResolver,
+        data: { title: 'Devices' },
+        loadComponent: () => import('./routes/devices'),
+      },
+      {
         path: 'backup-targets',
         title: titleResolver,
         data: { title: 'Backup Targets' },
