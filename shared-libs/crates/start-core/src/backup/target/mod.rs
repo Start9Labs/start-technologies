@@ -352,7 +352,7 @@ pub struct BackupInfo {
 pub struct SharedVolumeBackupInfo {
     pub name: String,
     pub timestamp: DateTime<Utc>,
-    /// Identifies the completed copy beneath the volume's encrypted `data` directory.
+    /// Names the folder holding the copy beneath the volume's encrypted `data` directory.
     pub generation: String,
 }
 

@@ -132,14 +132,16 @@ pub async fn mount_cifs(
         password: password.map(str::to_owned),
     };
     source
-        .mount_with_options(
-            mountpoint.as_ref(),
-            &format!(
-                "vers=3,hard,actimeo=0,wsize=1048576,rsize=1048576,nobrl,noserverino,{}",
-                access_options(mount_type)
-            ),
-        )
+        .mount_with_options(mountpoint.as_ref(), &backup_mount_options(mount_type))
         .await
+}
+
+/// The backup-fs store lock must exclude separate mounts of the share.
+fn backup_mount_options(mount_type: MountType) -> String {
+    format!(
+        "vers=3,hard,actimeo=0,wsize=1048576,rsize=1048576,brl,noserverino,{}",
+        access_options(mount_type)
+    )
 }
 
 fn cache_mode(mount_type: MountType) -> &'static str {
@@ -496,6 +498,18 @@ mod tests {
         assert_eq!(access_options(ReadOnly), "ro,cache=strict");
         assert_eq!(access_options(ReadWrite), "cache=strict");
         assert_eq!(access_options(BackupWrite), "cache=none");
+    }
+
+    #[test]
+    fn backup_mounts_keep_server_side_file_locks() {
+        for mode in [ReadOnly, ReadWrite, BackupWrite] {
+            let options = backup_mount_options(mode);
+            let locking: Vec<_> = options
+                .split(',')
+                .filter(|option| matches!(*option, "brl" | "nobrl"))
+                .collect();
+            assert_eq!(locking, ["brl"]);
+        }
     }
 
     #[tokio::test]

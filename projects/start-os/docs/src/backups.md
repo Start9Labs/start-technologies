@@ -17,7 +17,9 @@ Back up your server's services and shared volumes to a backup target, review pas
 
 1. Select [shared volumes](shared-volumes.md) independently of services. A service backup excludes its attached volume contents; an unavailable volume source fails that volume's item without preventing unrelated service backups.
 
-1. Each backup updates the current state on its target. Volume backups copy the entire backing folder and retain the previous successful copy until its replacement has been saved, requiring space for the replacement. Keep backups on multiple targets for protection against loss of a drive or network share.
+1. Each backup updates the current state on its target. A repeat volume backup copies only new and changed files and removes files deleted from the volume. If it fails partway, the backup on that target can hold a mix of old and new files until a later backup succeeds. Keep backups on multiple targets for protection against a failed backup or loss of a drive or network share.
+
+   StartOS treats a file as unchanged when its size and modification time (to the nanosecond) match the backup, so it can miss a same-size edit that preserves the modification time. If the source splits a hard link, the restored paths may still be linked.
 
 1. A backup keeps each service image for the server's architecture (x86, ARM, or RISC-V). On another architecture, StartOS restores that image under emulation. Reinstall or update the service from the marketplace after the restore so StartOS can select its package for the new server architecture, including a native image where available.
 
@@ -65,7 +67,7 @@ For a new drive or a new backup folder:
 A CIFS share sends your encrypted backup over the LAN to a shared folder on another device. First, create a shared folder on the target device, then add it in StartOS.
 
 > [!IMPORTANT]
-> The target device must share the folder over SMB 3.0 or later. StartOS cannot connect to a share that only offers SMB1 or SMB2, and has no setting to change this.
+> The target device must share the folder over SMB 3.0 or later. StartOS cannot connect to a share that only offers SMB1 or SMB2, and has no setting to change this. A share used as a backup target must also support SMB byte-range locks.
 
 #### Step 1. Create a Shared Folder
 
@@ -494,7 +496,7 @@ Restore previously created backups to recover individual services, volumes or yo
 
 ### Restoring Individual Services or Volumes
 
-Services must be uninstalled before they can be restored. A volume is restored as a new local copy.
+Services must be uninstalled before they can be restored. A volume is restored as a new local copy. If a backup to the same target is running, wait for it to finish: a network share refuses the restore until then, and on a drive a volume being backed up is restored afterwards. After a dropped connection, the share can keep a backup locked until it closes the old session.
 
 1. In **System → Backups**, select **Restore**.
 
