@@ -1104,6 +1104,7 @@ pub async fn set(
         validate_private_key(key)?;
     }
 
+    let _policy = crate::outbound::lock_policy().await?;
     let profile_interface = &profile;
     let wg_interface_name = format!("wg_{}", profile_interface);
 
@@ -1176,6 +1177,7 @@ pub async fn set(
 
         // Enable proxy ARP on the profile's LAN interface so LAN devices can reach VPN peers
         sync_proxy_arp(&mut cfgs, profile_interface)?;
+        crate::outbound::reconcile_follower_guards(&mut cfgs)?;
 
         // Read vlan_tag before dump_all consumes cfgs
         let vlan_tag = {
@@ -1241,6 +1243,7 @@ pub async fn set(
 /// Delete VPN server configuration for a profile
 #[instrument(skip_all)]
 pub async fn delete(_ctx: ServerContext, args: DeleteArgs) -> Result<(), Error> {
+    let _policy = crate::outbound::lock_policy().await?;
     let profile_interface = &args.profile;
     let wg_interface_name = format!("wg_{}", profile_interface);
 
@@ -1305,6 +1308,7 @@ pub async fn delete(_ctx: ServerContext, args: DeleteArgs) -> Result<(), Error> 
 
         // Disable proxy ARP now that no VPN server exists for this profile
         sync_proxy_arp(&mut cfgs, profile_interface)?;
+        crate::outbound::reconcile_follower_guards(&mut cfgs)?;
 
         // Read vlan_tag before dump_all consumes cfgs
         let vlan_tag = {

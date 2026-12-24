@@ -26,6 +26,14 @@ chain startwrt_router_outbound {
 	ct mark and 0x100 == 0x100 meta mark set meta mark or 0x100
 }
 
+# Runs before fw4 accepts established flows or offloads them.
+chain startwrt_follower_outbound_deny {
+	type filter hook forward priority mangle + 1; policy accept;
+
+	ct direction reply return
+	meta mark and 0x400 == 0x400 oifname { $wan_devices, "startwrt-none" } counter drop
+}
+
 # Holds while netifd replaces the ip rules. The output hook keeps the interface
 # from before the mark rerouted the packet; postrouting has the final one.
 chain startwrt_router_outbound_deny {

@@ -544,12 +544,11 @@ fn main_dnsmasq<'c, 'a>(cfgs: &'c mut Configs<'a>) -> Option<&'c mut Section<'a>
         .find(|section| is_main_dnsmasq(section))
 }
 
-/// A dnsmasq exclusion must name a device. OpenWrt cannot resolve a network name
-/// while netifd restarts, and the exclusion then matches nothing.
+/// netifd can be unavailable when dnsmasq resolves interface exclusions.
 const LOOPBACK_DEVICE: &str = "lo";
 
 /// The network's own name when it has no device.
-fn interface_device(cfgs: &Configs, interface: &str) -> String {
+pub(crate) fn interface_device(cfgs: &Configs, interface: &str) -> String {
     cfgs["network"]
         .sections
         .iter()
@@ -558,11 +557,11 @@ fn interface_device(cfgs: &Configs, interface: &str) -> String {
         .map_or_else(|| interface.to_owned(), |device| device.to_string())
 }
 
-fn release_from_main_dnsmasq(cfgs: &mut Configs, names: &[&str]) {
+fn release_from_main_dnsmasq(cfgs: &mut Configs, interface: &str) {
     if let Some(section) = main_dnsmasq(cfgs) {
         section.lines.retain(|line| {
             !matches!(line, Line::List { list, item, .. }
-                if list.as_str() == "notinterface" && names.contains(&&*item.as_str()))
+                if list.as_str() == "notinterface" && item.as_str() == interface)
         });
     }
 }
@@ -936,8 +935,7 @@ pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> R
         .sections
         .retain(|s| s.name().as_deref() != Some(&section_name));
 
-    let device = interface_device(cfgs, &profile.id.interface);
-    release_from_main_dnsmasq(cfgs, &[&profile.id.interface, &device]);
+    release_from_main_dnsmasq(cfgs, &profile.id.interface);
 
     let resolution = profile_dns(cfgs, profile);
     let isp = resolution == dns::ProfileDns::Isp;
@@ -999,7 +997,7 @@ pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> R
         let arena = section.arena;
         section.lines.push(Line::List {
             list: Token::from_str("notinterface", arena),
-            item: Token::from_string(device, arena),
+            item: Token::from_string(profile.id.interface.clone(), arena),
             comment: LineComment::None,
         });
     }
@@ -1097,6 +1095,7 @@ pub async fn delete<C: CtrlContext>(
         deleted.name_devices(&crate::port_control::device_display_names(&cfgs["dhcp"])?);
         return Ok(deleted);
     }
+    let _policy = outbound::lock_live_policy(&ctx).await?;
 
     // Resolve the profile interface name before the retry loop so we can
     // use it for ifdown after dump_all succeeds (delete_config consumes the query).
@@ -1126,6 +1125,7 @@ pub async fn delete<C: CtrlContext>(
             }
         };
         deleted.name_devices(&crate::port_control::device_display_names(&cfgs["dhcp"])?);
+        outbound::reconcile_follower_guards(&mut cfgs)?;
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
         match dump_result {
@@ -1258,8 +1258,6 @@ fn delete_config(
         }
     }
 
-    let device = interface_device(cfgs, &id.interface);
-
     // Remove network interface, bridge-vlan, and WireGuard interface + peers
     let wg_peer_type = format!("wireguard_{}", wg_interface_name);
     cfgs["network"].sections.retain(|section| {
@@ -1340,7 +1338,7 @@ fn delete_config(
         .sections
         .retain(|s| s.name().as_deref() != Some(dns_section_name.as_str()));
 
-    release_from_main_dnsmasq(cfgs, &[&id.interface, &device]);
+    release_from_main_dnsmasq(cfgs, &id.interface);
 
     // Remove WiFi stations and VLAN sections referencing this profile's VLAN tag
     cfgs["wireless"].sections.retain(|section| {
@@ -1597,6 +1595,7 @@ pub async fn set<C: CtrlContext>(
     ctx: C,
     DeserializeStdin(req): DeserializeStdin<ProfileSetRequest>,
 ) -> Result<ProfileId, Error> {
+    let _policy = outbound::lock_live_policy(&ctx).await?;
     let mut profile = req.profile;
     let force = req.force;
     let name = profile.id.fullname.clone().unwrap_or_default();
@@ -1682,6 +1681,7 @@ pub async fn set<C: CtrlContext>(
             Default::default()
         };
 
+        outbound::reconcile_follower_guards(&mut cfgs)?;
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
         match dump_result {
@@ -2002,6 +2002,7 @@ pub async fn create<C: CtrlContext>(
     ctx: C,
     DeserializeStdin(profile): DeserializeStdin<Profile<ProfileIdOpt>>,
 ) -> Result<ProfileId, Error> {
+    let _policy = outbound::lock_live_policy(&ctx).await?;
     let name = profile.id.fullname.clone().unwrap_or_default();
     // Pre-allocate the interface id before the retry loop to avoid holding the
     // !Send Arena across an .await point. Gather the ids already in use (in their
@@ -2049,6 +2050,7 @@ pub async fn create<C: CtrlContext>(
                 return Err(e);
             }
         };
+        outbound::reconcile_follower_guards(&mut cfgs)?;
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
         match dump_result {
@@ -7906,7 +7908,7 @@ config zone
                 _ => None,
             })
             .collect();
-        assert_eq!(notinterface, ["br-lan.1", "br-lan.101"]);
+        assert_eq!(notinterface, ["lan", "guest"]);
 
         // ISP mode never hijacks port-53 traffic.
         assert!(
@@ -9673,7 +9675,7 @@ config dhcp 'guest'
             for section in &mut cfgs["dhcp"].sections {
                 section.lines.retain(|line| {
                     !matches!(line, Line::List { list, item, .. }
-                        if list.as_str() == "notinterface" && item.as_str() == "br-lan.101")
+                        if list.as_str() == "notinterface" && item.as_str() == "guest")
                 });
             }
             assert!(guest_redirected(&cfgs));
@@ -9727,6 +9729,30 @@ config dhcp 'guest'
     }
 
     #[tokio::test]
+    async fn main_dnsmasq_excludes_the_admin_network_across_a_vlan_move() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_configs(dir.path());
+        append(dir.path(), "dhcp", "\nconfig dnsmasq\n");
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, DNS_FORWARDING_CONFIGS)
+            .await
+            .unwrap();
+        let lan = cfgs["network"]
+            .sections
+            .iter_mut()
+            .find(|section| section.name().as_deref() == Some("lan"))
+            .unwrap();
+        lan.set_option("device", "br-lan");
+        rewrite_all_dns_forwarding(&mut cfgs).unwrap();
+
+        attach_lan_to_vlan(&mut cfgs, "br-lan", 1).unwrap();
+        assert_eq!(interface_device(&cfgs, "lan"), "br-lan.1");
+        let exclusions = main_dnsmasq(&mut cfgs).unwrap().words("notinterface");
+        assert!(exclusions.iter().any(|entry| entry == "lan"));
+        assert!(!exclusions.iter().any(|entry| entry == "br-lan"));
+    }
+
+    #[tokio::test]
     async fn test_heal_dns_forwarding_routes_router_lookups_to_system_dns() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = TestContext(dir.path().to_path_buf());
@@ -9747,8 +9773,7 @@ config dhcp 'guest'
         let router = router_dnsmasq(dir.path()).await;
         assert_eq!(router.server, ["/corp.example/10.0.0.1", "127.0.0.1#5300"]);
         assert_eq!(router.noresolv.as_deref(), Some("1"));
-        assert!(router.notinterface.contains(&"br-lan.101".to_string()));
-        assert!(!router.notinterface.contains(&"guest".to_string()));
+        assert!(router.notinterface.contains(&"guest".to_string()));
 
         let modified = || {
             std::fs::metadata(dir.path().join("dhcp"))

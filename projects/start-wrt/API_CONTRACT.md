@@ -1701,9 +1701,9 @@ struct SystemOutbound {
 // Request: SystemOutbound
 // Response: null
 // Errors: NotFound for an unknown gateway, VpnDisabled for a disabled VPN.
-//   Network when the firewall cannot hold the router's traffic off the WAN, which
-//   leaves the settings unchanged, or when saved settings did not take effect,
-//   which leaves that traffic refused.
+//   Network when the firewall cannot hold router and follower traffic off the
+//   WAN, which leaves the settings unchanged, or when saved policy did not take
+//   effect, which leaves those outbound connections off the WAN.
 // Backend: stores `startwrt.system_outbound`, reapplies every profile that
 // follows it, and rewrites the router's policy rules (`router_outbound_*`) and
 // DNS forwarding. A `dns` change alone leaves an active routing policy in place.

@@ -338,6 +338,11 @@ pub async fn set<C: CtrlContext>(
     DeserializeStdin(req): DeserializeStdin<EthernetSetRequest>,
 ) -> Result<EthernetSetResult, Error> {
     let EthernetSetRequest { ethernet, preview } = req;
+    let _policy = if preview {
+        None
+    } else {
+        crate::outbound::lock_live_policy(&ctx).await?
+    };
 
     // Snapshot current port→profile mapping so we can detect changes after write.
     let old = if ctx.effectful() {
@@ -443,6 +448,7 @@ pub async fn set<C: CtrlContext>(
         if preview {
             return Ok(EthernetSetResult { leaving_profile });
         }
+        crate::outbound::reconcile_follower_guards(&mut cfgs)?;
         match dump_all(ctx.uci_root(), cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
                 retries -= 1;
