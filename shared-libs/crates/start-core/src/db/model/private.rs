@@ -21,6 +21,8 @@ pub struct Private {
     /// Encoded account authentication hash.
     pub password: String,
     #[serde(default)]
+    pub pending_shadow: Option<crate::account::password::PendingShadow>,
+    #[serde(default)]
     pub luks_credentials: Option<crate::account::LuksCredentials>,
     #[serde(default)]
     pub fde_enrollment: Option<crate::fde::enrollment::Enrollment>,

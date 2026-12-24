@@ -45,6 +45,7 @@ fn source_database(administrator_stage: &str, credential_stage: &str) -> JsonVal
         "private": {
             "fdeEnrollment": enrollment,
             "luksCredentials": credentials,
+            "pendingShadow": {"source": "console synchronization must not cross volumes"},
             "password": "committed-account-hash",
             "unrelated": ["account-and-package-state"]
         },
@@ -55,6 +56,7 @@ fn source_database(administrator_stage: &str, credential_stage: &str) -> JsonVal
 fn assert_reset(value: &JsonValue) {
     assert!(value["private"]["luksCredentials"].is_null());
     assert!(value["private"]["fdeEnrollment"].is_null());
+    assert!(value["private"]["pendingShadow"].is_null());
     assert_eq!(value["private"]["password"], "committed-account-hash");
     assert_eq!(
         value["private"]["unrelated"],

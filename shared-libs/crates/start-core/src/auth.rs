@@ -203,13 +203,25 @@ impl LoginContext for RpcContext {
         Ok(Some(db.as_private().as_password().de()?))
     }
     async fn post_login_hook(&self, password: &str) -> Result<(), Error> {
-        if shadow_overlay_exists().await {
+        if shadow_overlay_exists().await
+            && self
+                .db
+                .peek()
+                .await
+                .as_private()
+                .as_pending_shadow()
+                .de()?
+                .is_none()
+        {
             return Ok(());
         }
         let ctx = self.clone();
         let password = zeroize::Zeroizing::new(password.to_owned());
         crate::util::future::complete_owned_operation(async move {
             let _exclusive = ctx.password_changes.lock().await;
+            if crate::account::password::recover_shadow(&ctx.db).await? {
+                crate::util::mok::enroll_mok(Path::new("/")).await.log_err();
+            }
             if shadow_overlay_exists().await
                 || verify_password::<Self>(&ctx, &password).await.is_err()
             {
@@ -230,11 +242,31 @@ async fn shadow_overlay_exists() -> bool {
 }
 
 pub async fn write_shadow(password: &str) -> Result<(), Error> {
-    let hash = zeroize::Zeroizing::new(crate::util::crypto::shadow_password_hash(password)?);
+    let hash = zeroize::Zeroizing::new(
+        with_blocking_password(password, crate::util::crypto::shadow_password_hash).await?,
+    );
+    write_shadow_hash(Path::new("/"), &hash).await?;
+    crate::util::mok::enroll_mok(Path::new("/")).await.log_err();
+    Ok(())
+}
+
+/// The caller serializes credential writers; existing projected file aliases stay intact.
+pub(crate) async fn write_shadow_hash(root: &Path, hash: &str) -> Result<(), Error> {
+    let contents = prepare_shadow_hash(root, hash).await?;
+    write_prepared_shadow(root, &contents).await
+}
+
+pub(crate) async fn prepare_shadow_hash(
+    root: &Path,
+    hash: &str,
+) -> Result<zeroize::Zeroizing<String>, Error> {
+    let active = root.join(SHADOW_PATH.trim_start_matches('/'));
     let shadow_bytes =
-        crate::util::io::read_secret_file(crate::util::io::open_file(SHADOW_PATH).await?).await?;
+        crate::util::io::read_secret_file(crate::util::io::open_file(&active).await?).await?;
     let shadow_contents = std::str::from_utf8(&shadow_bytes).with_kind(ErrorKind::ParseSysInfo)?;
-    let shadow_file = create_file_mod(SAVED_SHADOW_PATH, 0o640).await?;
+    let mut contents = zeroize::Zeroizing::new(String::with_capacity(
+        shadow_contents.len() + hash.len() * shadow_contents.lines().count(),
+    ));
     for line in shadow_contents.lines() {
         match line.split_once(":") {
             Some((user, rest)) if user == "start9" || user == "kiosk" => {
@@ -244,38 +276,41 @@ pub async fn write_shadow(password: &str) -> Result<(), Error> {
                         ErrorKind::ParseSysInfo,
                     )
                 })?;
-                crate::util::io::write_secret_file(
-                    &shadow_file,
-                    zeroize::Zeroizing::new(
-                        [
-                            user.as_bytes(),
-                            b":",
-                            hash.as_bytes(),
-                            b":",
-                            rest.as_bytes(),
-                            b"\n",
-                        ]
-                        .concat(),
-                    ),
-                )
-                .await?;
+                contents.push_str(user);
+                contents.push(':');
+                contents.push_str(hash);
+                contents.push(':');
+                contents.push_str(rest);
             }
-            _ => {
-                crate::util::io::write_secret_file(
-                    &shadow_file,
-                    zeroize::Zeroizing::new([line.as_bytes(), b"\n"].concat()),
-                )
-                .await?;
-            }
+            _ => contents.push_str(line),
         }
+        contents.push('\n');
     }
+    Ok(contents)
+}
+
+/// Both files finish syncing before the caller retires durable synchronization intent.
+pub(crate) async fn write_prepared_shadow(root: &Path, contents: &str) -> Result<(), Error> {
+    let active = root.join(SHADOW_PATH.trim_start_matches('/'));
+    let saved = root.join(SAVED_SHADOW_PATH.trim_start_matches('/'));
+    let shadow_file = create_file_mod(&saved, 0o640).await?;
+    crate::util::io::write_secret_file(
+        &shadow_file,
+        zeroize::Zeroizing::new(contents.as_bytes().to_vec()),
+    )
+    .await?;
     shadow_file.sync_all().await?;
-    crate::util::io::copy_file(SAVED_SHADOW_PATH, SHADOW_PATH).await?;
-
-    crate::util::mok::enroll_mok(std::path::Path::new("/"))
-        .await
-        .log_err();
-
+    crate::util::io::copy_file(&saved, &active).await?;
+    crate::util::io::open_file(&active)
+        .await?
+        .sync_all()
+        .await?;
+    for path in [&saved, &active] {
+        crate::util::io::open_file(path.parent().unwrap())
+            .await?
+            .sync_all()
+            .await?;
+    }
     Ok(())
 }
 

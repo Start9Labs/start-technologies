@@ -129,6 +129,7 @@ async fn pending_enable(format: &str) {
             .unwrap()
             .password,
         None,
+        OTHER,
     )
     .await
     .unwrap();

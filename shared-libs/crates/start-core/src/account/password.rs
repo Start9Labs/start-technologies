@@ -31,6 +31,49 @@ pub enum LuksCredentials {
     },
 }
 
+/// Console synchronization intent bound to the committed account hash, never plaintext.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PendingShadow {
+    account_hash: String,
+    update: ShadowUpdate,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(
+    tag = "stage",
+    content = "value",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
+enum ShadowUpdate {
+    Hash(String),
+    Prepared(String),
+}
+
+impl std::fmt::Debug for PendingShadow {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PendingShadow")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PendingShadow {
+    async fn new(account_hash: String, password: &str) -> Result<Self, Error> {
+        Ok(Self {
+            account_hash,
+            update: ShadowUpdate::Hash(
+                crate::auth::with_blocking_password(
+                    password,
+                    crate::util::crypto::shadow_password_hash,
+                )
+                .await?,
+            ),
+        })
+    }
+}
+
 pub(crate) async fn reset_password(
     ctx: RpcContext,
     password: Zeroizing<String>,
@@ -61,7 +104,26 @@ pub(crate) async fn finish_password_change(
     result: Result<(), Error>,
 ) -> Result<(), Error> {
     if result.is_ok() || committed_password_matches(db, password).await.log_err() == Some(true) {
-        let shadow = crate::auth::write_shadow(password).await;
+        let shadow = async {
+            let snapshot = db.peek().await;
+            if snapshot.as_private().as_pending_shadow().de()?.is_none() {
+                let pending =
+                    PendingShadow::new(snapshot.as_private().as_password().de()?, password).await?;
+                db.mutate(|db| {
+                    db.as_private_mut()
+                        .as_pending_shadow_mut()
+                        .ser(&Some(pending))
+                })
+                .await
+                .result?;
+            }
+            recover_shadow(db).await?;
+            crate::util::mok::enroll_mok(std::path::Path::new("/"))
+                .await
+                .log_err();
+            Ok::<_, Error>(())
+        }
+        .await;
         if result.is_ok() {
             return shadow;
         }
@@ -70,16 +132,61 @@ pub(crate) async fn finish_password_change(
     result
 }
 
+/// The caller holds `password_changes`, or owns startup before credential writers.
+/// Recovery precedes MOK handling and never needs a previous plaintext password.
+pub(crate) async fn recover_shadow(db: &TypedPatchDb<Database>) -> Result<bool, Error> {
+    recover_shadow_in(db, std::path::Path::new("/")).await
+}
+
+async fn recover_shadow_in(
+    db: &TypedPatchDb<Database>,
+    root: &std::path::Path,
+) -> Result<bool, Error> {
+    let snapshot = db.peek().await;
+    let Some(mut pending) = snapshot.as_private().as_pending_shadow().de()? else {
+        return Ok(false);
+    };
+    let current = snapshot.as_private().as_password().de()? == pending.account_hash;
+    if current {
+        if let ShadowUpdate::Hash(hash) = &pending.update {
+            let contents = crate::auth::prepare_shadow_hash(root, hash).await?;
+            pending.update = ShadowUpdate::Prepared(contents.to_string());
+            db.mutate(|db| {
+                db.as_private_mut()
+                    .as_pending_shadow_mut()
+                    .ser(&Some(pending.clone()))
+            })
+            .await
+            .result?;
+        }
+        let ShadowUpdate::Prepared(contents) = &pending.update else {
+            unreachable!();
+        };
+        crate::auth::write_prepared_shadow(root, contents).await?;
+    }
+    db.mutate(|db| {
+        db.as_private_mut()
+            .as_pending_shadow_mut()
+            .ser(&None::<PendingShadow>)
+    })
+    .await
+    .result?;
+    Ok(current)
+}
+
 pub(crate) async fn commit_password(
     db: &TypedPatchDb<Database>,
     account: &SyncRwLock<AccountInfo>,
     hash: &str,
     credentials: Option<LuksCredentials>,
+    password: &str,
 ) -> Result<(), Error> {
+    let pending = PendingShadow::new(hash.to_owned(), password).await?;
     db.mutate(|db| {
         let private = db.as_private_mut();
         private.as_password_mut().ser(&hash.to_owned())?;
-        private.as_luks_credentials_mut().ser(&credentials)
+        private.as_luks_credentials_mut().ser(&credentials)?;
+        private.as_pending_shadow_mut().ser(&Some(pending))
     })
     .await
     .result?;
@@ -114,6 +221,7 @@ async fn change_password(ctx: &RpcContext, password: &str) -> Result<(), Error> 
             &ctx.account,
             &crate::auth::with_blocking_password(password, super::hash_password).await?,
             None,
+            password,
         )
         .await;
     };
@@ -184,7 +292,14 @@ pub(crate) async fn change_encrypted_password(
                 pool.install_password(&plan, password, KeyCredential::VolumeKeys(keys))
                     .await?;
                 credentials = LuksCredentials::Retiring { plan };
-                commit_password(db, account, &target_hash, Some(credentials.clone())).await?;
+                commit_password(
+                    db,
+                    account,
+                    &target_hash,
+                    Some(credentials.clone()),
+                    password,
+                )
+                .await?;
             }
             LuksCredentials::Retiring { plan } => {
                 let same_password = committed_password_matches(db, password).await?;
@@ -204,6 +319,9 @@ pub(crate) async fn change_encrypted_password(
         }
     }
 }
+
+#[cfg(test)]
+mod shadow_tests;
 
 #[cfg(test)]
 mod tests {
@@ -230,7 +348,9 @@ mod tests {
             .result
             .unwrap();
         let hash = super::super::hash_password("new-account-password").unwrap();
-        commit_password(&db, &cache, &hash, None).await.unwrap();
+        commit_password(&db, &cache, &hash, None, "new-account-password")
+            .await
+            .unwrap();
         let stored = db.peek().await;
         assert_eq!(
             ServerHostname::load(stored.as_public().as_server_info())
@@ -281,6 +401,10 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("fdeEnrollment");
+        initial["private"]
+            .as_object_mut()
+            .unwrap()
+            .remove("pendingShadow");
         let raw = PatchDb::open(directory.path().join("legacy.db"))
             .await
             .unwrap();
@@ -304,7 +428,22 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        assert!(
+            db.peek()
+                .await
+                .as_private()
+                .as_pending_shadow()
+                .de()
+                .unwrap()
+                .is_none()
+        );
         let value = serde_json::to_value(db.peek().await).unwrap();
+        assert!(
+            value["private"]
+                .as_object()
+                .unwrap()
+                .contains_key("pendingShadow")
+        );
         assert!(
             value["private"]
                 .as_object()

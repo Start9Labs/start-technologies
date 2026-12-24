@@ -1145,6 +1145,7 @@ fn reset_transferred_authorities(db: &mut DatabaseModel) -> Result<(), Error> {
     let private = db.as_private_mut();
     private.as_luks_credentials_mut().ser(&None)?;
     private.as_fde_enrollment_mut().ser(&None)?;
+    private.as_pending_shadow_mut().ser(&None)?;
     Ok(())
 }
 

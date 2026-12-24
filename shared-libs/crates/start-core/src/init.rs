@@ -211,13 +211,13 @@ pub async fn init(
     RpcContext::init_auth_cookie().await?;
     local_auth.complete();
 
-    if let Err(e) = crate::util::mok::enroll_mok(std::path::Path::new("/")).await {
-        tracing::warn!("MOK enrollment failed: {e}");
-    }
-
     load_database.start();
     let db = TypedPatchDb::<Database>::load_unchecked(cfg.db().await?);
     let secret_memory = crate::fde::memory::protect_authorities(&db.peek().await)?;
+    crate::account::password::recover_shadow(&db).await?;
+    if let Err(e) = crate::util::mok::enroll_mok(std::path::Path::new("/")).await {
+        tracing::warn!("MOK enrollment failed: {e}");
+    }
     if secret_memory.is_some() {
         crate::fde::enable::restore_pending_keys(&db, disk_guid).await?;
     }
