@@ -21,6 +21,7 @@ Most of it comes from SpaceMiT's OpenWrt BSP and from OpenWrt itself:
 | `package/kernel/mac80211/patches/`, `package/boot/uboot-spacemit/patches/`                                            | The respective OpenWrt and U-Boot contributors             |
 | `package/firmware/wireless-regdb/patches/`                                                                            | The wireless-regdb contributors (ISC)                      |
 | `package/kernel/mt76/patches/`                                                                                        | The mt76 contributors (ISC)                                |
+| `package/network/config/netifd/patches/`                                                                              | The netifd contributors (GPL-2.0)                          |
 
 Sixteen files carry an explicit `SPDX-License-Identifier: GPL-2.0-only` header,
 most of them naming a copyright holder. The `.patch` files are diffs against
