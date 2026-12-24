@@ -69,7 +69,8 @@ pub(crate) struct LeaseName {
     pub(crate) profile: String,
     /// The name dnsmasq wrote, including a configured name it supplied.
     pub(crate) hostname: Option<String>,
-    #[serde(default)]
+    /// The hostname came from the name assigned to the device.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) configured: bool,
 }
 
@@ -78,7 +79,8 @@ impl LeaseName {
         self.hostname.as_deref().filter(|_| !self.configured)
     }
 
-    fn mark_configured(&mut self, name: &str) -> bool {
+    /// Returns whether the mark is new.
+    pub(crate) fn mark_configured(&mut self, name: &str) -> bool {
         let matches = self
             .hostname
             .as_deref()
@@ -151,15 +153,6 @@ impl Writer {
 
     pub(crate) async fn forget(self, mac: &str) {
         self.update(|map| forget_in(map, mac)).await;
-    }
-
-    pub(crate) async fn mark_configured_lease_name(self, mac: &str, name: &str) {
-        self.update(|map| {
-            map.get_mut(mac)
-                .and_then(|entry| entry.lease_name.as_mut())
-                .is_some_and(|lease| lease.mark_configured(name))
-        })
-        .await;
     }
 
     /// Publishes snapshots in mutation order, even if a caller stops waiting.
@@ -379,9 +372,25 @@ mod tests {
 
         apply_observations(&mut names, &[leased(mac, "other", "lan")], 1002);
         assert_eq!(
-            names[mac].lease_name.as_ref().unwrap().unassigned_hostname(),
+            names[mac]
+                .lease_name
+                .as_ref()
+                .unwrap()
+                .unassigned_hostname(),
             Some("other")
         );
+    }
+
+    #[test]
+    fn only_a_configured_lease_name_adds_to_the_stored_form() {
+        let mut lease_name = leased("AA:BB:CC:00:00:10", "nas", "lan")
+            .lease_name
+            .unwrap();
+        let stored = serde_json::json!({ "profile": "lan", "hostname": "nas" });
+        assert_eq!(serde_json::to_value(&lease_name).unwrap(), stored);
+        lease_name.mark_configured("nas");
+        let stored = serde_json::json!({ "profile": "lan", "hostname": "nas", "configured": true });
+        assert_eq!(serde_json::to_value(&lease_name).unwrap(), stored);
     }
 
     #[test]

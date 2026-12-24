@@ -545,7 +545,11 @@ async fn refresh(di: &Arc<DnsInject>) -> Result<Option<PathBuf>, Error> {
     let profile_leases = profile_leases(&snapshot, &leases);
     writer
         .commit(
-            &dhcpv4_name_observations(&snapshot, &profile_leases.newest),
+            &dhcpv4_name_observations(
+                &snapshot,
+                &profile_leases.newest,
+                &crate::device_names::load_all(),
+            ),
             chrono::Utc::now().timestamp(),
         )
         .await;
@@ -996,8 +1000,27 @@ fn servable_device_name<'a>(
     Some((name, assigned.is_some()))
 }
 
-/// Durable claims require a lease from the profile's own instance.
-fn dhcpv4_name_observations(snapshot: &NetSnapshot, newest: &NewestLeases<'_>) -> Vec<Observation> {
+/// Durable claims require a lease from the profile's own instance. A remembered
+/// hostname that matches the assigned name is marked as configured.
+fn dhcpv4_name_observations(
+    snapshot: &NetSnapshot,
+    newest: &NewestLeases<'_>,
+    remembered: &HashMap<String, CachedName>,
+) -> Vec<Observation> {
+    let unleased = remembered
+        .iter()
+        .filter(|(mac, _)| !newest.contains_key(mac.as_str()))
+        .filter_map(|(mac, cached)| {
+            let mut lease_name = cached.lease_name.clone()?;
+            lease_name
+                .mark_configured(snapshot.named.get(mac)?)
+                .then(|| Observation {
+                    mac: mac.clone(),
+                    hostname: None,
+                    lease_name: Some(lease_name),
+                    fingerprint: None,
+                })
+        });
     newest
         .values()
         .filter(|current| current.served_here)
@@ -1017,6 +1040,7 @@ fn dhcpv4_name_observations(snapshot: &NetSnapshot, newest: &NewestLeases<'_>) -
                 fingerprint: None,
             })
         })
+        .chain(unleased)
         .collect()
 }
 
@@ -1064,7 +1088,10 @@ fn unleased_addrs(
             on_profile.then_some((ip, e))
         })
         .min_by_key(|(ip, e)| {
-            (e.placement_key(&confirmed, learned_on), !reserved.contains(ip))
+            (
+                e.placement_key(&confirmed, learned_on),
+                !reserved.contains(ip),
+            )
         });
     if let Some((ip, _)) = seen {
         return vec![ip];
@@ -3118,6 +3145,7 @@ mod tests {
         crate::device_names::observed_names(&dhcpv4_name_observations(
             snapshot,
             &profile_leases(snapshot, leases).newest,
+            &HashMap::new(),
         ))
     }
 
@@ -4224,7 +4252,32 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad
             "192.168.1.60 nas.lan\n"
         );
         snapshot.named.remove(REBOOTED);
-        assert_eq!(rendered_after_reboot(&snapshot, &reach, &remembered, &seen)[2], "");
+        assert_eq!(
+            rendered_after_reboot(&snapshot, &reach, &remembered, &seen)[2],
+            ""
+        );
+    }
+
+    #[test]
+    fn a_hostname_remembered_unmarked_is_marked_while_it_is_the_assigned_name() {
+        let (mut snapshot, reach, remembered) = reboot_fixture();
+        let seen = [neighbor(REBOOTED, [192, 168, 1, 60].into(), "br-lan.1")];
+        let unleased = NewestLeases::new();
+        assert!(dhcpv4_name_observations(&snapshot, &unleased, &remembered).is_empty());
+
+        snapshot.named.insert(REBOOTED.into(), "NAS".into());
+        let marks = dhcpv4_name_observations(&snapshot, &unleased, &remembered);
+        let marked = crate::device_names::observed_names(&marks);
+        assert!(dhcpv4_name_observations(&snapshot, &unleased, &marked).is_empty());
+        snapshot.named.remove(REBOOTED);
+        assert_eq!(
+            rendered_after_reboot(&snapshot, &reach, &remembered, &seen)[2],
+            "192.168.1.60 nas.lan\n"
+        );
+        assert_eq!(
+            rendered_after_reboot(&snapshot, &reach, &marked, &seen)[2],
+            ""
+        );
     }
 
     #[test]
@@ -4236,7 +4289,13 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad
         let other = "CE:00:00:00:00:02";
         let leases = [
             lease("dns_lan", other, address, "camera", 100),
-            lease("dns_guest", other, [192, 168, 101, 33].into(), "camera", 200),
+            lease(
+                "dns_guest",
+                other,
+                [192, 168, 101, 33].into(),
+                "camera",
+                200,
+            ),
         ];
         for (active, want) in [
             (&leases[..1], "192.168.1.60 camera.lan\n"),

@@ -2631,20 +2631,12 @@ pub async fn update<C: CtrlContext>(
                 return Err(err.into());
             }
             Ok(()) => {
-                let name_change = name_change(prior_name.as_deref(), req.name.as_deref());
-                let renamed = name_change
-                    .as_deref()
+                let renamed = name_change(prior_name.as_deref(), req.name.as_deref())
                     .map(|change| format!(" — {change}"))
                     .unwrap_or_default();
                 let summary = format!("Updated device {subject}{renamed}{suffix}");
                 crate::activity::log("device", "updated", true, &summary, None);
                 if ctx.effectful() {
-                    if let Some(prior) = prior_name.as_deref().filter(|_| name_change.is_some()) {
-                        crate::device_names::writer()
-                            .await
-                            .mark_configured_lease_name(&mac_upper, prior)
-                            .await;
-                    }
                     reload_dnsmasq();
                     if retargeted {
                         crate::published_ports::reload_firewall();
