@@ -5,7 +5,9 @@ use crate::PLATFORM;
 use crate::context::RpcContext;
 use crate::disk::main::export;
 use crate::disk::mount::util::unmount;
-use crate::init::{PERSISTENT_JOURNAL_DIRECTORY, STANDBY_MODE_PATH, SYSTEM_REBUILD_PATH};
+use crate::init::{
+    PERSISTENT_JOURNAL_DIRECTORY, PERSISTENT_TMP_DIRECTORY, STANDBY_MODE_PATH, SYSTEM_REBUILD_PATH,
+};
 use crate::net::wifi::SAVED_PROFILE_DIRECTORY;
 use crate::prelude::*;
 use crate::sound::SHUTDOWN;
@@ -105,7 +107,11 @@ async fn export_host_data(guid: &str) -> Result<(), Error> {
         .args(["stop", "NetworkManager.service"])
         .invoke(crate::ErrorKind::Network)
         .await?;
-    for path in [PERSISTENT_JOURNAL_DIRECTORY, SAVED_PROFILE_DIRECTORY] {
+    for path in [
+        PERSISTENT_JOURNAL_DIRECTORY,
+        SAVED_PROFILE_DIRECTORY,
+        PERSISTENT_TMP_DIRECTORY,
+    ] {
         unmount(path, false).await?;
     }
     export(guid, crate::DATA_DIR).await

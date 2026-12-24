@@ -37,6 +37,7 @@ use crate::{Error, MAIN_DATA, PACKAGE_DATA, ResultExt};
 pub const SYSTEM_REBUILD_PATH: &str = "/media/startos/config/system-rebuild";
 pub const STANDBY_MODE_PATH: &str = "/media/startos/config/standby";
 pub(crate) const PERSISTENT_JOURNAL_DIRECTORY: &str = "/var/log/journal";
+pub(crate) const PERSISTENT_TMP_DIRECTORY: &str = "/var/tmp";
 
 /// Observes systemd-compatible clock synchronization without subprocesses on Linux.
 pub async fn check_time_is_synchronized() -> Result<bool, Error> {
@@ -349,7 +350,7 @@ pub async fn init(
     }
     let tmp_var = Path::new(PACKAGE_DATA).join("tmp/var");
     crate::util::io::delete_dir(&tmp_var).await?;
-    crate::disk::mount::util::bind(&tmp_var, "/var/tmp", false).await?;
+    crate::disk::mount::util::bind(&tmp_var, PERSISTENT_TMP_DIRECTORY, false).await?;
     let downloading = Path::new(PACKAGE_DATA).join("archive/downloading");
     crate::util::io::delete_dir(&downloading).await?;
     init_tmp.complete();
