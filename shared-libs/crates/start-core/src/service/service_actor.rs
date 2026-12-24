@@ -93,27 +93,29 @@ async fn finish_transition(transition: &mut Option<Transition<'_>>) {
 }
 
 /// Reconciliation keeps polling transitions that may hold the database write lock.
-async fn reconcile_transition(
-    reconciliation: impl Future<Output = Result<Option<TransitionKind>, Error>>,
+/// It repeats after one finishes: a completion may change nothing that would wake the actor.
+async fn reconcile_transition<F>(
+    mut reconcile: impl FnMut(Option<TransitionKind>) -> F,
     transition: &mut Option<Transition<'_>>,
-) -> Result<Option<TransitionKind>, Error> {
-    let (kind, completed) = crate::util::future::complete_with_progress(reconciliation, async {
-        match transition.as_mut() {
-            Some(Transition { future, .. }) => future.await,
-            None => futures::future::pending().await,
-        }
-    })
-    .await;
-    if completed.is_some() {
+) -> Result<Option<TransitionKind>, Error>
+where
+    F: Future<Output = Result<Option<TransitionKind>, Error>>,
+{
+    loop {
+        let current = transition.as_ref().map(|task| task.kind);
+        let (kind, completed) =
+            crate::util::future::complete_with_progress(reconcile(current), async {
+                match transition.as_mut() {
+                    Some(Transition { future, .. }) => future.await,
+                    None => futures::future::pending().await,
+                }
+            })
+            .await;
+        let Some(result) = completed else {
+            return kind;
+        };
         transition.take();
-    }
-    let kind = kind?;
-    match completed {
-        Some(result) => {
-            result?;
-            Ok(None)
-        }
-        None => Ok(kind),
+        result?;
     }
 }
 
@@ -129,39 +131,40 @@ async fn service_actor_loop<'a>(
     watch.peek_and_mark_seen()?;
     let id = &seed.id;
     let delay = seed.ctx.force_stop_delay;
-    let current = transition.as_ref().map(|task| task.kind);
     let forcing_stop = &seed.persistent_container.forcing_stop;
-    let state = seed.persistent_container.state.borrow().clone();
-    let reconciliation = async {
-        seed.ctx
-            .db
-            .mutate(|db| {
-                let entry = db
-                    .as_public_mut()
-                    .as_package_data_mut()
-                    .as_idx_mut(id)
-                    .or_not_found(id)?;
-                let plan = transition_plan(
-                    entry,
-                    id,
-                    current,
-                    forcing_stop.load(std::sync::atomic::Ordering::SeqCst),
-                    &state,
-                )?;
-                entry.as_status_info_mut().mutate(|status| {
-                    status.sync_force_stop_deadline(
-                        plan.recoverable_stop,
-                        chrono::Utc::now(),
-                        delay,
-                    );
-                    Ok(())
-                })?;
-                Ok(plan.kind)
-            })
-            .await
-            .result
+    let reconcile = |current: Option<TransitionKind>| {
+        let state = seed.persistent_container.state.borrow().clone();
+        async move {
+            seed.ctx
+                .db
+                .mutate(|db| {
+                    let entry = db
+                        .as_public_mut()
+                        .as_package_data_mut()
+                        .as_idx_mut(id)
+                        .or_not_found(id)?;
+                    let plan = transition_plan(
+                        entry,
+                        id,
+                        current,
+                        forcing_stop.load(std::sync::atomic::Ordering::SeqCst),
+                        &state,
+                    )?;
+                    entry.as_status_info_mut().mutate(|status| {
+                        status.sync_force_stop_deadline(
+                            plan.recoverable_stop,
+                            chrono::Utc::now(),
+                            delay,
+                        );
+                        Ok(())
+                    })?;
+                    Ok(plan.kind)
+                })
+                .await
+                .result
+        }
     };
-    let kind = reconcile_transition(reconciliation, transition).await?;
+    let kind = reconcile_transition(reconcile, transition).await?;
     let task = transition.take().filter(|task| Some(task.kind) == kind);
     *transition = task.or_else(|| match kind {
         Some(TransitionKind::Starting) => Some(seed.start()),
@@ -224,7 +227,15 @@ fn transition_plan(
             .or(next.filter(|kind| !forcing_stop || *kind == TransitionKind::Stopping)),
         recoverable_stop: next == Some(TransitionKind::Stopping)
             && current != Some(TransitionKind::BackingUp)
-            && (runtime.quiescing || status.desired != DesiredStatus::Running),
+            && (runtime.quiescing
+                || match status.desired {
+                    DesiredStatus::Running => false,
+                    // The restart's own start is not a shutdown.
+                    DesiredStatus::Restarting {
+                        restart_again: false,
+                    } => current != Some(TransitionKind::Starting),
+                    _ => true,
+                }),
     })
 }
 
@@ -247,6 +258,7 @@ mod tests {
     use super::*;
     use crate::db::model::package::{TaskEntry, TaskSeverity};
     use crate::service::action::update_tasks;
+    use crate::service::start_stop::StartStop;
 
     #[tokio::test]
     async fn reconciliation_drives_a_transition_holding_its_required_lock() {
@@ -267,13 +279,16 @@ mod tests {
             });
             assert!(futures::poll!(&mut transition.as_mut().unwrap().future).is_pending());
             assert!(gate.try_lock().is_err());
-            let reconciliation = async {
-                let _guard = gate.lock().await;
-                Ok(Some(TransitionKind::Stopping))
+            let reconcile = |current: Option<TransitionKind>| {
+                let gate = &gate;
+                async move {
+                    let _guard = gate.lock().await;
+                    Ok(current.or(Some(TransitionKind::Starting)))
+                }
             };
             let result = tokio::time::timeout(
                 Duration::from_secs(1),
-                reconcile_transition(reconciliation, &mut transition),
+                reconcile_transition(reconcile, &mut transition),
             )
             .await
             .expect("reconciliation stopped polling the lock owner");
@@ -281,7 +296,7 @@ mod tests {
             if fails {
                 assert!(matches!(result.unwrap_err().kind, ErrorKind::Filesystem));
             } else {
-                assert_eq!(result.unwrap(), None);
+                assert_eq!(result.unwrap(), Some(TransitionKind::Starting));
             }
         }
     }
@@ -292,16 +307,12 @@ mod tests {
             kind: TransitionKind::Stopping,
             future: futures::future::pending().boxed(),
         });
-        let kind = reconcile_transition(
-            async { Ok(Some(TransitionKind::Stopping)) },
-            &mut transition,
-        )
-        .await
-        .unwrap();
+        let kind = reconcile_transition(|current| async move { Ok(current) }, &mut transition)
+            .await
+            .unwrap();
         assert_eq!(kind, Some(TransitionKind::Stopping));
         assert_eq!(transition.unwrap().kind, TransitionKind::Stopping);
     }
-    use crate::service::start_stop::StartStop;
 
     fn required_transition(
         entry: &Model<PackageDataEntry>,
@@ -632,6 +643,24 @@ mod tests {
             transition_plan(&entry, &id, Some(TransitionKind::BackingUp), false, &state).unwrap();
         assert!(!backup.recoverable_stop);
         assert_eq!(backup.kind, Some(TransitionKind::BackingUp));
+    }
+
+    #[test]
+    fn a_restart_issues_no_episode_for_its_own_start() {
+        let id = "service".parse().unwrap();
+        let mut state = ServiceState::new();
+        state.stop_rpc_result = None;
+        for restart_again in [false, true] {
+            let entry = entry(DesiredStatus::Restarting { restart_again }, false);
+            for current in [TransitionKind::Starting, TransitionKind::Stopping] {
+                let plan = transition_plan(&entry, &id, Some(current), false, &state).unwrap();
+                assert_eq!(plan.kind, Some(current));
+                assert_eq!(
+                    plan.recoverable_stop,
+                    restart_again || current == TransitionKind::Stopping
+                );
+            }
+        }
     }
 
     #[test]
