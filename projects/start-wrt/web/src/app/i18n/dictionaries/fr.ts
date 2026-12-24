@@ -628,4 +628,5 @@ export default {
   678: 'La confirmation change l’adresse du LAN : cette connexion sera coupée. Ensuite, reconnectez-vous au réseau et ouvrez l’adresse ci-dessous.',
   679: 'Le routeur n’a pas fini d’appliquer les modifications. Vérifiez-les à nouveau, puis confirmez.',
   680: 'Aucune radio Wi-Fi détectée',
+  681: 'Déplacer ce mot de passe vers un autre profil déconnecte brièvement tous les appareils Wi-Fi. Les appareils qui l’utilisent se reconnectent dans le nouveau profil.',
 } satisfies i18n

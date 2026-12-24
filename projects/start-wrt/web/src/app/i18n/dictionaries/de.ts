@@ -628,4 +628,5 @@ export default {
   678: 'Beim Bestätigen ändert sich die LAN-Adresse, daher bricht diese Verbindung ab. Verbinden Sie sich danach erneut mit dem Netzwerk und öffnen Sie die unten stehende Adresse.',
   679: 'Der Router hat die Änderungen nicht vollständig angewendet. Prüfen Sie sie erneut und bestätigen Sie dann.',
   680: 'Kein WLAN-Funkmodul erkannt',
+  681: 'Das Verschieben dieses Passworts in ein anderes Profil trennt kurzzeitig alle Wi-Fi-Geräte. Geräte, die es verwenden, verbinden sich im neuen Profil neu.',
 } satisfies i18n
