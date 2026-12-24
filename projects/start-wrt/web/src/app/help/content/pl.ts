@@ -378,14 +378,7 @@ Numer portu widoczny dla świata zewnętrznego. Użyj „Taki sam jak urządzeni
 
 ### Prefiks IPv6
 
-Dla SLAAC i DHCPv6 prefiks określa żądaną długość prefiksu dla delegacji prefiksu (np. /48, /56, /64). Pozostaw puste, aby Twój ISP zdecydował automatycznie.
-
-### DNS
-
-DNS (system nazw domen) tłumaczy nazwy domen na adresy IP.
-
--   **Pobierz od ISP:** Użyj serwerów DNS dostarczanych automatycznie przez Twojego ISP.
--   **Niestandardowe:** Określ własne serwery DNS. Obsługiwane są zarówno adresy IPv4, jak i IPv6.`,
+Dla SLAAC i DHCPv6 prefiks określa żądaną długość prefiksu dla delegacji prefiksu (np. /48, /56, /64). Pozostaw puste, aby Twój ISP zdecydował automatycznie.`,
   '/wan/mac-address': `## WAN – Adres MAC
 
 ### Adres MAC

@@ -86,6 +86,13 @@ function atLeastOneSelected(group: AbstractControl): ValidationErrors | null {
     : { required: true }
 }
 
+// The controls on each tab that can be invalid, in tab order.
+const TAB_CONTROLS = [
+  ['subnet', 'lanAccessProfiles'],
+  ['wanAccessList'],
+  ['dns1', 'dns2', 'dns3'],
+] as const
+
 // The comma-separated list must contain at least one non-blank entry.
 function nonEmptyList(control: AbstractControl): ValidationErrors | null {
   return String(control.value ?? '')
@@ -353,13 +360,13 @@ function nonEmptyList(control: AbstractControl): ValidationErrors | null {
       required: 'Required',
       min: 'Must be at least 0',
       max: 'Must be at most 254',
-      ipv4: 'Enter a valid IPv4 address',
+      ip: 'Enter a valid IP address',
       duplicateName: 'A profile with this name already exists',
       duplicateSubnet: 'This subnet is already in use by another profile',
       subnetLocked:
         'Cannot change subnet while devices have static IP reservations in this subnet',
-      ipv4List:
-        'Enter valid IPv4 addresses or CIDRs (e.g. 1.1.1.1, 8.8.8.8/24)',
+      ipList:
+        'Enter valid IP addresses or CIDRs (e.g. 1.1.1.1, 10.0.0.0/8, 2001:db8::/32)',
     }),
   ],
   imports: [
@@ -431,16 +438,16 @@ class AddProfile {
     outboundType: [this.getOutboundType()],
     outboundVpn: [this.getOutboundVpn()],
     dnsMode: [this.dnsConfig.dnsMode],
-    dns1: [this.dnsConfig.dns1, CustomValidators.ipv4()],
+    dns1: [this.dnsConfig.dns1, CustomValidators.ipv4OrIpv6()],
     dns1Tls: [this.dnsConfig.dns1Tls],
-    dns2: [this.dnsConfig.dns2, CustomValidators.ipv4()],
+    dns2: [this.dnsConfig.dns2, CustomValidators.ipv4OrIpv6()],
     dns2Tls: [this.dnsConfig.dns2Tls],
-    dns3: [this.dnsConfig.dns3, CustomValidators.ipv4()],
+    dns3: [this.dnsConfig.dns3, CustomValidators.ipv4OrIpv6()],
     dns3Tls: [this.dnsConfig.dns3Tls],
     lanAccessType: [this.getLanAccessType()],
     lanAccessProfiles: this.builder.group(this.buildLanAccessProfiles()),
     wanAccessType: [this.getWanAccessType()],
-    wanAccessList: [this.getWanAccessList(), CustomValidators.ipv4List()],
+    wanAccessList: [this.getWanAccessList(), CustomValidators.ipList()],
     accessToNewProfiles: [this.existing?.access_to_new_profiles || false],
   })
 
@@ -494,7 +501,7 @@ class AddProfile {
       for (const control of [dns1, dns2, dns3]) {
         control.clearValidators()
         if (useCustom) {
-          control.addValidators([CustomValidators.ipv4()])
+          control.addValidators([CustomValidators.ipv4OrIpv6()])
         }
         control.updateValueAndValidity()
       }
@@ -521,8 +528,8 @@ class AddProfile {
       const control = this.form.controls.wanAccessList
       control.setValidators(
         type === 'whitelist' || type === 'blacklist'
-          ? [CustomValidators.ipv4List(), nonEmptyList]
-          : [CustomValidators.ipv4List()],
+          ? [CustomValidators.ipList(), nonEmptyList]
+          : [],
       )
       control.updateValueAndValidity()
     })
@@ -783,7 +790,14 @@ class AddProfile {
         dns_override: dns_override?.length ? dns_override : undefined,
         schedule_windows: this.scheduleWindows(),
       })
+    } else if (!this.tabInvalid(this.tab())) {
+      const tab = TAB_CONTROLS.findIndex((_, tab) => this.tabInvalid(tab))
+      if (tab !== -1) this.tab.set(tab)
     }
+  }
+
+  private tabInvalid(tab: number): boolean {
+    return !!TAB_CONTROLS[tab]?.some(name => this.form.controls[name].invalid)
   }
 }
 
