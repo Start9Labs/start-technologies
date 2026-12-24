@@ -412,8 +412,12 @@ pub async fn set<C: CtrlContext>(
     let mut retries = 4;
     loop {
         let arena = Arena::new();
-        let mut cfgs =
-            parse_all(ctx.uci_root(), &arena, &["network", "startwrt", "firewall"]).await?;
+        let mut cfgs = parse_all(
+            ctx.uci_root(),
+            &arena,
+            &["network", "startwrt", "firewall", "dhcp"],
+        )
+        .await?;
         let lookup = profiles::Lookup::parse(ctx.clone(), &cfgs)?;
         let ethernet = Ethernet::<ProfileId> {
             wan_ipv6: ethernet.wan_ipv6,
@@ -448,7 +452,7 @@ pub async fn set<C: CtrlContext>(
         if preview {
             return Ok(EthernetSetResult { leaving_profile });
         }
-        crate::outbound::reconcile_follower_guards(&mut cfgs)?;
+        crate::outbound::reconcile_egress_guards(&mut cfgs)?;
         match dump_all(ctx.uci_root(), cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
                 retries -= 1;

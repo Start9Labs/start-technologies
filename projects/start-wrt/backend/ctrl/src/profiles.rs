@@ -557,11 +557,18 @@ pub(crate) fn interface_device(cfgs: &Configs, interface: &str) -> String {
         .map_or_else(|| interface.to_owned(), |device| device.to_string())
 }
 
-fn release_from_main_dnsmasq(cfgs: &mut Configs, interface: &str) {
+/// The network and its device: the network follows a device change, and the device
+/// holds while netifd restarts and cannot resolve the network.
+fn dnsmasq_exclusions(cfgs: &Configs, interface: &str) -> [String; 2] {
+    [interface.to_owned(), interface_device(cfgs, interface)]
+}
+
+fn release_from_main_dnsmasq(cfgs: &mut Configs, exclusions: &[String; 2]) {
     if let Some(section) = main_dnsmasq(cfgs) {
         section.lines.retain(|line| {
             !matches!(line, Line::List { list, item, .. }
-                if list.as_str() == "notinterface" && item.as_str() == interface)
+                if list.as_str() == "notinterface"
+                    && exclusions.iter().any(|owned| item.as_str() == owned.as_str()))
         });
     }
 }
@@ -935,7 +942,8 @@ pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> R
         .sections
         .retain(|s| s.name().as_deref() != Some(&section_name));
 
-    release_from_main_dnsmasq(cfgs, &profile.id.interface);
+    let exclusions = dnsmasq_exclusions(cfgs, &profile.id.interface);
+    release_from_main_dnsmasq(cfgs, &exclusions);
 
     let resolution = profile_dns(cfgs, profile);
     let isp = resolution == dns::ProfileDns::Isp;
@@ -995,11 +1003,13 @@ pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> R
 
     if let Some(section) = main_dnsmasq(cfgs) {
         let arena = section.arena;
-        section.lines.push(Line::List {
-            list: Token::from_str("notinterface", arena),
-            item: Token::from_string(profile.id.interface.clone(), arena),
-            comment: LineComment::None,
-        });
+        for exclusion in exclusions {
+            section.lines.push(Line::List {
+                list: Token::from_str("notinterface", arena),
+                item: Token::from_string(exclusion, arena),
+                comment: LineComment::None,
+            });
+        }
     }
 
     Ok(())
@@ -1125,7 +1135,7 @@ pub async fn delete<C: CtrlContext>(
             }
         };
         deleted.name_devices(&crate::port_control::device_display_names(&cfgs["dhcp"])?);
-        outbound::reconcile_follower_guards(&mut cfgs)?;
+        outbound::reconcile_egress_guards(&mut cfgs)?;
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
         match dump_result {
@@ -1258,6 +1268,8 @@ fn delete_config(
         }
     }
 
+    let exclusions = dnsmasq_exclusions(cfgs, &id.interface);
+
     // Remove network interface, bridge-vlan, and WireGuard interface + peers
     let wg_peer_type = format!("wireguard_{}", wg_interface_name);
     cfgs["network"].sections.retain(|section| {
@@ -1338,7 +1350,7 @@ fn delete_config(
         .sections
         .retain(|s| s.name().as_deref() != Some(dns_section_name.as_str()));
 
-    release_from_main_dnsmasq(cfgs, &id.interface);
+    release_from_main_dnsmasq(cfgs, &exclusions);
 
     // Remove WiFi stations and VLAN sections referencing this profile's VLAN tag
     cfgs["wireless"].sections.retain(|section| {
@@ -1441,15 +1453,16 @@ async fn reload_system_inner(restart_network: bool) -> Result<(), Error> {
     // left to withdraw. See deprecate_odhcpd_prefixes. A no-op when nothing
     // about IPv6 changed, beyond one extra RA.
     crate::deprecate_odhcpd_prefixes().await;
-    if restart_network {
-        crate::wifi::restart_network().await;
+    let network = if restart_network {
+        crate::wifi::restart_network().await
     } else {
         let _ = crate::run_quiet_async(
             tokio::process::Command::new("/etc/init.d/network").arg("reload"),
         )
         .await;
-    }
-    reload_network_dependents().await
+        Ok(())
+    };
+    network.and(reload_network_dependents().await)
 }
 
 /// Combined reload for operations that also need a WiFi restart (profile create/delete).
@@ -1473,19 +1486,20 @@ async fn reload_system_and_wifi_inner(restart_network: bool) -> Result<(), Error
     // drop the prefix. See deprecate_odhcpd_prefixes. A no-op on profile
     // create, beyond one extra RA.
     crate::deprecate_odhcpd_prefixes().await;
-    if restart_network {
-        crate::wifi::restart_network().await;
+    let network = if restart_network {
+        crate::wifi::restart_network().await
     } else {
         let _ = crate::run_quiet_async(
             tokio::process::Command::new("/etc/init.d/network").arg("reload"),
         )
         .await;
-    }
+        Ok(())
+    };
     if let Err(e) = crate::wifi::reload_wifi("/etc/config", crate::wifi::WifiReload::Restart).await
     {
         tracing::warn!("WiFi restart failed: {e}");
     }
-    reload_network_dependents().await
+    network.and(reload_network_dependents().await)
 }
 
 async fn reload_network_dependents() -> Result<(), Error> {
@@ -1578,12 +1592,22 @@ pub(crate) fn attach_lan_to_vlan(
     bridge_name: &str,
     vlan: u16,
 ) -> Result<(), Error> {
+    let device = format!("{bridge_name}.{vlan}");
+    let mut moved = false;
     for section in &mut cfgs["network"].sections {
         if let Ok(mut iface) = section.get::<NetworkInterface>() {
             if section.name().as_deref() == Some("lan") && iface.device == bridge_name {
-                iface.device = format!("{bridge_name}.{vlan}");
+                iface.device = device.clone();
                 section.set(&iface)?;
+                moved = true;
             }
+        }
+    }
+    if moved && cfgs.get("dhcp").is_some() {
+        if let Some(section) = main_dnsmasq(cfgs) {
+            section.map_list("notinterface", |entry| {
+                Some(if entry == bridge_name { &device } else { entry }.to_owned())
+            });
         }
     }
     Ok(())
@@ -1596,6 +1620,21 @@ pub async fn set<C: CtrlContext>(
     DeserializeStdin(req): DeserializeStdin<ProfileSetRequest>,
 ) -> Result<ProfileId, Error> {
     let _policy = outbound::lock_live_policy(&ctx).await?;
+    let uci_root = ctx.uci_root();
+    let mut held = false;
+    let result = set_locked(ctx, req, &mut held).await;
+    if held && result.is_err() {
+        outbound::drop_unsaved_hold(&uci_root).await;
+    }
+    result
+}
+
+/// `held` reports whether the profile was held off the WAN before its save.
+async fn set_locked<C: CtrlContext>(
+    ctx: C,
+    req: ProfileSetRequest,
+    held: &mut bool,
+) -> Result<ProfileId, Error> {
     let mut profile = req.profile;
     let force = req.force;
     let name = profile.id.fullname.clone().unwrap_or_default();
@@ -1681,7 +1720,21 @@ pub async fn set<C: CtrlContext>(
             Default::default()
         };
 
-        outbound::reconcile_follower_guards(&mut cfgs)?;
+        let moves_onto_vpn = old_state.as_ref().is_some_and(|old| {
+            let on_wan = |chosen: Option<&str>| {
+                outbound::effective(&cfgs["startwrt"], chosen) == DEFAULT_WAN_ZONE
+            };
+            on_wan(old.outbound.as_deref()) && !on_wan(profile.outbound.as_deref())
+        });
+        if moves_onto_vpn && !*held && ctx.effectful() {
+            drop(cfgs);
+            drop(arena);
+            *held = true;
+            outbound::hold_profile(&ctx.uci_root(), &out.interface).await?;
+            continue;
+        }
+
+        outbound::reconcile_egress_guards(&mut cfgs)?;
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
         match dump_result {
@@ -1719,6 +1772,7 @@ pub async fn set<C: CtrlContext>(
                         }
                     }
                     removed_vpns.apply_post_reload().await;
+                    outbound::finish_profile_move(&ctx.uci_root()).await?;
                 }
                 sync_schedule_crontab(&ctx).await;
                 let mut changes = Vec::new();
@@ -2050,7 +2104,7 @@ pub async fn create<C: CtrlContext>(
                 return Err(e);
             }
         };
-        outbound::reconcile_follower_guards(&mut cfgs)?;
+        outbound::reconcile_egress_guards(&mut cfgs)?;
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
         match dump_result {
@@ -7908,7 +7962,7 @@ config zone
                 _ => None,
             })
             .collect();
-        assert_eq!(notinterface, ["lan", "guest"]);
+        assert_eq!(notinterface, ["lan", "br-lan.1", "guest", "br-lan.101"]);
 
         // ISP mode never hijacks port-53 traffic.
         assert!(
@@ -9675,7 +9729,8 @@ config dhcp 'guest'
             for section in &mut cfgs["dhcp"].sections {
                 section.lines.retain(|line| {
                     !matches!(line, Line::List { list, item, .. }
-                        if list.as_str() == "notinterface" && item.as_str() == "guest")
+                        if list.as_str() == "notinterface"
+                            && matches!(&*item.as_str(), "guest" | "br-lan.101"))
                 });
             }
             assert!(guest_redirected(&cfgs));
@@ -9748,7 +9803,7 @@ config dhcp 'guest'
         attach_lan_to_vlan(&mut cfgs, "br-lan", 1).unwrap();
         assert_eq!(interface_device(&cfgs, "lan"), "br-lan.1");
         let exclusions = main_dnsmasq(&mut cfgs).unwrap().words("notinterface");
-        assert!(exclusions.iter().any(|entry| entry == "lan"));
+        assert_eq!(exclusions[..2], ["lan", "br-lan.1"]);
         assert!(!exclusions.iter().any(|entry| entry == "br-lan"));
     }
 

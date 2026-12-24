@@ -81,6 +81,7 @@ define Package/startwrt/install
 	chmod 0644 $(1)/lib/upgrade/keep.d/startwrt
 	$(INSTALL_DATA) ./files/packages.sh $(1)/usr/share/startwrt/packages.sh
 	$(INSTALL_DATA) $(STARTWRT_SRC)/backend/files/usr/share/startwrt/router-outbound.nft $(1)/usr/share/startwrt/router-outbound.nft
+	$(INSTALL_DATA) $(STARTWRT_SRC)/backend/files/usr/share/startwrt/vpn-egress.nft $(1)/usr/share/startwrt/vpn-egress.nft
 	$(INSTALL_DIR) $(1)/lib/apk/commit_hooks.d
 	$(INSTALL_BIN) ./files/commit-hook $(1)/lib/apk/commit_hooks.d/startwrt
 endef

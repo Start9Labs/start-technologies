@@ -1177,7 +1177,7 @@ pub async fn set(
 
         // Enable proxy ARP on the profile's LAN interface so LAN devices can reach VPN peers
         sync_proxy_arp(&mut cfgs, profile_interface)?;
-        crate::outbound::reconcile_follower_guards(&mut cfgs)?;
+        crate::outbound::reconcile_egress_guards(&mut cfgs)?;
 
         // Read vlan_tag before dump_all consumes cfgs
         let vlan_tag = {
@@ -1308,7 +1308,7 @@ pub async fn delete(_ctx: ServerContext, args: DeleteArgs) -> Result<(), Error> 
 
         // Disable proxy ARP now that no VPN server exists for this profile
         sync_proxy_arp(&mut cfgs, profile_interface)?;
-        crate::outbound::reconcile_follower_guards(&mut cfgs)?;
+        crate::outbound::reconcile_egress_guards(&mut cfgs)?;
 
         // Read vlan_tag before dump_all consumes cfgs
         let vlan_tag = {

@@ -208,6 +208,9 @@ async fn reconcile_at_boot<C: CtrlContext + Clone>(ctx: &C) {
     if let Err(e) = crate::profiles::heal_dns_forwarding(ctx.clone()).await {
         tracing::error!("DNS forwarding repair failed: {e}");
     }
+    if let Err(e) = crate::outbound::heal_dns_hold("/etc/config".as_ref()).await {
+        tracing::error!("Profile DNS hold repair failed: {e}");
+    }
     if let Err(e) = crate::lan::heal_router_lan_record("/etc/config").await {
         tracing::error!("router.lan record repair failed: {e}");
     }

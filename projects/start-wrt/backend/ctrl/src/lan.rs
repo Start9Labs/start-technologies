@@ -641,7 +641,7 @@ pub async fn ipv6_set<C: CtrlContext>(
                     // IPv6 leaves clients holding SLAAC addresses until they
                     // expire on their own.
                     crate::deprecate_odhcpd_prefixes().await;
-                    crate::wifi::restart_network().await;
+                    let _ = crate::wifi::restart_network().await;
                 }
                 return Ok(());
             }

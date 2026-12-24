@@ -2216,6 +2216,9 @@ struct ProfileSetRequest {
 // VPN peer protection also uses the resolved interface for fullname-only lookups.
 // Inbound VPN peers the new subnet would break fail the call with
 //   ErrorKind::VpnPeersWouldBreak unless force is set.
+// Moving a profile from the WAN to a VPN fails with Network and changes nothing
+//   when the firewall cannot hold it off the WAN. A Network error after the save
+//   leaves the profile's lookups and WAN traffic refused until a retry succeeds.
 ```
 
 ### `profiles.delete`

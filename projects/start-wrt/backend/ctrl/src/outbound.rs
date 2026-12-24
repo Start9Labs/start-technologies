@@ -36,11 +36,16 @@ const NFT_PATH: &str = "/usr/share/startwrt/router-outbound.nft";
 const ROUTER_POLICY_PREFIX: &str = "router_outbound";
 /// The chain of `router-outbound.nft` that drops marked packets bound for the WAN.
 const DENY_CHAIN: &str = "startwrt_router_outbound_deny";
-const FOLLOWER_DENY_CHAIN: &str = "startwrt_follower_outbound_deny";
 /// Prefixes the name of the rule that `live_protection` reads the gateway from.
 const GATEWAY_RULE: &str = "StartWRT-Router-Gateway-";
-const FOLLOWER_RULE_PREFIX: &str = "router_outbound_follower_";
-const FOLLOWER_MARK: &str = "0x400/0x400";
+
+const EGRESS_NFT_PATH: &str = "/usr/share/startwrt/vpn-egress.nft";
+const EGRESS_PREFIX: &str = "startwrt_vpn_egress";
+const EGRESS_DENY_CHAIN: &str = "startwrt_vpn_egress_deny";
+const EGRESS_MARK: &str = "0x400/0x400";
+const DNS_HOLD_PREFIX: &str = "startwrt_vpn_dns_hold";
+const DNS_HOLD_CHAIN: &str = "startwrt_vpn_dns_hold";
+const DNS_HOLD_MARK: &str = "0x800/0x800";
 /// The set `router-outbound.nft` exempts.
 const LOCAL_SET: &str = "router_outbound_local";
 /// After the main table (32766) and the default table (32767).
@@ -179,10 +184,18 @@ fn local_networks(cfgs: &Configs) -> Vec<(Ipv4Addr, u8)> {
 
 /// Removes generated policy, returning whether network and firewall changed.
 pub(crate) fn remove_router_policy(cfgs: &mut Configs) -> (bool, bool) {
-    let owned = |section: &Section<'_>| match (section.ty().as_ref(), section.name().as_deref()) {
-        ("include", Some(ROUTER_POLICY_PREFIX)) | ("ipset", Some(LOCAL_SET)) => true,
-        ("rule" | "rule6", Some(name)) => name.starts_with(ROUTER_POLICY_PREFIX),
-        _ => false,
+    remove_generated(
+        cfgs,
+        &[ROUTER_POLICY_PREFIX, EGRESS_PREFIX, DNS_HOLD_PREFIX],
+    )
+}
+
+fn remove_generated(cfgs: &mut Configs, prefixes: &[&str]) -> (bool, bool) {
+    let owned = |section: &Section<'_>| {
+        matches!(&*section.ty(), "include" | "ipset" | "rule" | "rule6")
+            && section
+                .name()
+                .is_some_and(|name| prefixes.iter().any(|prefix| name.starts_with(prefix)))
     };
     let mut remove = |name: &str| {
         let sections = &mut cfgs[name].sections;
@@ -239,77 +252,246 @@ fn append_protection(cfgs: &mut Configs, gateway: &str) -> Result<(), Error> {
         },
         Some(&format!("{ROUTER_POLICY_PREFIX}_gateway")),
     )?;
-    append_follower_guards(cfgs)
+    Ok(())
 }
 
+/// Marks what the chains of `vpn-egress.nft` drop.
 #[derive(TypedSection)]
 #[uci(ty = "rule")]
-struct FollowerMarkRule {
+struct MarkRule {
     name: String,
     src: String,
-    dest: String,
+    #[uci(default)]
+    dest: Option<String>,
     device: String,
     proto: Vec<String>,
+    #[uci(default)]
+    dest_port: Option<String>,
     set_mark: String,
     target: String,
 }
 
-pub(crate) fn reconcile_follower_guards(cfgs: &mut Configs) -> Result<(), Error> {
-    cfgs["firewall"].sections.retain(|section| {
-        !(section.ty() == "rule"
-            && section
-                .name()
-                .is_some_and(|name| name.starts_with(FOLLOWER_RULE_PREFIX)))
-    });
-    if system(&cfgs["startwrt"]).gateway != DEFAULT_WAN_ZONE {
-        append_follower_guards(cfgs)?;
+impl MarkRule {
+    fn egress(device: String) -> Self {
+        Self {
+            name: format!("StartWRT-VPN-Egress-{device}"),
+            src: "*".into(),
+            dest: Some("*".into()),
+            device,
+            proto: vec!["all".into()],
+            dest_port: None,
+            set_mark: EGRESS_MARK.into(),
+            target: "MARK".into(),
+        }
+    }
+
+    fn dns_hold(device: String) -> Self {
+        Self {
+            name: format!("StartWRT-VPN-DNS-Hold-{device}"),
+            src: "*".into(),
+            dest: None,
+            device,
+            proto: vec!["tcp".into(), "udp".into()],
+            dest_port: Some("53".into()),
+            set_mark: DNS_HOLD_MARK.into(),
+            target: "MARK".into(),
+        }
+    }
+}
+
+/// Interfaces of the profiles that a VPN carries while `gateway` is the system gateway.
+fn vpn_profiles(startwrt: &Config<'_>, gateway: &str) -> BTreeSet<String> {
+    startwrt
+        .sections
+        .iter()
+        .filter_map(|section| section.get::<profiles::UciProfile>().ok())
+        .filter(|profile| {
+            profile.chosen_gateway().as_deref().unwrap_or(gateway) != DEFAULT_WAN_ZONE
+        })
+        .map(|profile| profile.interface)
+        .collect()
+}
+
+/// The devices that carry the profiles' clients, inbound VPN peers included.
+fn ingress_devices(cfgs: &Configs, interfaces: &BTreeSet<String>) -> BTreeSet<String> {
+    interfaces
+        .iter()
+        .map(|interface| profiles::interface_device(cfgs, interface))
+        .chain(
+            cfgs["startwrt"]
+                .sections
+                .iter()
+                .filter_map(|section| section.get::<crate::vpn_server::UciVpnServer>().ok())
+                .filter(|server| interfaces.contains(&server.profile_interface))
+                .map(|server| server.interface),
+        )
+        .collect()
+}
+
+/// Keeps every profile whose gateway is a VPN off the WAN, established connections
+/// included. Call after changing a profile's gateway or devices.
+pub(crate) fn reconcile_egress_guards(cfgs: &mut Configs) -> Result<(), Error> {
+    let gateway = system(&cfgs["startwrt"]).gateway;
+    let interfaces = vpn_profiles(&cfgs["startwrt"], &gateway);
+    write_egress_guards(cfgs, &interfaces)
+}
+
+fn write_egress_guards(cfgs: &mut Configs, interfaces: &BTreeSet<String>) -> Result<(), Error> {
+    remove_generated(cfgs, &[EGRESS_PREFIX]);
+    let devices = ingress_devices(cfgs, interfaces);
+    if devices.is_empty() {
+        return Ok(());
+    }
+    cfgs["firewall"].append(
+        &NftInclude {
+            kind: "nftables".into(),
+            path: EGRESS_NFT_PATH.into(),
+            position: "table-pre".into(),
+        },
+        Some(EGRESS_PREFIX),
+    )?;
+    append_marks(
+        &mut cfgs["firewall"],
+        EGRESS_PREFIX,
+        devices.into_iter().map(MarkRule::egress),
+    )
+}
+
+fn append_marks(
+    firewall: &mut Config<'_>,
+    prefix: &str,
+    rules: impl Iterator<Item = MarkRule>,
+) -> Result<(), Error> {
+    for (i, rule) in rules.enumerate() {
+        firewall.append(&rule, Some(&format!("{prefix}_{i}")))?;
     }
     Ok(())
 }
 
-fn append_follower_guards(cfgs: &mut Configs) -> Result<(), Error> {
-    let startwrt = &cfgs["startwrt"];
-    let followers: BTreeSet<_> = startwrt
-        .sections
-        .iter()
-        .filter_map(|section| section.get::<profiles::UciProfile>().ok())
-        .filter(|profile| profile.chosen_gateway().is_none())
-        .map(|profile| profile.interface)
-        .collect();
-    let devices: BTreeSet<_> = followers
-        .iter()
-        .map(|interface| profiles::interface_device(cfgs, interface))
-        .chain(
-            startwrt
-                .sections
-                .iter()
-                .filter_map(|section| section.get::<crate::vpn_server::UciVpnServer>().ok())
-                .filter(|server| followers.contains(&server.profile_interface))
-                .map(|server| server.interface),
-        )
-        .collect();
-    // Explicit ingress matching does not widen when netifd restarts.
-    for (i, device) in devices.into_iter().enumerate() {
-        cfgs["firewall"].append(
-            &FollowerMarkRule {
-                name: format!("StartWRT-Follower-{device}"),
-                src: "*".into(),
-                dest: "*".into(),
-                device,
-                proto: vec!["all".into()],
-                set_mark: FOLLOWER_MARK.into(),
-                target: "MARK".into(),
-            },
-            Some(&format!("{FOLLOWER_RULE_PREFIX}{i}")),
-        )?;
+/// Loads the WAN deny of a profile that is about to move onto a VPN, and refuses its
+/// lookups until `finish_dns_hold`. The resolver that still serves it asks the WAN.
+/// The caller holds the policy lock, and calls `drop_unsaved_hold` if it then fails.
+pub(crate) async fn hold_profile(uci_root: &Path, interface: &str) -> Result<(), Error> {
+    update_firewall(uci_root, |cfgs| stage_profile_hold(cfgs, interface)).await?;
+    let held = async {
+        crate::published_ports::reload_firewall_wait().await?;
+        confirm_guards(uci_root).await
     }
+    .await;
+    held.map_err(|e| {
+        tracing::error!("{e}");
+        Error::new(
+            eyre!(
+                "The firewall could not hold the profile's traffic off the WAN, so the \
+                 profile was not changed"
+            ),
+            ErrorKind::Network,
+        )
+    })
+}
+
+fn stage_profile_hold(cfgs: &mut Configs, interface: &str) -> Result<(), Error> {
+    let gateway = system(&cfgs["startwrt"]).gateway;
+    let mut guarded = vpn_profiles(&cfgs["startwrt"], &gateway);
+    guarded.insert(interface.to_owned());
+    write_egress_guards(cfgs, &guarded)?;
+    remove_generated(cfgs, &[DNS_HOLD_PREFIX]);
+    let devices = ingress_devices(cfgs, &BTreeSet::from([interface.to_owned()]));
+    append_marks(
+        &mut cfgs["firewall"],
+        DNS_HOLD_PREFIX,
+        devices.into_iter().map(MarkRule::dns_hold),
+    )
+}
+
+/// Undoes the hold of a profile that was not saved. A saved one stays held.
+pub(crate) async fn drop_unsaved_hold(uci_root: &Path) {
+    let dropped = async {
+        update_firewall(uci_root, release_unsaved_hold).await?;
+        crate::published_ports::reload_firewall_wait().await
+    }
+    .await;
+    if let Err(e) = dropped {
+        tracing::error!("Failed to restore the profile's firewall: {e}");
+    }
+}
+
+fn release_unsaved_hold(cfgs: &mut Configs) -> Result<(), Error> {
+    reconcile_egress_guards(cfgs)?;
+    let gateway = system(&cfgs["startwrt"]).gateway;
+    let saved = ingress_devices(cfgs, &vpn_profiles(&cfgs["startwrt"], &gateway));
+    cfgs["firewall"].sections.retain(|section| {
+        !is_dns_hold(section)
+            || section
+                .option("device")
+                .is_some_and(|device| saved.contains(&*device))
+    });
     Ok(())
+}
+
+fn is_dns_hold(section: &Section<'_>) -> bool {
+    section
+        .name()
+        .is_some_and(|name| name.starts_with(DNS_HOLD_PREFIX))
+}
+
+/// Lets a moved profile look names up again, once the resolvers it could reach have
+/// restarted with its saved configuration. The caller holds the policy lock.
+async fn finish_dns_hold(uci_root: &Path) -> Result<(), Error> {
+    let held = {
+        let arena = Arena::new();
+        let cfgs = parse_all(uci_root, &arena, &["firewall"]).await?;
+        cfgs["firewall"].sections.iter().any(is_dns_hold)
+    };
+    if !held {
+        return Ok(());
+    }
+    dns::apply_smartdns_groups(dns::load_smartdns_groups(uci_root).await?).await?;
+    crate::devices::reload_dnsmasq_checked().await?;
+    update_firewall(uci_root, |cfgs| {
+        remove_generated(cfgs, &[DNS_HOLD_PREFIX]);
+        Ok(())
+    })
+    .await?;
+    crate::published_ports::reload_firewall_wait().await
+}
+
+/// `finish_dns_hold` for a caller without the policy lock.
+pub async fn heal_dns_hold(uci_root: &Path) -> Result<(), Error> {
+    let _lock = lock_policy().await?;
+    finish_dns_hold(uci_root).await
+}
+
+pub(crate) async fn finish_profile_move(uci_root: &Path) -> Result<(), Error> {
+    confirm_guards(uci_root).await?;
+    finish_dns_hold(uci_root).await
+}
+
+/// Writes only the firewall.
+async fn update_firewall(
+    uci_root: &Path,
+    edit: impl Fn(&mut Configs) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut retries = 4;
+    loop {
+        let arena = Arena::new();
+        let mut cfgs = parse_all(uci_root, &arena, PROTECTION_CONFIGS).await?;
+        edit(&mut cfgs)?;
+        cfgs.remove("network");
+        cfgs.remove("startwrt");
+        match dump_all(uci_root, cfgs).await {
+            Err(uciedit::Error::Conflict { .. }) if retries > 0 => retries -= 1,
+            Err(e) => return Err(e.into()),
+            Ok(()) => return Ok(()),
+        }
+    }
 }
 
 /// Sends the router's own connections to the selected VPN.
 /// The firewall holds them off WAN without the policy routes.
 pub(crate) fn rewrite_router_policy(cfgs: &mut Configs) -> Result<(), Error> {
-    remove_router_policy(cfgs);
+    remove_generated(cfgs, &[ROUTER_POLICY_PREFIX]);
+    reconcile_egress_guards(cfgs)?;
     let gateway = system(&cfgs["startwrt"]).gateway;
     if gateway == DEFAULT_WAN_ZONE {
         return Ok(());
@@ -449,37 +631,21 @@ enum Change {
 const PROTECTION_CONFIGS: &[&str] = &["network", "firewall", "startwrt"];
 
 fn stage_protection(cfgs: &mut Configs, gateway: &str) -> Result<(), Error> {
-    remove_router_policy(cfgs);
+    remove_generated(cfgs, &[ROUTER_POLICY_PREFIX]);
     append_protection(cfgs, gateway)?;
-    cfgs.remove("network");
-    cfgs.remove("startwrt");
-    Ok(())
+    let interfaces = vpn_profiles(&cfgs["startwrt"], gateway);
+    write_egress_guards(cfgs, &interfaces)
 }
 
-/// Loads the router's and followers' WAN denies before saving the VPN.
+/// Loads the WAN denies of the router and its followers before the VPN is saved.
 async fn protect(uci_root: &Path, gateway: &str) -> Result<(), Error> {
-    let mut retries = 4;
-    loop {
-        let arena = Arena::new();
-        let mut cfgs = parse_all(uci_root, &arena, PROTECTION_CONFIGS).await?;
-        let before = profiles::sections_snapshot(&cfgs["firewall"]);
-        stage_protection(&mut cfgs, gateway)?;
-        if profiles::sections_snapshot(&cfgs["firewall"]) == before
-            && live_protection().await.as_deref() == Some(gateway)
-        {
-            return Ok(());
-        }
-        match dump_all(uci_root, cfgs).await {
-            Err(uciedit::Error::Conflict { .. }) if retries > 0 => retries -= 1,
-            Err(e) => return Err(e.into()),
-            Ok(()) => return reload_router_firewall(Some(gateway)).await,
-        }
-    }
+    update_firewall(uci_root, |cfgs| stage_protection(cfgs, gateway)).await?;
+    reload_router_firewall(uci_root, Some(gateway)).await
 }
 
 async fn activate(uci_root: &Path, change: Change) -> Result<(), Error> {
     let saved = saved_vpn(uci_root).await?;
-    reload_router_firewall(saved.as_ref().map(|vpn| &*vpn.gateway)).await?;
+    reload_router_firewall(uci_root, saved.as_ref().map(|vpn| &*vpn.gateway)).await?;
     dns::apply_smartdns_groups(dns::load_smartdns_groups(uci_root).await?).await?;
     // A retry of a saved gateway must still install its missing routes.
     if change == Change::Gateway || !router_rules_match(saved.as_ref()).await {
@@ -487,7 +653,8 @@ async fn activate(uci_root: &Path, change: Change) -> Result<(), Error> {
     } else {
         crate::devices::reload_dnsmasq_checked().await?;
     }
-    confirm_active(saved.as_ref()).await
+    confirm_active(saved.as_ref()).await?;
+    finish_dns_hold(uci_root).await
 }
 
 struct SavedVpn {
@@ -511,12 +678,48 @@ async fn saved_vpn(uci_root: &Path) -> Result<Option<SavedVpn>, Error> {
 
 /// Verifies the ruleset that is live. fw4 can skip the include, and can report
 /// success for a ruleset nftables refused.
-async fn reload_router_firewall(gateway: Option<&str>) -> Result<(), Error> {
+async fn reload_router_firewall(uci_root: &Path, gateway: Option<&str>) -> Result<(), Error> {
     crate::published_ports::reload_firewall_wait().await?;
     if live_protection().await.as_deref() != gateway {
         return Err(inactive_policy());
     }
+    confirm_guards(uci_root).await
+}
+
+/// Whether the live ruleset holds every generated guard.
+async fn confirm_guards(uci_root: &Path) -> Result<(), Error> {
+    let names: Vec<String> = {
+        let arena = Arena::new();
+        let cfgs = parse_all(uci_root, &arena, &["firewall"]).await?;
+        cfgs["firewall"]
+            .sections
+            .iter()
+            .filter(|section| {
+                section.name().is_some_and(|name| {
+                    name.starts_with(EGRESS_PREFIX) || name.starts_with(DNS_HOLD_PREFIX)
+                })
+            })
+            .filter_map(|section| section.get::<MarkRule>().ok())
+            .map(|rule| rule.name)
+            .collect()
+    };
+    let live = names.is_empty()
+        || live_table()
+            .await
+            .is_some_and(|table| guards_are_live(&table, &names));
+    if !live {
+        return Err(inactive_policy());
+    }
     Ok(())
+}
+
+fn guards_are_live(table: &str, names: &[String]) -> bool {
+    [EGRESS_DENY_CHAIN, DNS_HOLD_CHAIN]
+        .iter()
+        .all(|name| chain(table, name).is_some_and(|body| body.contains(" drop")))
+        && names
+            .iter()
+            .all(|name| table.contains(&format!("!fw4: {name}\"")))
 }
 
 /// netifd applies its rules after the reload command returns.
@@ -538,29 +741,33 @@ fn inactive_policy() -> Error {
     )
 }
 
-/// A reload empties chains from an include it skips.
 async fn live_protection() -> Option<String> {
+    live_gateway(&live_table().await?)
+}
+
+async fn live_table() -> Option<String> {
     let output = tokio::process::Command::new("nft")
         .args(["list", "table", "inet", "fw4"])
         .output()
         .await
         .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    live_gateway(&String::from_utf8_lossy(&output.stdout))
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+fn chain<'a>(table: &'a str, name: &str) -> Option<&'a str> {
+    let (_, body) = table.split_once(&format!("\n\tchain {name} {{"))?;
+    Some(body.split_once("\n\t}")?.0)
+}
+
+/// The VPN whose deny is live. A reload empties the chains of an include it skips.
 fn live_gateway(table: &str) -> Option<String> {
-    let chain = |name| {
-        let header = format!("\n\tchain {name} {{");
-        let (_, body) = table.split_once(header.as_str())?;
-        Some(body.split_once("\n\t}")?.0)
-    };
-    if !chain(DENY_CHAIN)?.contains(" drop") || !chain(FOLLOWER_DENY_CHAIN)?.contains(" drop") {
+    if !chain(table, DENY_CHAIN)?.contains(" drop") {
         return None;
     }
-    protected_gateway(chain("output_wan")?)
+    protected_gateway(chain(table, "output_wan")?)
 }
 
 fn protected_gateway(output_wan: &str) -> Option<String> {
@@ -638,8 +845,12 @@ async fn repair_router_policy<C: CtrlContext>(ctx: &C) -> Result<(), Error> {
         let saved = saved_vpn(&uci_root).await?;
         let gateway = saved.as_ref().map(|vpn| &*vpn.gateway);
         let rules_match = router_rules_match(saved.as_ref()).await;
-        if changed || live_protection().await.as_deref() != gateway || !rules_match {
-            reload_router_firewall(gateway).await?;
+        if changed
+            || live_protection().await.as_deref() != gateway
+            || confirm_guards(&uci_root).await.is_err()
+            || !rules_match
+        {
+            reload_router_firewall(&uci_root, gateway).await?;
             if changed || !rules_match {
                 crate::run_init_script(Path::new("/etc/init.d/network"), "reload").await?;
             }
@@ -1251,58 +1462,68 @@ config timeserver 'ntp'
     }
 
     #[test]
-    fn a_vpn_is_protected_only_when_both_denies_are_loaded() {
-        let table = |follower_rule| {
+    fn a_skipped_include_leaves_nothing_protected() {
+        let table = |deny| {
             format!(
-                "table inet fw4 {{\n\tchain {DENY_CHAIN} {{\n\t\tcounter drop\n\t}}\n\
-                 \tchain {FOLLOWER_DENY_CHAIN} {{\n\t\t{follower_rule}\n\t}}\n\
-                 \tchain output_wan {{\n\t\tjump accept_to_wan comment \"{GATEWAY_RULE}wg_test\"\n\t}}\n}}"
+                "table inet fw4 {{\n\tchain {DENY_CHAIN} {{\n\t\t{deny}\n\t}}\n\
+                 \tchain {EGRESS_DENY_CHAIN} {{\n\t\t{deny}\n\t}}\n\
+                 \tchain {DNS_HOLD_CHAIN} {{\n\t\t{deny}\n\t}}\n\
+                 \tchain mangle_forward {{\n\t\tcomment \"!fw4: guard-br-lan.1\"\n\t}}\n\
+                 \tchain output_wan {{\n\t\tjump accept_to_wan comment \"!fw4: {GATEWAY_RULE}wg_test\"\n\t}}\n}}"
             )
         };
-        assert_eq!(
-            live_gateway(&table("counter drop")).as_deref(),
-            Some("wg_test")
-        );
-        assert_eq!(live_gateway(&table("")), None);
+        let guard = |name: &str| [name.to_owned()];
+        let live = table("counter drop");
+        assert_eq!(live_gateway(&live).as_deref(), Some("wg_test"));
+        assert!(guards_are_live(&live, &guard("guard-br-lan.1")));
+        assert!(!guards_are_live(&live, &guard("guard-br-lan.10")));
+        assert!(!guards_are_live(&live, &guard("guard-br-lan")));
+        let skipped = table("");
+        assert_eq!(live_gateway(&skipped), None);
+        assert!(!guards_are_live(&skipped, &guard("guard-br-lan.1")));
+    }
+
+    async fn marked(ctx: &TestContext, prefix: &str) -> Vec<String> {
+        let arena = Arena::new();
+        let cfgs = parse_all(ctx.uci_root(), &arena, &["firewall"])
+            .await
+            .unwrap();
+        cfgs["firewall"]
+            .sections
+            .iter()
+            .filter(|s| s.name().is_some_and(|name| name.starts_with(prefix)))
+            .filter_map(|s| s.get::<MarkRule>().ok())
+            .map(|rule| rule.device)
+            .collect()
     }
 
     #[tokio::test]
-    async fn protection_stages_ingress_guards_without_redrawing_profile_forwarding() {
+    async fn an_interrupted_save_is_undone() {
         let (_dir, ctx) = router();
         pin_guest(&ctx, None).await;
         for gateway in ["wg_test", "wan"] {
             choose(&ctx, system_via(gateway)).await;
         }
         let settled = firewall_sections(&ctx);
-        assert_eq!(guest_egress(&ctx).await, ["wan"]);
 
-        let arena = Arena::new();
-        let mut cfgs = parse_all(ctx.uci_root(), &arena, PROTECTION_CONFIGS)
+        update_firewall(&ctx.uci_root(), |cfgs| stage_protection(cfgs, "wg_test"))
             .await
             .unwrap();
-        stage_protection(&mut cfgs, "wg_test").unwrap();
-        let devices = cfgs["firewall"]
-            .sections
-            .iter()
-            .filter_map(|section| section.get::<FollowerMarkRule>().ok())
-            .map(|rule| rule.device)
-            .collect::<Vec<_>>();
-        assert_eq!(devices, ["br-lan.1", "br-lan.101"]);
-        dump_all(ctx.uci_root(), cfgs).await.unwrap();
-        assert_eq!(guest_egress(&ctx).await, ["wan"]);
+        assert_eq!(
+            marked(&ctx, EGRESS_PREFIX).await,
+            ["br-lan.1", "br-lan.101"]
+        );
         assert_eq!(get(ctx.clone()).await.unwrap().gateway, "wan");
 
         heal_router_policy(ctx.clone()).await.unwrap();
-        assert_eq!(guest_egress(&ctx).await, ["wan"]);
         assert_eq!(firewall_sections(&ctx), settled);
     }
 
     #[tokio::test]
-    async fn pre_save_guards_match_followers_and_their_inbound_vpn_only() {
+    async fn every_profile_on_a_vpn_is_kept_off_the_wan_and_no_other() {
         let (_dir, ctx) = router();
-        pin_guest(&ctx, Some(DEFAULT_WAN_ZONE)).await;
         let arena = Arena::new();
-        let mut cfgs = parse_all(ctx.uci_root(), &arena, PROTECTION_CONFIGS)
+        let mut cfgs = parse_all(ctx.uci_root(), &arena, &["startwrt"])
             .await
             .unwrap();
         for (interface, listen_port) in [("lan", 51820), ("guest", 51821)] {
@@ -1319,20 +1540,67 @@ config timeserver 'ntp'
                 )
                 .unwrap();
         }
-        stage_protection(&mut cfgs, "wg_test").unwrap();
-        let names: Vec<_> = cfgs["firewall"]
-            .sections
-            .iter()
-            .filter(|section| {
-                section.name().is_some_and(|n| n.starts_with(FOLLOWER_RULE_PREFIX))
-            })
-            .map(|section| {
-                let rule = section.get::<FollowerMarkRule>().unwrap();
-                assert_eq!(rule.set_mark, FOLLOWER_MARK);
-                rule.device
-            })
-            .collect();
-        assert_eq!(names, ["br-lan.1", "wg_lan"]);
+        dump_all(ctx.uci_root(), cfgs).await.unwrap();
+
+        pin_guest(&ctx, Some(DEFAULT_WAN_ZONE)).await;
+        assert!(marked(&ctx, EGRESS_PREFIX).await.is_empty());
+        assert!(!text(&ctx.0, "firewall").contains(EGRESS_NFT_PATH));
+        pin_guest(&ctx, Some("wg_test")).await;
+        assert_eq!(
+            marked(&ctx, EGRESS_PREFIX).await,
+            ["br-lan.101", "wg_guest"]
+        );
+        assert!(text(&ctx.0, "firewall").contains(EGRESS_NFT_PATH));
+
+        pin_guest(&ctx, Some(DEFAULT_WAN_ZONE)).await;
+        choose(&ctx, system_via("wg_test")).await;
+        assert_eq!(marked(&ctx, EGRESS_PREFIX).await, ["br-lan.1", "wg_lan"]);
+        pin_guest(&ctx, None).await;
+        assert_eq!(
+            marked(&ctx, EGRESS_PREFIX).await,
+            ["br-lan.1", "br-lan.101", "wg_guest", "wg_lan"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_profile_moving_to_a_vpn_is_held_until_its_resolvers_restart() {
+        let (_dir, ctx) = router();
+        pin_guest(&ctx, Some(DEFAULT_WAN_ZONE)).await;
+        choose(&ctx, system_via("wg_test")).await;
+        let settled = firewall_sections(&ctx);
+        let hold = || async {
+            update_firewall(&ctx.uci_root(), |cfgs| stage_profile_hold(cfgs, "guest"))
+                .await
+                .unwrap()
+        };
+
+        hold().await;
+        assert_eq!(
+            marked(&ctx, EGRESS_PREFIX).await,
+            ["br-lan.1", "br-lan.101"]
+        );
+        assert_eq!(marked(&ctx, DNS_HOLD_PREFIX).await, ["br-lan.101"]);
+        update_firewall(&ctx.uci_root(), release_unsaved_hold)
+            .await
+            .unwrap();
+        assert_eq!(
+            firewall_sections(&ctx),
+            settled,
+            "the profile was not saved"
+        );
+
+        hold().await;
+        pin_guest(&ctx, None).await;
+        assert_eq!(marked(&ctx, DNS_HOLD_PREFIX).await, ["br-lan.101"]);
+        update_firewall(&ctx.uci_root(), release_unsaved_hold)
+            .await
+            .unwrap();
+        heal_router_policy(ctx.clone()).await.unwrap();
+        assert_eq!(
+            marked(&ctx, DNS_HOLD_PREFIX).await,
+            ["br-lan.101"],
+            "a saved move stays held"
+        );
     }
 
     #[tokio::test]
