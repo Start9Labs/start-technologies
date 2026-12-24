@@ -262,6 +262,7 @@ impl MokRequest {
         Ok(())
     }
 
+    /// False when no request is pending. Output beside exit 1 is an error.
     async fn refresh_import_authentication(&self, hash_file: &Path) -> Result<bool, Error> {
         let output = self
             .command()?
@@ -270,12 +271,10 @@ impl MokRequest {
             .kill_on_drop(true)
             .output()
             .await?;
-        if output.stdout.is_empty() && output.stderr.is_empty() {
-            match output.status.code() {
-                Some(0) => return Ok(true),
-                Some(1) => return Ok(false),
-                _ => {}
-            }
+        match output.status.code() {
+            Some(0) => return Ok(true),
+            Some(1) if output.stdout.is_empty() && output.stderr.is_empty() => return Ok(false),
+            _ => {}
         }
         super::check_command_output(output, ErrorKind::Bios, "mokutil --refresh-import-auth")?;
         Err(Error::new(
@@ -609,6 +608,56 @@ printf '%s\n' "$1" >> "$STARTOS_TEST_MOK_ADMISSION/calls"
             } else {
                 assert!(!certificate.exists());
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn refresh_accepts_successful_output_and_requires_silent_absence() {
+        const CHILD: &str = "STARTOS_TEST_MOK_REFRESH";
+        if let Some(root) = std::env::var_os(CHILD).map(PathBuf::from) {
+            let request = MokRequest::in_fixture(&root).await.unwrap();
+            let refreshed = request
+                .refresh_import_authentication(&root.join("hash"))
+                .await;
+            match root.file_name().unwrap().to_str().unwrap() {
+                "refreshed-with-output" => assert!(refreshed.unwrap()),
+                "absent" => assert!(!refreshed.unwrap()),
+                "unsupported" | "failed" => assert!(refreshed.is_err()),
+                name => panic!("unexpected case {name}"),
+            }
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        for (name, body) in [
+            ("refreshed-with-output", "echo warning >&2\nexit 0"),
+            ("absent", "exit 1"),
+            (
+                "unsupported",
+                "echo 'EFI variables are not supported on this system' >&2\nexit 1",
+            ),
+            ("failed", "echo 'Failed to write MokAuth' >&2\nexit 255"),
+        ] {
+            let root = directory.path().join(name);
+            std::fs::create_dir(&root).unwrap();
+            let tool = root.join("mokutil");
+            std::fs::write(
+                &tool,
+                format!("#!/bin/sh\n[ \"$1\" = --refresh-import-auth ] || exit 90\n{body}\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "util::mok::enrollment_tests::refresh_accepts_successful_output_and_requires_silent_absence",
+                    "--nocapture",
+                ])
+                .env(CHILD, &root)
+                .env("PATH", &root)
+                .invoke(ErrorKind::Filesystem)
+                .await
+                .unwrap();
+            assert!(String::from_utf8_lossy(&output).contains("test result: ok. 1 passed;"));
         }
     }
 
