@@ -18,6 +18,10 @@ pub fn best_locale<'a>(
     candidates.into_iter().find(|l| l.starts_with(prefix))
 }
 
+pub(crate) fn is_c_locale(locale: &str) -> bool {
+    matches!(locale, "C" | "POSIX") || locale.starts_with("C.")
+}
+
 pub const DATA_DIR: &str = "/media/startos/data";
 pub const MAIN_DATA: &str = formatcp!("{DATA_DIR}/main");
 pub const PACKAGE_DATA: &str = formatcp!("{DATA_DIR}/package-data");
