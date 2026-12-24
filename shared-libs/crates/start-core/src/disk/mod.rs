@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use crate::context::{CliContext, RpcContext};
-use crate::disk::util::get_mount_source;
+use crate::disk::util::{get_mount_disk, get_mount_source, parent_drive};
 use crate::mcp::{EFFECT, Effect};
 use crate::prelude::*;
 use crate::util::Invoke;
@@ -133,31 +133,18 @@ async fn os_root_device() -> Option<PathBuf> {
     get_mount_source(OS_ROOT_MOUNT).await.ok().flatten()
 }
 
+/// The whole disk the running OS is installed on. `None` in the live installer.
+pub async fn os_root_disk() -> Result<Option<PathBuf>, Error> {
+    get_mount_disk(OS_ROOT_MOUNT).await
+}
+
 const BIOS_BOOT_TYPE_GUID: &str = "21686148-6449-6E6F-744E-656564454649";
 
 /// Find the BIOS boot partition on the same disk as `known_part`.
 async fn find_bios_boot_partition(known_part: &Path) -> Result<Option<PathBuf>, Error> {
     let output = Command::new("lsblk")
-        .args(["-n", "-l", "-o", "NAME,PKNAME,PARTTYPE"])
-        .arg(known_part)
-        .invoke(ErrorKind::DiskManagement)
-        .await?;
-    let text = String::from_utf8(output)?;
-
-    let parent_disk = text.lines().find_map(|line| {
-        let mut fields = line.split_whitespace();
-        let _name = fields.next()?;
-        let pkname = fields.next()?;
-        (!pkname.is_empty()).then(|| pkname.to_string())
-    });
-
-    let Some(parent_disk) = parent_disk else {
-        return Ok(None);
-    };
-
-    let output = Command::new("lsblk")
         .args(["-n", "-l", "-o", "NAME,PARTTYPE"])
-        .arg(format!("/dev/{parent_disk}"))
+        .arg(parent_drive(known_part).await?)
         .invoke(ErrorKind::DiskManagement)
         .await?;
     let text = String::from_utf8(output)?;

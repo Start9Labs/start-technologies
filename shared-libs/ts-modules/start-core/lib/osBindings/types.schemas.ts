@@ -1677,10 +1677,10 @@ export const SetupInfo: z.ZodObject<{
   attach: z.ZodBoolean
   mokEnrolled: z.ZodBoolean
   /**
-   * The whole disk the OS is installed on, recorded by whatever installed it
-   * (os_install, or init_resize for a pre-installed image). When the device
-   * is pre-installed the wizard fixes this as the OS drive and asks only for
-   * a data drive.
+   * The whole disk the OS is installed on. The wizard fixes a pre-installed
+   * device's OS drive to this and asks only for a data drive. An installer that
+   * cannot know the disk's path on the target machine records null, and
+   * `setup.status` reports the disk the OS booted from.
    */
   osDrive: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
@@ -1691,10 +1691,10 @@ export const SetupInfo: z.ZodObject<{
   attach: z.boolean(),
   mokEnrolled: z.boolean(),
   /**
-   * The whole disk the OS is installed on, recorded by whatever installed it
-   * (os_install, or init_resize for a pre-installed image). When the device
-   * is pre-installed the wizard fixes this as the OS drive and asks only for
-   * a data drive.
+   * The whole disk the OS is installed on. The wizard fixes a pre-installed
+   * device's OS drive to this and asks only for a data drive. An installer that
+   * cannot know the disk's path on the target machine records null, and
+   * `setup.status` reports the disk the OS booted from.
    */
   osDrive: z
     .string()
@@ -1702,7 +1702,7 @@ export const SetupInfo: z.ZodObject<{
     .default(() => null)
     .meta({
       description:
-        'The whole disk the OS is installed on, recorded by whatever installed it\n(os_install, or init_resize for a pre-installed image). When the device\nis pre-installed the wizard fixes this as the OS drive and asks only for\na data drive.',
+        "The whole disk the OS is installed on. The wizard fixes a pre-installed\ndevice's OS drive to this and asks only for a data drive. An installer that\ncannot know the disk's path on the target machine records null, and\n`setup.status` reports the disk the OS booted from.",
     }),
 }).meta({
   id: 'SetupInfo',
