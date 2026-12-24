@@ -19,6 +19,7 @@ import {
   nativeRequest,
 } from './mokutil-fixture.mjs'
 import './mokutil-cancel-test.mjs'
+import './mokutil-interrupt-test.mjs'
 
 test('auth-only refresh preserves every pending byte and uses the native hash codec', t => {
   const f = fixture(t)

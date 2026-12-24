@@ -69,15 +69,16 @@ export function fixture(t) {
   writeFileSync(hashFile, oldHash)
   const certificate = createCertificate(root, 'certificate')
   writeFileSync(join(root, 'new.hash'), newHash)
+  const environment = (extraEnv = {}) => ({
+    ...process.env,
+    ...extraEnv,
+    EFIVARFS_PATH: `${efivars}/`,
+    LC_ALL: 'C',
+    LD_PRELOAD: process.env.MOKUTIL_EFIVAR_FIXTURE,
+  })
   const run = (args, binary = 'mokutil', input, extraEnv = {}) =>
     spawnSync(binary, args, {
-      env: {
-        ...process.env,
-        ...extraEnv,
-        EFIVARFS_PATH: `${efivars}/`,
-        LC_ALL: 'C',
-        LD_PRELOAD: process.env.MOKUTIL_EFIVAR_FIXTURE,
-      },
+      env: environment(extraEnv),
       encoding: 'utf8',
       timeout: 15000,
       input,
@@ -90,7 +91,7 @@ export function fixture(t) {
     '--ignore-keyring',
   ])
   assert.equal(imported.status, 0, imported.stderr)
-  return { root, efivars, hashFile, certificate, run }
+  return { root, efivars, hashFile, certificate, environment, run }
 }
 
 export function nativeRequest(f, args) {

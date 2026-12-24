@@ -80,6 +80,15 @@ retain stale tails after shorter writes, unlike efivarfs variable replacement.
 The test-only `mokutil-file-fixture.c` adapter can deny unlink of one exact path
 and truncates successful,
 non-append regular-file writes beneath that directory to the actual write end.
+For interruption tests, `MOKUTIL_FIXTURE_GATE_PATH` and
+`MOKUTIL_FIXTURE_GATE_OPERATION` (`write` or `unlink`) select one completed
+operation beneath the alternate backend. `MOKUTIL_FIXTURE_GATE_DIRECTORY`
+contains a `release` FIFO with a controller-held endpoint. After the native
+operation succeeds, the adapter creates `ready`, then waits up to 30 seconds
+for one release byte. Native SIGKILL tests cover authentication retirement,
+surgical request rewrite and authentication replacement before command return,
+with unchanged unrelated requests and idempotent retries. The gate does not
+model interruption within a syscall or a durable EFI write.
 It interprets no signature, authentication or request bytes. The native library
 still owns access, identity checks, reads, mutation packets and deletion.
 This models replacement length, not EFI atomicity, firmware enrollment, Secure
