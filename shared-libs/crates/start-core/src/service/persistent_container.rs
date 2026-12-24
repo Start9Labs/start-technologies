@@ -77,14 +77,25 @@ async fn shutdown_rpc_server<ExitFuture, ExitError, Shutdown, ServerFuture>(
 pub struct ServiceState {
     pub(super) rt_initialized: bool,
     pub(super) stop_rpc_completed: bool,
+    /// Retiring runtimes reject starts without changing persisted run intent.
+    pub(super) quiescing: bool,
     pub(super) callbacks: BTreeSet<Arc<CallbackId>>,
 }
 
 impl ServiceState {
+    fn begin_start(&mut self) -> bool {
+        if self.quiescing {
+            return false;
+        }
+        self.stop_rpc_completed = false;
+        true
+    }
+
     pub fn new() -> Self {
         Self {
             rt_initialized: false,
-            stop_rpc_completed: false,
+            stop_rpc_completed: true,
+            quiescing: false,
             callbacks: Default::default(),
         }
     }
@@ -569,21 +580,24 @@ impl PersistentContainer {
     }
 
     #[instrument(skip_all)]
-    pub async fn start(&self) -> Result<(), Error> {
+    pub async fn start(&self) -> Result<bool, Error> {
         ensure_code!(
             !self.forcing_stop.load(std::sync::atomic::Ordering::SeqCst),
             ErrorKind::InvalidRequest,
             "{}",
             t!("control.force-stop-in-progress")
         );
-        self.state
-            .send_modify(|state| state.stop_rpc_completed = false);
+        if !self.state.send_if_modified(ServiceState::begin_start) {
+            return Ok(false);
+        }
         self.rpc_client.request(rpc::Start, Empty {}).await?;
-        Ok(())
+        Ok(true)
     }
 
     #[instrument(skip_all)]
     pub async fn stop(&self) -> Result<(), Error> {
+        self.state
+            .send_modify(|state| state.stop_rpc_completed = false);
         self.rpc_client.request(rpc::Stop, Empty {}).await?;
         self.state
             .send_modify(|state| state.stop_rpc_completed = true);
@@ -699,6 +713,19 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+
+    #[test]
+    fn quiescing_serializes_start_admission_and_retains_in_flight_stop_obligation() {
+        for start_first in [false, true] {
+            let (state, _) = watch::channel(ServiceState::new());
+            if start_first {
+                assert!(state.send_if_modified(ServiceState::begin_start));
+            }
+            state.send_modify(|state| state.quiescing = true);
+            assert!(!state.send_if_modified(ServiceState::begin_start));
+            assert_eq!(state.borrow().stop_rpc_completed, !start_first);
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn drop_rpc_shutdown_bounds_exit_and_server_waits() {

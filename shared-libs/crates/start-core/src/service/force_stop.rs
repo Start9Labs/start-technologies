@@ -1,9 +1,12 @@
 use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Notify, oneshot};
 
 use crate::prelude::*;
+use crate::util::sync::SyncMutex;
 
 pub(super) fn validate_request(
     status: &crate::status::StatusInfo,
@@ -19,49 +22,94 @@ pub(super) fn validate_request(
 }
 
 pub(super) struct RecoveryRequest {
-    pub deadline: chrono::DateTime<chrono::Utc>,
+    pub claim: RecoveryClaim,
     pub result: oneshot::Sender<Result<(), Error>>,
 }
 
-pub(super) struct RecoveryRequests {
-    sender: mpsc::Sender<RecoveryRequest>,
-    receiver: Mutex<mpsc::Receiver<RecoveryRequest>>,
+pub(super) struct RecoveryClaim {
+    pub deadline: chrono::DateTime<chrono::Utc>,
+    claimed: Arc<AtomicBool>,
 }
 
-impl Default for RecoveryRequests {
-    fn default() -> Self {
-        let (sender, receiver) = mpsc::channel(1);
-        Self {
-            sender,
-            receiver: Mutex::new(receiver),
-        }
+impl RecoveryClaim {
+    /// The caller must claim inside the episode-validation transaction.
+    pub fn accept(&self, status: &crate::status::StatusInfo) -> Result<(), Error> {
+        validate_request(status, self.deadline)?;
+        self.claimed.store(true, Ordering::SeqCst);
+        Ok(())
     }
+}
+
+pub(super) struct RecoveryResponse {
+    response: oneshot::Receiver<Result<(), Error>>,
+    claimed: Arc<AtomicBool>,
+}
+
+impl RecoveryResponse {
+    /// Accepted recovery retains its result after the episode ends.
+    pub async fn wait(self, obsolete: impl Future<Output = Error>) -> Result<(), Error> {
+        let Self {
+            mut response,
+            claimed,
+        } = self;
+        tokio::select! {
+            biased;
+            result = &mut response => return result.with_kind(ErrorKind::Cancelled)?,
+            error = obsolete => {
+                if !claimed.load(Ordering::SeqCst) {
+                    return Err(error);
+                }
+            }
+        }
+        response.await.with_kind(ErrorKind::Cancelled)?
+    }
+}
+
+#[derive(Default)]
+pub(super) struct RecoveryRequests {
+    pending: SyncMutex<Option<RecoveryRequest>>,
+    ready: Notify,
 }
 
 impl RecoveryRequests {
     pub fn request(
         &self,
         deadline: chrono::DateTime<chrono::Utc>,
-    ) -> Result<oneshot::Receiver<Result<(), Error>>, Error> {
+    ) -> Result<RecoveryResponse, Error> {
         let (result, response) = oneshot::channel();
-        self.sender
-            .try_send(RecoveryRequest { deadline, result })
-            .map_err(|_| {
-                Error::new(
-                    eyre!("{}", t!("control.force-stop-in-progress")),
-                    ErrorKind::InvalidRequest,
-                )
-            })?;
-        Ok(response)
+        let claimed = Arc::new(AtomicBool::new(false));
+        self.pending.mutate(|pending| {
+            ensure_code!(
+                pending
+                    .as_ref()
+                    .is_none_or(|request| request.result.is_closed()),
+                ErrorKind::InvalidRequest,
+                "{}",
+                t!("control.force-stop-in-progress")
+            );
+            *pending = Some(RecoveryRequest {
+                claim: RecoveryClaim {
+                    deadline,
+                    claimed: claimed.clone(),
+                },
+                result,
+            });
+            Ok(())
+        })?;
+        self.ready.notify_one();
+        Ok(RecoveryResponse { response, claimed })
     }
 
     pub async fn next(&self) -> RecoveryRequest {
-        self.receiver
-            .lock()
-            .await
-            .recv()
-            .await
-            .expect("recovery sender remains owned")
+        loop {
+            let ready = self.ready.notified();
+            if let Some(request) = self.pending.replace(None) {
+                if !request.result.is_closed() {
+                    return request;
+                }
+            }
+            ready.await;
+        }
     }
 }
 
@@ -92,6 +140,103 @@ pub(super) async fn force_stop(target: &mut impl ForceStopTarget) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unavailable() -> Error {
+        Error::new(eyre!("episode ended"), ErrorKind::InvalidRequest)
+    }
+
+    fn eligible(deadline: chrono::DateTime<chrono::Utc>) -> crate::status::StatusInfo {
+        crate::status::StatusInfo {
+            started: Some(deadline),
+            force_stop_at: Some(deadline),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn obsolete_unclaimed_request_releases_the_queue_without_a_runtime_owner() {
+        let requests = RecoveryRequests::default();
+        let deadline = chrono::Utc::now();
+        let response = requests.request(deadline).unwrap();
+        assert_eq!(
+            response
+                .wait(async { unavailable() })
+                .await
+                .unwrap_err()
+                .kind,
+            ErrorKind::InvalidRequest
+        );
+        let next_deadline = deadline + chrono::TimeDelta::seconds(1);
+        let response = requests.request(next_deadline).unwrap();
+        let request = requests.next().await;
+        assert_eq!(request.claim.deadline, next_deadline);
+        request.result.send(Ok(())).unwrap();
+        response.wait(std::future::pending()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn claimed_recovery_keeps_its_result_after_the_episode_ends() {
+        for fails in [false, true] {
+            let requests = RecoveryRequests::default();
+            let deadline = chrono::Utc::now();
+            let response = requests.request(deadline).unwrap();
+            let request = requests.next().await;
+            request.claim.accept(&eligible(deadline)).unwrap();
+            let wait = response.wait(async { unavailable() });
+            tokio::pin!(wait);
+            assert!(futures::poll!(&mut wait).is_pending());
+            let result = if fails {
+                Err(Error::new(
+                    eyre!("recovery failed"),
+                    ErrorKind::ServiceRuntime,
+                ))
+            } else {
+                Ok(())
+            };
+            request.result.send(result).unwrap();
+            if fails {
+                assert_eq!(wait.await.unwrap_err().kind, ErrorKind::ServiceRuntime);
+            } else {
+                wait.await.unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_delivery_never_claims_recovery() {
+        let requests = RecoveryRequests::default();
+        let deadline = chrono::Utc::now();
+        let response = requests.request(deadline).unwrap();
+        let request = requests.next().await;
+        let mut status = eligible(deadline);
+        status.force_stop_at = None;
+        assert_eq!(
+            request.claim.accept(&status).unwrap_err().kind,
+            ErrorKind::InvalidRequest
+        );
+        assert_eq!(
+            response
+                .wait(async { unavailable() })
+                .await
+                .unwrap_err()
+                .kind,
+            ErrorKind::InvalidRequest
+        );
+        assert!(request.result.is_closed());
+    }
+
+    #[tokio::test]
+    async fn recovery_owner_skips_abandoned_requests_and_wakes_for_the_next_one() {
+        let requests = RecoveryRequests::default();
+        let deadline = chrono::Utc::now();
+        drop(requests.request(deadline).unwrap());
+        let next = requests.next();
+        tokio::pin!(next);
+        assert!(futures::poll!(&mut next).is_pending());
+        let response = requests.request(deadline).unwrap();
+        next.await.result.send(Ok(())).unwrap();
+        response.wait(std::future::pending()).await.unwrap();
+    }
 
     #[derive(Default)]
     struct Target {

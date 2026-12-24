@@ -55,30 +55,7 @@ impl super::force_stop::ForceStopTarget for ServiceForceStop<'_> {
     }
 
     async fn wait_stopped(&mut self) -> Result<(), Error> {
-        let mut state = self
-            .service
-            .as_ref()
-            .unwrap()
-            .seed
-            .persistent_container
-            .state
-            .subscribe();
-        state
-            .wait_for(|state| state.stop_rpc_completed)
-            .await
-            .with_kind(ErrorKind::Cancelled)?;
-        let mut watch = self
-            .ctx
-            .db
-            .watch(
-                format!("/public/packageData/{}/statusInfo", self.id)
-                    .parse()
-                    .unwrap(),
-            )
-            .await
-            .typed::<StatusInfo>();
-        watch.wait_for(|status| status.started.is_none()).await?;
-        Ok(())
+        self.service.as_ref().unwrap().wait_stopped().await
     }
 
     async fn drain_effects(&mut self) -> Result<(), Error> {
@@ -94,6 +71,7 @@ impl super::force_stop::ForceStopTarget for ServiceForceStop<'_> {
         let s9pk = outgoing.seed.persistent_container.s9pk.clone();
         let backup = outgoing.seed.backup.replace(None);
         let backup_phase = outgoing.seed.backup_phase.clone();
+        let quiescing = outgoing.seed.persistent_container.state.borrow().quiescing;
         outgoing.hard_shutdown().await?;
         self.ctx
             .db
@@ -107,9 +85,10 @@ impl super::force_stop::ForceStopTarget for ServiceForceStop<'_> {
             })
             .await
             .result?;
-        let result = Service::recover_stopped(self.ctx.clone(), s9pk, backup, backup_phase)
-            .await
-            .map(Some);
+        let result =
+            Service::recover_stopped(self.ctx.clone(), s9pk, backup, backup_phase, quiescing)
+                .await
+                .map(Some);
         ServiceMap::store_loaded(self.ctx, self.id, self.service, result).await
     }
 }
@@ -136,23 +115,54 @@ impl ServiceEntry {
                 biased;
                 result = &mut operation => return Ok((service, result?)),
                 request = self.recovery.next() => {
-                    let ctx = ctx.clone();
-                    let id = id.clone();
-                    service = crate::util::future::complete_on_cancel(async move {
-                        let result = Self::recover_request(&ctx, &id, &mut service, request.deadline).await;
-                        let _ = request.result.send(result);
-                        Ok(service)
-                    }).await?;
+                    service = Self::recover_owned(ctx, id, service, request).await?;
                 }
             }
         }
+    }
+
+    async fn while_stopping(
+        &self,
+        ctx: &RpcContext,
+        id: &PackageId,
+        mut service: OwnedRwLockWriteGuard<Option<ServiceRef>>,
+    ) -> Result<OwnedRwLockWriteGuard<Option<ServiceRef>>, Error> {
+        loop {
+            let stopped = service.as_ref().or_not_found(id)?.wait_stopped();
+            tokio::select! {
+                biased;
+                result = stopped => {
+                    result?;
+                    return Ok(service);
+                }
+                request = self.recovery.next() => {
+                    service = Self::recover_owned(ctx, id, service, request).await?;
+                }
+            }
+        }
+    }
+
+    async fn recover_owned(
+        ctx: &RpcContext,
+        id: &PackageId,
+        mut service: OwnedRwLockWriteGuard<Option<ServiceRef>>,
+        request: super::force_stop::RecoveryRequest,
+    ) -> Result<OwnedRwLockWriteGuard<Option<ServiceRef>>, Error> {
+        let ctx = ctx.clone();
+        let id = id.clone();
+        crate::util::future::complete_on_cancel(async move {
+            let result = Self::recover_request(&ctx, &id, &mut service, &request.claim).await;
+            let _ = request.result.send(result);
+            Ok(service)
+        })
+        .await
     }
 
     async fn recover_request(
         ctx: &RpcContext,
         id: &PackageId,
         service: &mut Option<ServiceRef>,
-        deadline: chrono::DateTime<chrono::Utc>,
+        claim: &super::force_stop::RecoveryClaim,
     ) -> Result<(), Error> {
         let container = &service.as_ref().or_not_found(id)?.seed.persistent_container;
         let forcing_stop = &container.forcing_stop;
@@ -165,7 +175,7 @@ impl ServiceEntry {
                     .or_not_found(id)?
                     .as_status_info()
                     .de()?;
-                super::force_stop::validate_request(&status, deadline)?;
+                claim.accept(&status)?;
                 forcing_stop.store(true, std::sync::atomic::Ordering::SeqCst);
                 Ok(())
             })
@@ -192,12 +202,27 @@ mod recovery_tests {
         let deadline = chrono::Utc::now();
         let response = entry.recovery.request(deadline).unwrap();
         let request = entry.recovery.next().await;
-        assert_eq!(request.deadline, deadline);
+        assert_eq!(request.claim.deadline, deadline);
         assert!(entry.service.try_write().is_err());
         request.result.send(Ok(())).unwrap();
-        response.await.unwrap().unwrap();
+        response.wait(std::future::pending()).await.unwrap();
         drop(slot);
         assert!(entry.service.try_write().is_ok());
+    }
+
+    #[tokio::test]
+    async fn obsolete_confirmation_returns_while_active_work_retains_the_read_guard() {
+        let entry = ServiceEntry::default();
+        let active = entry.service.clone().read_owned().await;
+        let deadline = chrono::Utc::now();
+        let response = entry.recovery.request(deadline).unwrap();
+        let result = response
+            .wait(async { Error::new(eyre!("episode ended"), ErrorKind::InvalidRequest) })
+            .await;
+        assert_eq!(result.unwrap_err().kind, ErrorKind::InvalidRequest);
+        assert!(entry.service.try_write().is_err());
+        assert!(entry.recovery.request(deadline).is_ok());
+        drop(active);
     }
 
     #[tokio::test]
@@ -205,14 +230,17 @@ mod recovery_tests {
         let entry = ServiceEntry::default();
         let deadline = chrono::Utc::now();
         let response = entry.recovery.request(deadline).unwrap();
-        assert_eq!(
-            entry.recovery.request(deadline).unwrap_err().kind,
-            ErrorKind::InvalidRequest
-        );
+        assert!(matches!(
+            entry.recovery.request(deadline),
+            Err(Error {
+                kind: ErrorKind::InvalidRequest,
+                ..
+            })
+        ));
         let request = entry.recovery.next().await;
-        assert_eq!(request.deadline, deadline);
+        assert_eq!(request.claim.deadline, deadline);
         request.result.send(Ok(())).unwrap();
-        response.await.unwrap().unwrap();
+        response.wait(std::future::pending()).await.unwrap();
         assert!(entry.recovery.request(deadline).is_ok());
     }
 }
@@ -399,20 +427,33 @@ impl ServiceMap {
         id: &PackageId,
         deadline: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), Error> {
-        let status = ctx
+        let mut watch = ctx
             .db
-            .peek()
+            .watch(
+                format!("/public/packageData/{id}/statusInfo")
+                    .parse()
+                    .unwrap(),
+            )
             .await
-            .as_public()
-            .as_package_data()
-            .as_idx(id)
-            .or_not_found(id)?
-            .as_status_info()
-            .de()?;
-        super::force_stop::validate_request(&status, deadline)?;
+            .typed::<StatusInfo>();
+        super::force_stop::validate_request(&watch.peek_and_mark_seen()?.de()?, deadline)?;
         let entry = self.entry(id);
-        let response = entry.recovery.request(deadline)?;
-        let response = async move { response.await.with_kind(ErrorKind::Cancelled)? };
+        let response = entry.recovery.request(deadline)?.wait(async move {
+            loop {
+                let result = watch
+                    .peek_and_mark_seen()
+                    .map_err(Error::from)
+                    .and_then(|status| {
+                        super::force_stop::validate_request(&status.de()?, deadline)
+                    });
+                if let Err(error) = result {
+                    return error;
+                }
+                if let Err(error) = watch.changed().await {
+                    return error.into();
+                }
+            }
+        });
         tokio::pin!(response);
         tokio::select! {
             biased;
@@ -633,9 +674,8 @@ impl ServiceMap {
                     let s9pk = S9pk::open(&installed_path, Some(&id)).await?;
                     let mut data_version = get_data_version(&id).await?;
                     let prev = if let Some(outgoing) = service.as_ref() {
-                        let stopped = outgoing.quiesce().await?;
-                        (service, ()) =
-                            entry.while_recoverable(&ctx, &id, service, stopped).await?;
+                        outgoing.quiesce().await?;
+                        service = entry.while_stopping(&ctx, &id, service).await?;
                         crate::volume::InstallBackup::of(&id).snapshot().await?;
                         let outgoing = service.take().unwrap();
                         // A `.const()` re-run can move the data version while the container comes down.

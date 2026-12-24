@@ -168,7 +168,11 @@ impl ServiceRef {
     }
 
     /// Requests update shutdown while retaining the recorded run intent.
-    pub async fn quiesce(&self) -> Result<BoxFuture<'static, Result<(), Error>>, Error> {
+    pub async fn quiesce(&self) -> Result<(), Error> {
+        self.seed
+            .persistent_container
+            .state
+            .send_modify(|state| state.quiescing = true);
         let id = self.seed.id.clone();
         let db = self.seed.ctx.db.clone();
         db.mutate(|db| {
@@ -178,12 +182,19 @@ impl ServiceRef {
                 .or_not_found(&id)?
                 .as_status_info_mut()
                 .as_desired_mut()
-                .map_mutate(|s| Ok(s.updating()))
+                .map_mutate(|s| Ok(s.updating()))?;
+            Ok(())
         })
         .await
-        .result?;
-        Ok(async move {
-            let mut watch = db
+        .result
+    }
+
+    fn wait_stopped(&self) -> BoxFuture<'static, Result<(), Error>> {
+        let state = self.seed.persistent_container.state.subscribe();
+        let db = self.seed.ctx.db.clone();
+        let id = self.seed.id.clone();
+        async move {
+            let watch = db
                 .watch(
                     format!("/public/packageData/{id}/statusInfo")
                         .parse()
@@ -191,10 +202,9 @@ impl ServiceRef {
                 )
                 .await
                 .typed::<StatusInfo>();
-            watch.wait_for(|s| s.started.is_none()).await?;
-            Ok(())
+            transition::wait_stopped(state, watch).await
         }
-        .boxed())
+        .boxed()
     }
 
     pub async fn uninstall(
@@ -518,6 +528,7 @@ impl Service {
         s9pk: S9pk,
         backup: Option<transition::backup::PendingBackup>,
         backup_phase: Arc<SyncMutex<Option<crate::progress::PhaseProgressTrackerHandle>>>,
+        quiescing: bool,
     ) -> Result<ServiceRef, Error> {
         let service = Self::prepare(ctx, s9pk, backup_phase, None).await?;
         service.seed.backup.replace(backup);
@@ -529,6 +540,7 @@ impl Service {
             .state
             .send_modify(|state| {
                 state.stop_rpc_completed = true;
+                state.quiescing = quiescing;
                 state.rt_initialized = true;
             });
         Ok(service)

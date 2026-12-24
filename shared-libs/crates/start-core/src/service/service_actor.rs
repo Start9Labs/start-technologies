@@ -5,6 +5,7 @@ use patch_db::TypedDbWatch;
 use patch_db::json_ptr::JsonPointer;
 
 use super::ServiceActorSeed;
+use super::persistent_container::ServiceState;
 use crate::PackageId;
 use crate::db::model::package::PackageDataEntry;
 use crate::prelude::*;
@@ -130,6 +131,7 @@ async fn service_actor_loop<'a>(
         seed.persistent_container
             .forcing_stop
             .load(std::sync::atomic::Ordering::SeqCst),
+        &seed.persistent_container.state.borrow(),
     )?;
     let task = transition.take().filter(|task| Some(task.kind) == kind);
     *transition = task.or_else(|| match kind {
@@ -146,6 +148,7 @@ fn required_transition(
     id: &PackageId,
     current: Option<TransitionKind>,
     forcing_stop: bool,
+    runtime: &ServiceState,
 ) -> Result<Option<TransitionKind>, Error> {
     if current.is_some() {
         return Ok(current);
@@ -154,7 +157,14 @@ fn required_transition(
     let status = entry.as_status_info().de()?;
     let blocked = entry.has_blocking_task(id)?;
 
-    if blocked && status.started.is_some() {
+    if runtime.quiescing {
+        return Ok((status.started.is_some() || !runtime.stop_rpc_completed)
+            .then_some(TransitionKind::Stopping));
+    }
+
+    if (blocked && status.started.is_some())
+        || (!runtime.stop_rpc_completed && status.started.is_none())
+    {
         return Ok(Some(TransitionKind::Stopping));
     }
 
@@ -197,7 +207,7 @@ mod tests {
         id: &PackageId,
         current: Option<TransitionKind>,
     ) -> Result<Option<TransitionKind>, Error> {
-        super::required_transition(entry, id, current, false)
+        super::required_transition(entry, id, current, false, &ServiceState::new())
     }
 
     #[test]
@@ -219,24 +229,112 @@ mod tests {
         ] {
             let stopped = entry(desired, false);
             assert_eq!(
-                super::required_transition(&stopped, &id, None, true).unwrap(),
+                super::required_transition(&stopped, &id, None, true, &ServiceState::new())
+                    .unwrap(),
                 None
             );
             assert_eq!(
-                super::required_transition(&stopped, &id, None, false).unwrap(),
+                super::required_transition(&stopped, &id, None, false, &ServiceState::new())
+                    .unwrap(),
                 Some(expected)
             );
             let running = entry(desired, true);
             assert_eq!(
-                super::required_transition(&running, &id, None, true).unwrap(),
-                Some(TransitionKind::Stopping)
-            );
-            assert_eq!(
-                super::required_transition(&running, &id, Some(TransitionKind::Stopping), true)
+                super::required_transition(&running, &id, None, true, &ServiceState::new())
                     .unwrap(),
                 Some(TransitionKind::Stopping)
             );
+            assert_eq!(
+                super::required_transition(
+                    &running,
+                    &id,
+                    Some(TransitionKind::Stopping),
+                    true,
+                    &ServiceState::new()
+                )
+                .unwrap(),
+                Some(TransitionKind::Stopping)
+            );
         }
+    }
+
+    #[test]
+    fn observed_stop_cannot_admit_work_before_runtime_stop_completes() {
+        let id = "service".parse().unwrap();
+        for (desired, expected) in [
+            (DesiredStatus::Stopped, None),
+            (DesiredStatus::Running, Some(TransitionKind::Starting)),
+            (
+                DesiredStatus::Restarting {
+                    restart_again: false,
+                },
+                Some(TransitionKind::Starting),
+            ),
+            (
+                DesiredStatus::BackingUp {
+                    on_complete: StartStop::Start,
+                },
+                Some(TransitionKind::BackingUp),
+            ),
+            (
+                DesiredStatus::Updating {
+                    on_complete: StartStop::Start,
+                },
+                None,
+            ),
+        ] {
+            let entry = entry(desired, false);
+            let mut state = ServiceState::new();
+            state.stop_rpc_completed = false;
+            assert_eq!(
+                super::required_transition(&entry, &id, None, false, &state).unwrap(),
+                Some(TransitionKind::Stopping)
+            );
+            state.stop_rpc_completed = true;
+            assert_eq!(
+                super::required_transition(&entry, &id, None, false, &state).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn quiescing_drains_main_without_changing_run_intent_or_admitting_a_start() {
+        let id = "service".parse().unwrap();
+        let entry = entry(DesiredStatus::Running, false);
+        let mut state = ServiceState::new();
+        state.quiescing = true;
+        state.stop_rpc_completed = false;
+        assert_eq!(
+            super::required_transition(&entry, &id, None, false, &state).unwrap(),
+            Some(TransitionKind::Stopping)
+        );
+        state.stop_rpc_completed = true;
+        assert_eq!(
+            super::required_transition(&entry, &id, None, false, &state).unwrap(),
+            None
+        );
+        assert_eq!(
+            entry.as_status_info().de().unwrap().desired,
+            DesiredStatus::Running
+        );
+    }
+
+    #[test]
+    fn never_started_runtime_does_not_need_a_stop_rpc() {
+        let state = ServiceState::new();
+        assert!(state.stop_rpc_completed);
+        let id = "service".parse().unwrap();
+        let entry = entry(
+            DesiredStatus::Updating {
+                on_complete: StartStop::Stop,
+            },
+            false,
+        );
+        assert_eq!(
+            super::required_transition(&entry, &id, None, false, &state).unwrap(),
+            None
+        );
     }
 
     fn entry(desired: DesiredStatus, started: bool) -> Model<PackageDataEntry> {
