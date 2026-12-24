@@ -101,7 +101,7 @@ async fn native_enrollment_recovery_repairs_console_and_withdrawal_before_reserv
         .unwrap();
     let old_hash = std::fs::read_to_string(root.join("password-hash")).unwrap();
     request
-        .submit_setup(&[root.join("other.der")], old_hash.trim())
+        .submit_setup(&[root.join("other.der")], old_hash.trim(), "approval")
         .await
         .unwrap();
     let enrolled = std::fs::read(variable(&root, "MokNew")).unwrap();

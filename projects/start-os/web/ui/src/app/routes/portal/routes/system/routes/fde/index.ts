@@ -58,6 +58,10 @@ type Certificate = Enrollment['certificates'][number]
       </button>
     } @else if (status.hasValue()) {
       @let current = status.value();
+      @let canPause =
+        current.enableRequested && current.setupState !== 'paused';
+      @let canBegin =
+        current.supportedPlatform && current.setupState !== 'pausing';
       @if (!current.protectionActive) {
         <div tuiNotification appearance="warning">
           {{ 'Disk protection is inactive.' | i18n }}
@@ -87,7 +91,7 @@ type Certificate = Enrollment['certificates'][number]
           }}
         </p>
       }
-      @if (current.enableRequested && !current.progress) {
+      @if (canPause && !current.progress) {
         <div tuiNotification appearance="warning">
           {{
             'Firmware status could not be read. You can still pause setup.'
@@ -98,7 +102,7 @@ type Certificate = Enrollment['certificates'][number]
           {{ 'Try again' | i18n }}
         </button>
       }
-      @if (current.supportedPlatform) {
+      @if (canBegin) {
         <div tuiNotification appearance="warning" role="alert">
           {{
             'After every restart, your server and its services will remain offline until you unlock it with your password.'
@@ -120,11 +124,8 @@ type Certificate = Enrollment['certificates'][number]
                 'Firmware enrollment complete. Activation is pending.' | i18n
               }}
             </p>
-          } @else {
-            @if (
-              current.setupState === 'enabling' && progress.approvalCode;
-              as code
-            ) {
+          } @else if (current.setupState === 'enabling') {
+            @if (progress.approvalCode; as code) {
               <tui-textfield>
                 <label tuiLabel>{{ 'Firmware approval code' | i18n }}</label>
                 <input tuiInput [readonly]="true" [value]="code" />
@@ -159,6 +160,13 @@ type Certificate = Enrollment['certificates'][number]
               <mok-enrollment-steps>
                 {{ 'When prompted, enter the firmware approval code' | i18n }}
               </mok-enrollment-steps>
+            } @else {
+              <p>
+                {{
+                  'Firmware approval is not ready. Continue enabling to request it again.'
+                    | i18n
+                }}
+              </p>
             }
           }
           @for (
@@ -191,8 +199,8 @@ type Certificate = Enrollment['certificates'][number]
           }
         </section>
       }
-      @if (current.supportedPlatform || current.enableRequested) {
-        @if (current.enableRequested) {
+      @if (canBegin || canPause) {
+        @if (canPause) {
           <p>
             {{
               'Pausing preserves your current administrator credentials, recovery authority, signing keys and enrolled firmware keys.'
@@ -200,7 +208,11 @@ type Certificate = Enrollment['certificates'][number]
             }}
           </p>
         }
-        <form tuiForm="m" [formGroup]="form" (submit.prevent)="begin()">
+        <form
+          tuiForm="m"
+          [formGroup]="form"
+          (submit.prevent)="canBegin ? begin() : pause()"
+        >
           <tui-textfield>
             <label tuiLabel>{{ 'Password' | i18n }}</label>
             <input
@@ -211,7 +223,7 @@ type Certificate = Enrollment['certificates'][number]
             />
             <tui-icon tuiPassword />
           </tui-textfield>
-          @if (current.supportedPlatform && current.setupState !== 'pausing') {
+          @if (canBegin) {
             <label>
               <input
                 tuiCheckbox
@@ -224,7 +236,7 @@ type Certificate = Enrollment['certificates'][number]
             </label>
           }
           <footer>
-            @if (current.enableRequested && current.setupState !== 'paused') {
+            @if (canPause) {
               <button
                 tuiButton
                 type="button"
@@ -239,9 +251,7 @@ type Certificate = Enrollment['certificates'][number]
                 }}
               </button>
             }
-            @if (
-              current.supportedPlatform && current.setupState !== 'pausing'
-            ) {
+            @if (canBegin) {
               <button tuiButton [disabled]="formStatus() !== 'VALID'">
                 {{
                   (current.setupState === 'paused'

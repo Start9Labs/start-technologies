@@ -23,6 +23,8 @@ struct Introductions {
     boot_id: String,
     image: Vec<u8>,
     certificates: Vec<Vec<u8>>,
+    #[serde(default)]
+    approval_code_sha256: Option<[u8; 32]>,
 }
 
 pub(crate) async fn request_marker(path: &Path) -> Result<bool, Error> {
@@ -125,6 +127,15 @@ impl SetupRequest {
         }
     }
 
+    async fn write_introductions(&self, proof: &Introductions) -> Result<(), Error> {
+        write_file_private_atomic(
+            &self.introductions,
+            serde_json::to_vec(proof).with_kind(ErrorKind::Serialization)?,
+        )
+        .await?;
+        self.sync().await
+    }
+
     async fn read_introductions(&self) -> Result<Option<Introductions>, Error> {
         if !request_marker(&self.introductions).await? {
             return Ok(None);
@@ -132,6 +143,36 @@ impl SetupRequest {
         serde_json::from_slice(&tokio::fs::read(&self.introductions).await?)
             .map(Some)
             .map_err(|_| Error::new(eyre!(t!("error.invalid-request")), ErrorKind::Filesystem))
+    }
+
+    /// Successful setup authentication for this code, boot and exact certificate coverage.
+    pub(crate) async fn authenticates(
+        &self,
+        approval_code: &str,
+        certificates: &[PathBuf],
+    ) -> Result<bool, Error> {
+        if self.withdrawal_pending().await? {
+            return Ok(false);
+        }
+        let Some(proof) = self.read_introductions().await? else {
+            return Ok(false);
+        };
+        if proof.boot_id != boot_id().await?
+            || proof.approval_code_sha256 != Some(openssl::sha::sha256(approval_code.as_bytes()))
+        {
+            return Ok(false);
+        }
+        let mut recorded = Vec::new();
+        for path in &self.certificates {
+            if request_marker(path).await? {
+                recorded.push(tokio::fs::read(path).await?);
+            }
+        }
+        let mut required = Vec::new();
+        for path in certificates {
+            required.push(tokio::fs::read(path).await?);
+        }
+        Ok(recorded.first() == Some(&proof.image) && recorded == required)
     }
 
     /// Setup introductions still pending in this boot; unknown subjects stay unowned.
@@ -173,11 +214,13 @@ impl SetupRequest {
 
 impl MokRequest {
     /// Records eligible subjects before firmware mutation, retaining ownership after interruption.
+    /// The supplied hash authenticates the approval code; failed submissions never confirm it.
     /// Pre-existing pending subjects without proof stay unowned.
     pub(crate) async fn submit_setup(
         &self,
         certificates: &[PathBuf],
         hash: &str,
+        approval_code: &str,
     ) -> Result<(), Error> {
         self.setup().require_no_withdrawal().await?;
         let setup = self.setup();
@@ -193,18 +236,16 @@ impl MokRequest {
                 introduced.push(tokio::fs::read(path).await?);
             }
         }
-        let proof = Introductions {
+        let mut proof = Introductions {
             boot_id,
             image,
             certificates: introduced,
+            approval_code_sha256: None,
         };
-        write_file_private_atomic(
-            &setup.introductions,
-            serde_json::to_vec(&proof).with_kind(ErrorKind::Serialization)?,
-        )
-        .await?;
-        setup.sync().await?;
-        self.import_certificates(certificates, &hash_file).await
+        setup.write_introductions(&proof).await?;
+        self.import_certificates(certificates, &hash_file).await?;
+        proof.approval_code_sha256 = Some(openssl::sha::sha256(approval_code.as_bytes()));
+        setup.write_introductions(&proof).await
     }
 }
 
@@ -242,6 +283,7 @@ mod tests {
             boot_id: "another boot".into(),
             image: b"image certificate".to_vec(),
             certificates: vec![b"image certificate".to_vec()],
+            approval_code_sha256: None,
         };
         std::fs::write(&setup.introductions, serde_json::to_vec(&proof).unwrap()).unwrap();
         assert!(setup.owned_pending(&request).await.unwrap().is_empty());
@@ -273,7 +315,7 @@ mod tests {
                 .is_empty()
         );
         request
-            .submit_setup(&[root.join("other.der")], &hash)
+            .submit_setup(&[root.join("other.der")], &hash, "approval")
             .await
             .unwrap();
         assert_eq!(
@@ -301,7 +343,7 @@ mod tests {
             vec![request.setup.certificates[0].clone()],
         );
         request
-            .submit_setup(&[root.join("other.der")], &hash)
+            .submit_setup(&[root.join("other.der")], &hash, "approval")
             .await
             .unwrap();
         assert_eq!(
@@ -319,7 +361,7 @@ mod tests {
         std::fs::create_dir(&auth).unwrap();
         assert!(
             request
-                .submit_setup(&[root.join("other.der")], &hash)
+                .submit_setup(&[root.join("other.der")], &hash, "approval")
                 .await
                 .is_err()
         );
@@ -365,7 +407,7 @@ mod tests {
             .await
             .unwrap();
         request
-            .submit_setup(&[root.join("other.der")], &hash)
+            .submit_setup(&[root.join("other.der")], &hash, "approval")
             .await
             .unwrap();
         assert_eq!(
@@ -388,7 +430,7 @@ mod tests {
     async fn native_managed_writes_invalidate_setup_provenance_before_firmware_mutation() {
         let (root, request, hash) = native_fixture().await;
         request
-            .submit_setup(&[root.join("other.der")], &hash)
+            .submit_setup(&[root.join("other.der")], &hash, "approval")
             .await
             .unwrap();
         assert_eq!(
@@ -408,7 +450,7 @@ mod tests {
         assert_eq!(std::fs::read(&pending).unwrap(), before);
         std::fs::remove_dir(&request.setup.introductions).unwrap();
         request
-            .submit_setup(&[root.join("other.der")], &hash)
+            .submit_setup(&[root.join("other.der")], &hash, "approval")
             .await
             .unwrap();
         assert!(
@@ -421,7 +463,7 @@ mod tests {
         );
         std::fs::remove_file(&pending).unwrap();
         request
-            .submit_setup(&[root.join("other.der")], &hash)
+            .submit_setup(&[root.join("other.der")], &hash, "approval")
             .await
             .unwrap();
         assert_eq!(

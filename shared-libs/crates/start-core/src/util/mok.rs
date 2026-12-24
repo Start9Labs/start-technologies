@@ -284,15 +284,15 @@ impl MokRequest {
     }
 }
 
+pub(crate) async fn efi_available() -> bool {
+    tokio::fs::metadata("/sys/firmware/efi").await.is_ok()
+}
+
 /// Stages DKMS enrollment using the start9 user's password.
 /// The root holds both the certificate and `etc/shadow`.
 /// FDE-owned authentication remains unchanged. Returns request submission, not enrollment.
 /// Unset or locked credentials leave enrollment unchanged.
 /// The caller must retry after writing the start9 password.
-pub(crate) async fn efi_available() -> bool {
-    tokio::fs::metadata("/sys/firmware/efi").await.is_ok()
-}
-
 pub async fn enroll_mok(root: &Path) -> Result<bool, Error> {
     tracing::info!("enroll_mok: checking EFI");
     if !efi_available().await {

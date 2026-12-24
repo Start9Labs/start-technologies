@@ -1153,4 +1153,5 @@ export default {
   1361: 'Réessayer la mise en pause',
   1362: 'Reprendre la configuration',
   1363: 'Mise en pause de la configuration',
+  1364: 'L’approbation du micrologiciel n’est pas prête. Poursuivez la configuration pour la demander à nouveau.',
 } satisfies i18n

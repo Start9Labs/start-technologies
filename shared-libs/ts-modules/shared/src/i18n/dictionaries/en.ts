@@ -1154,4 +1154,5 @@ export const ENGLISH: Record<string, number> = {
   'Retry pausing': 1361,
   'Resume setup': 1362,
   'Pausing setup': 1363,
+  'Firmware approval is not ready. Continue enabling to request it again.': 1364,
 }

@@ -5933,6 +5933,15 @@ test('FDE begin and resume require acknowledgment and preserve password whitespa
   assert.deepEqual(calls, [])
 })
 
+test('FDE begin refuses an unsupported platform even with acknowledged credentials', async () => {
+  const { page, calls } = fdePage('paused')
+  const current = page.status.value()
+  page.status.value = () => ({ ...current, supportedPlatform: false })
+  page.form.setValue({ password: 'current', acknowledgedOffline: true })
+  await page.begin()
+  assert.deepEqual(calls, [])
+})
+
 test('FDE pause needs a fresh password but no resume acknowledgment', async () => {
   const { page, calls } = fdePage('pausing')
   await page.pause()

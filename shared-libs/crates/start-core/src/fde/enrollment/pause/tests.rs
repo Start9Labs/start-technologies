@@ -302,7 +302,7 @@ async fn native_application_pause_recovers_before_journal_with_current_credentia
         .unwrap();
     let hash = std::fs::read_to_string(root.join("password-hash")).unwrap();
     request
-        .submit_setup(&[root.join("other.der")], hash.trim())
+        .submit_setup(&[root.join("other.der")], hash.trim(), "approval")
         .await
         .unwrap();
     let enrolled = std::fs::read(variable(&root, "MokNew")).unwrap();

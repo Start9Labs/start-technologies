@@ -1153,4 +1153,5 @@ export default {
   1361: 'Ponów wstrzymanie',
   1362: 'Wznów konfigurację',
   1363: 'Wstrzymywanie konfiguracji',
+  1364: 'Zatwierdzenie w oprogramowaniu układowym nie jest gotowe. Kontynuuj konfigurację, aby poprosić o nie ponownie.',
 } satisfies i18n

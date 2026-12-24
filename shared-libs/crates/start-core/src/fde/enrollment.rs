@@ -47,7 +47,7 @@ impl fmt::Debug for Enrollment {
     }
 }
 
-#[derive(Deserialize, Serialize, VisitVariants)]
+#[derive(Clone, Copy, Deserialize, Serialize, VisitVariants)]
 #[serde(rename_all = "camelCase")]
 pub enum CertificatePurpose {
     Image,
@@ -289,9 +289,10 @@ async fn enroll(ctx: &RpcContext, request: &MokRequest) -> Result<FdeEnrollmentP
             )
             .await?;
         let hash = crate::util::crypto::shadow_password_hash(code)?;
-        request.submit_setup(&pending, &hash).await?;
+        request.submit_setup(&pending, &hash, code).await?;
     }
-    let mut progress = observe_certificates(enrollment.approval_code.clone(), required).await?;
+    let progress =
+        observe_certificates(request, enrollment.approval_code.clone(), required).await?;
     if progress
         .certificates
         .iter()
@@ -317,7 +318,6 @@ async fn enroll(ctx: &RpcContext, request: &MokRequest) -> Result<FdeEnrollmentP
     }
     workspace.delete().await?;
     memory.check()?;
-    progress.approval_code = enrollment.approval_code;
     Ok(progress)
 }
 
@@ -337,27 +337,47 @@ async fn required_certificates(
 }
 
 async fn observe_certificates(
+    request: &MokRequest,
     approval_code: Option<String>,
     required: Vec<(CertificatePurpose, PathBuf)>,
 ) -> Result<FdeEnrollmentProgress, Error> {
     let mut certificates = Vec::new();
-    for (purpose, path) in required {
-        let enrollment = enrollment_status(&path).await?;
+    let mut pending = false;
+    let mut requested = true;
+    for (purpose, path) in &required {
+        let enrollment = enrollment_status(path).await?;
+        if enrollment != MokEnrollment::Enrolled {
+            let held = request.import_pending(path).await?;
+            pending |= held;
+            requested &= held;
+        }
         let der = tokio::fs::read(path).await?;
         certificates.push(CertificateProgress {
-            purpose,
+            purpose: *purpose,
             sha256: hex::encode(openssl::sha::sha256(&der)),
             firmware_fingerprint: hex::encode(openssl::sha::sha1(&der)),
             enrollment,
         });
     }
-    Ok(FdeEnrollmentProgress {
+    let mut progress = FdeEnrollmentProgress {
         firmware_enrolled: certificates
             .iter()
             .all(|certificate| certificate.enrollment == MokEnrollment::Enrolled),
-        approval_code,
+        approval_code: None,
         certificates,
-    })
+    };
+    if pending && requested {
+        if let Some(code) = approval_code {
+            let paths = required
+                .into_iter()
+                .map(|(_, path)| path)
+                .collect::<Vec<_>>();
+            if request.setup().authenticates(&code, &paths).await? {
+                progress.approval_code = Some(code);
+            }
+        }
+    }
+    Ok(progress)
 }
 
 /// Public enrollment projection; deserialization never decodes signing or recovery keys.
@@ -377,10 +397,14 @@ impl EnrollmentObservation {
     }
 
     /// Observes firmware without submitting requests or advancing persisted setup intent.
-    pub(super) async fn progress(&self) -> Result<FdeEnrollmentProgress, Error> {
-        let _request = MokRequest::acquire().await?;
+    /// The caller reads this record under the same request lease.
+    pub(super) async fn progress(
+        &self,
+        request: &MokRequest,
+    ) -> Result<FdeEnrollmentProgress, Error> {
         let workspace = TmpDir::new().await?;
         let result = observe_certificates(
+            request,
             (self.state == SetupState::Enabling)
                 .then(|| self.approval_code.clone())
                 .flatten(),
@@ -584,7 +608,7 @@ mod tests {
     #[ignore = "requires the native mokutil component fixture"]
     async fn native_public_observation_keeps_pending_requests_and_authentication_unchanged() {
         let root = PathBuf::from(std::env::var_os("FDE_MOK_NATIVE_ROOT").unwrap());
-        let _request = MokRequest::in_fixture(&root).await.unwrap();
+        let request = MokRequest::in_fixture(&root).await.unwrap();
         let pending = root.join("efivars/MokNew-605dab50-e046-4300-abb6-3dd810dd8b23");
         let auth = root.join("efivars/MokAuth-605dab50-e046-4300-abb6-3dd810dd8b23");
         let before = (
@@ -593,13 +617,14 @@ mod tests {
         );
         let image = root.join("certificate.der");
         let observation = observe_certificates(
+            &request,
             Some("approval".into()),
             vec![(CertificatePurpose::Image, image)],
         )
         .await
         .unwrap();
         assert!(!observation.firmware_enrolled);
-        assert_eq!(observation.approval_code.as_deref(), Some("approval"));
+        assert_eq!(observation.approval_code, None);
         assert_eq!(
             observation.certificates[0].enrollment,
             MokEnrollment::Pending
@@ -612,6 +637,7 @@ mod tests {
             before
         );
         let unenrolled = observe_certificates(
+            &request,
             None,
             vec![(CertificatePurpose::Image, root.join("replacement.der"))],
         )
@@ -628,6 +654,205 @@ mod tests {
             ),
             before
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the native mokutil component fixture"]
+    async fn native_approval_instructions_require_current_successful_setup_authentication() {
+        fn required(root: &Path) -> Vec<(CertificatePurpose, PathBuf)> {
+            vec![
+                (CertificatePurpose::Image, root.join("certificate.der")),
+                (CertificatePurpose::Modules, root.join("other.der")),
+            ]
+        }
+        async fn code(request: &MokRequest, root: &Path) -> Option<String> {
+            observe_certificates(request, Some("approval".into()), required(root))
+                .await
+                .unwrap()
+                .approval_code
+        }
+        let root = PathBuf::from(std::env::var_os("FDE_MOK_NATIVE_ROOT").unwrap());
+        let request = MokRequest::in_fixture(&root).await.unwrap();
+        let setup = request.setup();
+        let pending = recovery_tests::variable(&root, "MokNew");
+        let auth = recovery_tests::variable(&root, "MokAuth");
+        let enrolled = recovery_tests::variable(&root, "MokListRT");
+        let original = std::fs::read(&pending).unwrap();
+        let image = std::fs::read(root.join("certificate.der")).unwrap();
+        let modules = std::fs::read(root.join("other.der")).unwrap();
+        let hash = crate::auth::shadow_hash("approval").await.unwrap();
+        let ordinary_hash = std::fs::read_to_string(root.join("new.hash")).unwrap();
+        assert_eq!(code(&request, &root).await, None);
+        setup
+            .reserve(&request, &image, Some(&modules), Some("approval"))
+            .await
+            .unwrap();
+        assert_eq!(code(&request, &root).await, None);
+        request
+            .submit_setup(&[root.join("other.der")], hash.trim(), "approval")
+            .await
+            .unwrap();
+        assert_eq!(code(&request, &root).await.as_deref(), Some("approval"));
+        let before = (
+            std::fs::read(&pending).unwrap(),
+            std::fs::read(&auth).unwrap(),
+        );
+        assert_eq!(code(&request, &root).await.as_deref(), Some("approval"));
+        assert_eq!(
+            (
+                std::fs::read(&pending).unwrap(),
+                std::fs::read(&auth).unwrap()
+            ),
+            before
+        );
+        std::fs::write(&enrolled, &original).unwrap();
+        assert_eq!(code(&request, &root).await.as_deref(), Some("approval"));
+        assert_eq!(
+            observe_certificates(&request, Some("another-code".into()), required(&root))
+                .await
+                .unwrap()
+                .approval_code,
+            None
+        );
+        assert_eq!(
+            observe_certificates(
+                &request,
+                Some("approval".into()),
+                vec![
+                    (CertificatePurpose::Image, root.join("certificate.der")),
+                    (CertificatePurpose::Modules, root.join("replacement.der")),
+                ]
+            )
+            .await
+            .unwrap()
+            .approval_code,
+            None
+        );
+        request
+            .submit(&[root.join("replacement.der")], ordinary_hash.trim())
+            .await
+            .unwrap();
+        assert_eq!(code(&request, &root).await, None);
+        request
+            .submit_setup(&[root.join("other.der")], hash.trim(), "approval")
+            .await
+            .unwrap();
+        assert_eq!(code(&request, &root).await.as_deref(), Some("approval"));
+        std::fs::remove_file(&auth).unwrap();
+        std::fs::create_dir(&auth).unwrap();
+        assert!(
+            request
+                .submit_setup(&[root.join("other.der")], hash.trim(), "approval")
+                .await
+                .is_err()
+        );
+        assert!(
+            request
+                .import_pending(&root.join("other.der"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(code(&request, &root).await, None);
+        std::fs::remove_dir(&auth).unwrap();
+        request
+            .submit_setup(&[root.join("other.der")], hash.trim(), "approval")
+            .await
+            .unwrap();
+        assert_eq!(code(&request, &root).await.as_deref(), Some("approval"));
+        let proof_path = root.join("reservation/introductions.json");
+        let proof_bytes = std::fs::read(&proof_path).unwrap();
+        let mut proof: serde_json::Value = serde_json::from_slice(&proof_bytes).unwrap();
+        proof["bootId"] = "another kernel boot".into();
+        std::fs::write(&proof_path, serde_json::to_vec(&proof).unwrap()).unwrap();
+        assert_eq!(code(&request, &root).await, None);
+        std::fs::write(&proof_path, &proof_bytes).unwrap();
+        proof = serde_json::from_slice(&proof_bytes).unwrap();
+        proof.as_object_mut().unwrap().remove("approvalCodeSha256");
+        std::fs::write(&proof_path, serde_json::to_vec(&proof).unwrap()).unwrap();
+        assert_eq!(code(&request, &root).await, None);
+        std::fs::write(&proof_path, &proof_bytes).unwrap();
+        std::fs::remove_file(&pending).unwrap();
+        assert_eq!(code(&request, &root).await, None);
+        request
+            .submit(&[root.join("other.der")], ordinary_hash.trim())
+            .await
+            .unwrap();
+        assert_eq!(code(&request, &root).await, None);
+        request
+            .submit_setup(&[root.join("other.der")], hash.trim(), "approval")
+            .await
+            .unwrap();
+        assert_eq!(code(&request, &root).await.as_deref(), Some("approval"));
+        std::fs::write(&enrolled, std::fs::read(&pending).unwrap()).unwrap();
+        assert_eq!(code(&request, &root).await, None);
+
+        assert!(!Path::new(DKMS_MOK_PUB).exists());
+        let (db, _) = recovery_tests::database(&root).await;
+        let host_request = MokRequest::acquire().await.unwrap();
+        let idle = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            super::super::api::read_status(&db),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!idle.enable_requested);
+        drop(host_request);
+        std::fs::remove_file(&pending).unwrap();
+        std::fs::remove_file(&enrolled).unwrap();
+        setup
+            .reserve(&request, &image, None, Some("approval"))
+            .await
+            .unwrap();
+        request
+            .submit_setup(&[root.join("certificate.der")], hash.trim(), "approval")
+            .await
+            .unwrap();
+        for state in [
+            SetupState::Enabling,
+            SetupState::Pausing,
+            SetupState::Paused,
+        ] {
+            db.mutate(|db| {
+                db.as_private_mut()
+                    .as_fde_enrollment_mut()
+                    .as_value_mut()
+                    .clone_from(&to_value(&serde_json::json!({
+                        "image_certificate": Pem(X509::from_der(&image).unwrap()),
+                        "approval_code": "approval",
+                        "state": state,
+                        "image_key": "opaque private authority",
+                        "manifest_key": "opaque private authority",
+                        "policy_key": "opaque private authority",
+                        "administrator": "opaque recovery authority"
+                    }))?);
+                Ok(())
+            })
+            .await
+            .result
+            .unwrap();
+            let before = (
+                std::fs::read(&pending).unwrap(),
+                std::fs::read(&auth).unwrap(),
+            );
+            let status = super::super::api::status_under_request(&db, &request)
+                .await
+                .unwrap();
+            assert_eq!(status.setup_state, Some(state));
+            assert!(status.memory_restricted);
+            assert!(!status.protection_active);
+            assert_eq!(
+                status.progress.unwrap().approval_code.as_deref(),
+                (state == SetupState::Enabling).then_some("approval")
+            );
+            assert_eq!(
+                (
+                    std::fs::read(&pending).unwrap(),
+                    std::fs::read(&auth).unwrap()
+                ),
+                before
+            );
+        }
     }
 
     #[tokio::test]

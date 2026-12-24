@@ -19,4 +19,5 @@ if [[ -n "${FDE_MOK_TEST_PATTERN:-}" ]]; then
 fi
 docker run --rm --network none --cap-drop=ALL --read-only \
     --tmpfs /tmp:rw,nosuid,nodev,exec --tmpfs /run:rw,nosuid,nodev \
+    --tmpfs /var/tmp:rw,nosuid,nodev \
     "${mounts[@]}" "$(< "$image")" "${arguments[@]}" /mokutil-test.mjs

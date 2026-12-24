@@ -11,6 +11,7 @@ use crate::auth::PasswordType;
 use crate::context::{CliContext, RpcContext};
 use crate::mcp::{EFFECT, Effect};
 use crate::prelude::*;
+use crate::util::mok::MokRequest;
 use crate::util::serde::HandlerExtSerde;
 
 #[derive(Deserialize, Serialize, VisitFields)]
@@ -52,12 +53,31 @@ pub(crate) fn supported_platform(platform: &str) -> bool {
 }
 
 async fn status(ctx: RpcContext) -> Result<EnableStatus, Error> {
-    let _exclusive = ctx.password_changes.lock().await;
-    let snapshot = ctx.db.peek().await;
-    let enrollment = EnrollmentObservation::read(&snapshot)?;
+    read_status(&ctx.db).await
+}
+
+pub(super) async fn read_status(
+    db: &TypedPatchDb<crate::db::model::Database>,
+) -> Result<EnableStatus, Error> {
+    let status = status_intent(&db.peek().await)?;
+    if !status.enable_requested {
+        return Ok(status);
+    }
+    let Some(request) = MokRequest::acquire().await.log_err() else {
+        return status_intent(&db.peek().await);
+    };
+    status_under_request(db, &request).await
+}
+
+/// Reads completed setup transitions under their request lease, without credential serialization.
+pub(super) async fn status_under_request(
+    db: &TypedPatchDb<crate::db::model::Database>,
+    request: &MokRequest,
+) -> Result<EnableStatus, Error> {
+    let snapshot = db.peek().await;
     let mut status = status_intent(&snapshot)?;
-    if let Some(enrollment) = enrollment {
-        status.progress = enrollment.progress().await.log_err();
+    if let Some(enrollment) = EnrollmentObservation::read(&snapshot)? {
+        status.progress = enrollment.progress(request).await.log_err();
     }
     Ok(status)
 }

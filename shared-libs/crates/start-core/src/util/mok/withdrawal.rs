@@ -183,7 +183,7 @@ mod tests {
             .trim()
             .to_owned();
         request
-            .submit_setup(&[root.join("other.der")], &original_hash)
+            .submit_setup(&[root.join("other.der")], &original_hash, "approval")
             .await
             .unwrap();
         (root, request, current_hash, original_hash)
