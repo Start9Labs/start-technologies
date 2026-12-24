@@ -118,6 +118,7 @@ pub(crate) async fn finish_password_change(
                 .result?;
             }
             recover_shadow(db).await?;
+            crate::fde::enrollment::recover_pending_pause(db, std::path::Path::new("/")).await?;
             crate::util::mok::enroll_mok(std::path::Path::new("/"))
                 .await
                 .log_err();

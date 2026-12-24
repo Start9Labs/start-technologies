@@ -289,6 +289,10 @@ test(
   },
 )
 for (const [namespace, name] of [
+  [
+    'fde::enrollment::pause::tests',
+    'native_application_pause_recovers_before_journal_with_current_credentials',
+  ],
   ...[
     'native_enrollment_recovery_repairs_console_and_withdrawal_before_reserving',
     'native_enrollment_recovery_rejects_unrepaired_or_locked_console_before_handoff',

@@ -37,6 +37,8 @@ pub struct Enrollment {
     pub(crate) policy_key: Pem<PKey<Private>>,
     approval_code: Option<String>,
     #[serde(default)]
+    state: SetupState,
+    #[serde(default)]
     pub(crate) administrator: Option<super::enable::AdministratorSetup>,
 }
 
@@ -122,6 +124,7 @@ impl Enrollment {
             manifest_key: Pem(gen_nistp256()?),
             policy_key: Pem(gen_nistp256()?),
             approval_code: Some(new_guid().chars().take(16).collect()),
+            state: SetupState::Enabling,
             administrator: None,
         })
     }
@@ -212,16 +215,11 @@ async fn recover_before_enrollment(
     root: &Path,
 ) -> Result<(), Error> {
     crate::account::password::recover_shadow_in(db, root).await?;
+    recover_pause(db, request, root).await?;
     if request.setup().withdrawal_pending().await? {
-        let hash = crate::auth::start9_password_hash(root)
-            .await?
-            .ok_or_else(|| {
-                Error::new(
-                    eyre!(t!("auth.password-incorrect")),
-                    ErrorKind::IncorrectPassword,
-                )
-            })?;
-        request.resume_setup_withdrawal(&hash).await?;
+        request
+            .resume_setup_withdrawal(&current_console_hash(root).await?)
+            .await?;
     }
     Ok(())
 }
@@ -257,6 +255,16 @@ async fn enroll(ctx: &RpcContext, request: &MokRequest) -> Result<FdeEnrollmentP
             enrollment
         }
     };
+    if enrollment.resume()? {
+        ctx.db
+            .mutate(|db| {
+                db.as_private_mut()
+                    .as_fde_enrollment_mut()
+                    .ser(&Some(enrollment.clone()))
+            })
+            .await
+            .result?;
+    }
     let workspace = TmpDir::new().await?;
     let image_certificate = workspace.join("image.der");
     let certificate = enrollment.image_certificate.to_der()?;
@@ -335,6 +343,11 @@ async fn enroll(ctx: &RpcContext, request: &MokRequest) -> Result<FdeEnrollmentP
         certificates,
     })
 }
+
+mod pause;
+pub use pause::pause;
+pub(crate) use pause::{SetupState, pause_pending, recover_on_access, recover_pending_pause};
+use pause::{current_console_hash, recover_pause};
 
 #[cfg(test)]
 mod recovery_tests;

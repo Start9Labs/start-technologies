@@ -212,6 +212,7 @@ impl LoginContext for RpcContext {
                 .as_pending_shadow()
                 .de()?
                 .is_none()
+            && !crate::fde::enrollment::pause_pending(&self.db.peek().await)?
         {
             return Ok(());
         }
@@ -219,8 +220,7 @@ impl LoginContext for RpcContext {
         let password = zeroize::Zeroizing::new(password.to_owned());
         crate::util::future::complete_owned_operation(async move {
             let _exclusive = ctx.password_changes.lock().await;
-            match crate::account::password::recover_shadow_on_access(&ctx.db, Path::new("/")).await
-            {
+            match crate::fde::enrollment::recover_on_access(&ctx.db, Path::new("/")).await {
                 Some(true) => {
                     crate::util::mok::enroll_mok(Path::new("/")).await.log_err();
                 }

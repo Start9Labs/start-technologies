@@ -214,7 +214,7 @@ pub async fn init(
     load_database.start();
     let db = TypedPatchDb::<Database>::load_unchecked(cfg.db().await?);
     let secret_memory = crate::fde::memory::protect_authorities(&db.peek().await)?;
-    if crate::account::password::recover_shadow_on_access(&db, Path::new("/"))
+    if crate::fde::enrollment::recover_on_access(&db, Path::new("/"))
         .await
         .is_some()
     {

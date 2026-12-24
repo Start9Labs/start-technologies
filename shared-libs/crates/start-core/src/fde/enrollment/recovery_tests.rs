@@ -9,7 +9,7 @@ use crate::util::sync::SyncRwLock;
 const OLD: &str = "fixture-old";
 const CURRENT: &str = "  current console password\n";
 
-async fn database(root: &Path) -> (TypedPatchDb<Database>, SyncRwLock<AccountInfo>) {
+pub(super) async fn database(root: &Path) -> (TypedPatchDb<Database>, SyncRwLock<AccountInfo>) {
     let account = AccountInfo::new(OLD, SystemTime::now(), None).unwrap();
     let initial = Database::init(&account, false, None, None).unwrap();
     let db = TypedPatchDb::load_or_init(
@@ -28,7 +28,11 @@ async fn database(root: &Path) -> (TypedPatchDb<Database>, SyncRwLock<AccountInf
     (db, SyncRwLock::new(account))
 }
 
-async fn commit(db: &TypedPatchDb<Database>, account: &SyncRwLock<AccountInfo>, password: &str) {
+pub(super) async fn commit(
+    db: &TypedPatchDb<Database>,
+    account: &SyncRwLock<AccountInfo>,
+    password: &str,
+) {
     crate::account::password::commit_password(
         db,
         account,
@@ -42,7 +46,7 @@ async fn commit(db: &TypedPatchDb<Database>, account: &SyncRwLock<AccountInfo>, 
     .unwrap();
 }
 
-fn variable(root: &Path, name: &str) -> PathBuf {
+pub(super) fn variable(root: &Path, name: &str) -> PathBuf {
     root.join(format!(
         "efivars/{name}-605dab50-e046-4300-abb6-3dd810dd8b23"
     ))
