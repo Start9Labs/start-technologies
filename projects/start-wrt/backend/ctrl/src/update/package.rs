@@ -30,7 +30,6 @@ pub struct Apk {
     /// The feed's repository lists by precedence: an operator's, then the default
     /// `package/startwrt/Makefile` installs.
     feeds: [PathBuf; 2],
-    /// apk's world, whose `startwrt` entry an upgrade cannot move past a pinned package.
     world: PathBuf,
     /// apk's cache for one update: the indexes its check reads and its upgrade installs from.
     snapshot: PathBuf,
@@ -137,12 +136,6 @@ impl Apk {
         let Some(feed) = self.feed() else {
             return Err(Error::other("the StartWRT feed is not configured"));
         };
-        if pins_startwrt(&tokio::fs::read_to_string(&self.world).await?) {
-            return Err(Error::other(
-                "StartWRT was installed from a file, which apk keeps: run the install guide's first \
-                 step once to update from Start9's feed",
-            ));
-        }
         if let Err(e) = self.select_from_snapshot(feed, target_ver).await {
             self.cleanup_snapshot().await;
             return Err(e);
@@ -268,6 +261,15 @@ pub(super) async fn update(
     rpc_stream: Option<RpcStream<FullProgress>>,
 ) -> Result<UpdateSystemRes, Error> {
     let lock = apk.lock_update()?;
+    if has_file_install_pin(&tokio::fs::read_to_string(&apk.world).await?) {
+        return Err(Error::new(
+            eyre!(
+                "StartWRT is pinned to an APK file. Run the first step in Installing on Your Own \
+                 OpenWrt Router to switch to Start9's signed feed."
+            ),
+            ErrorKind::InvalidRequest,
+        ));
+    }
     let target_ver = if let Some(version) = requested {
         version
     } else {
@@ -301,12 +303,12 @@ impl Listed {
     }
 }
 
-/// Whether apk's world holds StartWRT to one version or package, as installing from a file does.
-fn pins_startwrt(world: &str) -> bool {
+// apk records file installs as untagged `><` checksum constraints.
+fn has_file_install_pin(world: &str) -> bool {
     world.split_ascii_whitespace().any(|dependency| {
         dependency
             .strip_prefix(PACKAGE)
-            .is_some_and(|constraint| constraint.starts_with(['=', '<', '>', '~']))
+            .is_some_and(|constraint| constraint.starts_with("><"))
     })
 }
 
@@ -460,31 +462,39 @@ esac
     }
 
     #[test]
-    fn a_file_install_pins_startwrt_in_the_world() {
-        assert!(!pins_startwrt(
-            "base-files=1722~be3d18fc70\nstartwrt\nstartwrt-image><Q1x=\n"
-        ));
-        assert!(!pins_startwrt("startwrt@beta"));
-        assert!(pins_startwrt(
-            "luci\nstartwrt><Q1g9T4t6Pr1zRJdevV1v9McuoTjF8=\n"
-        ));
-        assert!(pins_startwrt("startwrt=1.6.0-r1"));
-        assert!(pins_startwrt("startwrt~1.6"));
+    fn a_world_constraint_is_not_necessarily_a_file_install_pin() {
+        for dependency in [
+            "base-files=1722~be3d18fc70",
+            "startwrt-image><Q1x=",
+            "startwrt",
+            "startwrt@beta",
+            "startwrt=1.6.0-r1",
+            "startwrt>=1.6.0-r1",
+            "startwrt~1.6",
+        ] {
+            assert!(!has_file_install_pin(dependency), "{dependency}");
+        }
     }
 
     #[tokio::test]
-    async fn a_router_that_installed_startwrt_from_a_file_is_sent_to_the_feed_setup() {
-        let router = Router::new(Some(&format!("{NEWER}-r2")), "0.0.1-r1", "exit 1");
-        std::fs::write(
-            router.path("world"),
-            "luci\nstartwrt><Q1g9T4t6Pr1zRJdevV1v9McuoTjF8=\n",
-        )
-        .unwrap();
-        let error = router.upgrade(NEWER).await.unwrap_err().to_string();
-        assert!(error.contains("installed from a file"), "{error}");
-        assert!(router.calls().is_empty());
-        assert!(!router.path("snapshot").exists());
-        assert_eq!(router.marker(), None);
+    async fn a_file_install_returns_feed_setup_instructions_before_accepting_an_update() {
+        for requested in [Some(NEWER.to_owned()), None] {
+            let Router { dir, apk } =
+                Router::new(Some(&format!("{NEWER}-r2")), "0.0.1-r1", "exit 1");
+            let root = dir.path();
+            let world = "luci\nstartwrt><Q1g9T4t6Pr1zRJdevV1v9McuoTjF8=\n";
+            std::fs::write(root.join("world"), world).unwrap();
+            let error = update(&ServerContext::default(), apk, requested, None, None)
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind, ErrorKind::InvalidRequest);
+            let message = error.to_string();
+            assert!(message.contains("Run the first step"), "{message}");
+            assert!(!root.join("calls").exists());
+            assert!(!root.join("snapshot").exists());
+            assert!(!root.join("pending-update").exists());
+            assert_eq!(std::fs::read_to_string(root.join("world")).unwrap(), world);
+        }
     }
 
     #[test]
