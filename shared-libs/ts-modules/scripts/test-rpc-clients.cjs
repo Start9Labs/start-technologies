@@ -174,6 +174,7 @@ function harness(moduleOverrides = new Map(), globals = {}) {
         Buffer,
         URL,
         TextEncoder,
+        AbortController,
         AbortSignal,
         structuredClone,
         ...globals,
@@ -1561,6 +1562,200 @@ test('StartOS force-stop mock checks its live episode independently of seed and 
     /not eligible/,
   )
   subscription.unsubscribe()
+})
+
+function mockInstallation(seed = {}) {
+  const template = {
+    s9pk: { archive: 'outgoing' },
+    statusInfo: {
+      desired: { main: 'running' },
+      started: null,
+      forceStopAt: null,
+      error: null,
+      health: {},
+    },
+    stateInfo: {
+      state: 'installed',
+      manifest: { id: 'service', version: '1.0.0', title: 'Current' },
+    },
+  }
+  const timers = new Map()
+  let nextTimer = 0
+  const overrides = new Map([
+    ['src/app/utils/acme', {}],
+    ['./api.fixures', { Mock: { LocalPkgs: { service: template } } }],
+    ['./mock-patch', mockPatchFixture({ packageData: seed })],
+    ['./md-sample.md', ''],
+  ])
+  const { dependencies, tokens, load } = harness(overrides, {
+    setTimeout: callback => {
+      timers.set(++nextTimer, callback)
+      return nextTimer
+    },
+    clearTimeout: timer => timers.delete(timer),
+  })
+  const { pauseFor } = load(
+    'shared-libs/ts-modules/shared/src/util/misc.util.ts',
+  )
+  overrides.set('@start9labs/shared', {
+    i18nPipe: tokens.i18nPipe,
+    pauseFor: (ms, signal) =>
+      signal ? pauseFor(ms, signal) : Promise.resolve(),
+  })
+  dependencies.set(tokens.WA_SESSION_STORAGE, null)
+  dependencies.set(tokens.PATCH_CACHE, new BehaviorSubject({ value: {} }))
+  const client = new (load(
+    'projects/start-os/web/ui/src/app/services/api/embassy-mock-api.service.ts',
+  ).MockApiService)()
+  const revisions = []
+  client.mockWsSource$.subscribe(revision => revisions.push(revision))
+  const state = () => client.mockData('/packageData/service/stateInfo')
+  const advance = async () => {
+    const callbacks = Array.from(timers.values())
+    timers.clear()
+    callbacks.forEach(callback => callback())
+    await new Promise(setImmediate)
+  }
+  const until = async predicate => {
+    for (let step = 0; !predicate() && step < 40; step++) {
+      assert.ok(timers.size, 'Installation has pending progress')
+      await advance()
+    }
+    assert.ok(predicate(), 'Installation reached its expected phase')
+  }
+  return { client, template, state, timers, advance, until, revisions }
+}
+
+test('mock installation uses authoritative outgoing data and completes the requested version', async () => {
+  const fixture = mockInstallation()
+  const { client, template, state, until } = fixture
+  await client.mockRevision([
+    {
+      op: 'add',
+      path: '/packageData/service',
+      value: structuredClone(template),
+    },
+  ])
+  await client.rpc.package.install({ id: 'service', version: '2.0.0' })
+  assert.equal(state().state, 'updating')
+  assert.equal(state().manifest.version, '1.0.0')
+  assert.equal(state().manifest.title, 'Current')
+  assert.equal(state().installingInfo.newManifest.version, '2.0.0')
+  await assert.rejects(
+    client.rpc.package.install({ id: 'service', version: '3.0.0' }),
+    /Unavailable/,
+  )
+  await until(() => state().state === 'installed')
+  assert.equal(state().manifest.version, '2.0.0')
+  assert.equal(
+    client.mockData('/packageData/service/statusInfo/desired/main'),
+    'running',
+  )
+  await client.rpc.package.cancelInstall({ id: 'service' })
+  assert.equal(state().manifest.version, '2.0.0')
+  await client.rpc.package.install({ id: 'service', version: '3.0.0' })
+  assert.equal(state().manifest.version, '2.0.0')
+  assert.equal(state().installingInfo.progress.overall.done, 0)
+  assert.equal(state().installingInfo.progress.phases[0].progress.done, 0)
+  await until(() => state().state === 'installed')
+  assert.equal(state().manifest.version, '3.0.0')
+})
+
+for (const [phase, reached] of [
+  ['queued', () => true],
+  ['downloading', progress => progress.phases[0].progress?.done > 0],
+  ['validating', progress => progress.phases[0].progress === true],
+  [
+    'nested init',
+    progress =>
+      typeof progress.phases[2].progress === 'object' &&
+      progress.phases[2].progress !== null,
+  ],
+  ['finishing', progress => progress.overall === true],
+]) {
+  test(`cancelling a mock update during ${phase} retains the outgoing version and retires progress`, async () => {
+    const { client, template, state, until, timers, advance, revisions } =
+      mockInstallation()
+    await client.mockRevision([
+      {
+        op: 'add',
+        path: '/packageData/service',
+        value: structuredClone(template),
+      },
+    ])
+    await client.rpc.package.install({ id: 'service', version: '2.0.0' })
+    await until(() => reached(state().installingInfo.progress))
+    await client.mockRevision([
+      {
+        op: 'replace',
+        path: '/packageData/service/statusInfo/desired/main',
+        value: 'stopped',
+      },
+    ])
+    await client.rpc.package.cancelInstall({ id: 'service' })
+    const lastRevision = revisions.length
+    assert.equal(state().state, 'installed')
+    assert.equal(state().manifest.version, '1.0.0')
+    assert.equal(
+      client.mockData('/packageData/service/statusInfo/desired/main'),
+      'stopped',
+    )
+    assert.equal(timers.size, 0)
+    await advance()
+    assert.equal(revisions.length, lastRevision)
+    assert.equal(client.installations.size, 0)
+    await client.rpc.package.install({ id: 'service', version: '3.0.0' })
+    await until(() => state().state === 'installed')
+    assert.equal(state().manifest.version, '3.0.0')
+  })
+}
+
+test('fresh mock installs and restores cancel without reappearing or changing their fixtures', async () => {
+  const seed = {
+    service: {
+      stateInfo: { state: 'installed', manifest: { version: 'seed' } },
+    },
+  }
+  const { client, template, state, until, advance, revisions } =
+    mockInstallation(seed)
+  await client.mockRevision([{ op: 'remove', path: '/packageData/service' }])
+  await client.rpc.package.install({ id: 'service', version: '2.0.0' })
+  assert.equal(state().state, 'installing')
+  assert.equal(state().installingInfo.newManifest.version, '2.0.0')
+  await until(
+    () => state().installingInfo.progress.phases[0].progress?.done > 0,
+  )
+  await client.rpc.package.cancelInstall({ id: 'service' })
+  const cancelled = revisions.length
+  await advance()
+  assert.equal(client.mockData('/packageData/service'), undefined)
+  assert.equal(revisions.length, cancelled)
+  assert.equal(seed.service.stateInfo.manifest.version, 'seed')
+  assert.equal(template.stateInfo.manifest.version, '1.0.0')
+  await client.rpc.package.backup.restore({ ids: ['service'] })
+  assert.equal(state().state, 'restoring')
+  await client.rpc.package.cancelInstall({ id: 'service' })
+  await advance()
+  assert.equal(client.mockData('/packageData/service'), undefined)
+  assert.equal(client.installations.size, 0)
+})
+
+test('replacing mock restore progress retires its predecessor without retiring the new operation', async () => {
+  const { client, state, until, advance, revisions } = mockInstallation()
+  await client.rpc.package.backup.restore({ ids: ['service'] })
+  const old = client.installations.get('service')
+  await client.rpc.package.backup.restore({ ids: ['service'] })
+  const replacement = client.installations.get('service')
+  assert.notEqual(old, replacement)
+  assert.equal(old.signal.aborted, true)
+  await advance()
+  assert.equal(client.installations.get('service'), replacement)
+  await until(() => state().state === 'installed')
+  assert.equal(state().manifest.version, '1.0.0')
+  const completed = revisions.length
+  await advance()
+  assert.equal(revisions.length, completed)
+  assert.equal(client.installations.size, 0)
 })
 
 test('Force stop warns about the phase it confirms and sends that request', () => {
