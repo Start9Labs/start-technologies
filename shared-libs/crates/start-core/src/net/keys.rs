@@ -12,6 +12,8 @@ pub struct KeyStore {
     pub local_certs: CertStore,
     #[serde(default)]
     pub acme: AcmeCertStore,
+    #[serde(default)]
+    pub imported: crate::net::certificate::ImportedCertStore,
 }
 impl KeyStore {
     pub fn new(account: &AccountInfo) -> Result<Self, Error> {
@@ -19,6 +21,7 @@ impl KeyStore {
         Ok(Self {
             local_certs: CertStore::new(account, &branding)?,
             acme: AcmeCertStore::new(),
+            imported: Default::default(),
         })
     }
 }

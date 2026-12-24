@@ -37,9 +37,10 @@ If your gateway is your home router, you are revealing the approximate location 
 
 1. Enter the fully qualified domain name. For example, if you control `domain.com`, you could enter `domain.com` or `public.domain.com` or `nextcloud.public.domain.com`, etc.
 
-1. Select a Certificate Authority to sign the certificate for this domain.
+1. Select a certificate provider for this domain.
    - **Let's Encrypt**: Ideal for public access. All devices trust Let's Encrypt certificates by default. The domain serves that certificate and nothing else — while StartOS has yet to obtain one, the domain does not answer. Getting one requires port `443`, whatever port the interface itself uses; see [Configure Port Forwarding](#configure-port-forwarding).
    - **Local Root CA**: Ok for personal access. Bad for public access. Only devices that have downloaded and trusted your server's Root CA will be able to access the domain without issue.
+   - **An imported certificate provider**: certificates you obtained elsewhere, such as a wildcard certificate, imported with [`start-cli net certificate import`](cli-reference.md#start-cli-net-certificate-import-provider-fullchain-key). StartOS serves the provider's longest-lived certificate covering the name, and the Root CA's where none does.
 
 1. Click "Save".
 
@@ -47,6 +48,12 @@ If your gateway is your home router, you are revealing the approximate location 
 
    > [!NOTE]
    > The port `443` test is advisory: StartOS requests a Let's Encrypt certificate the first time a TLS connection for the domain reaches its service port, whether or not the test passed. The authority validates on port `443` regardless of which port the address itself uses, and until the first certificate is issued the address answers nothing. The test applies while the domain is waiting on that certificate and again through each renewal window — a domain being renewed keeps serving the certificate it holds, so keep `443` forwarded and it renews without interruption. See [Configure Port Forwarding](#configure-port-forwarding); the rule also appears under **System → Gateways → Port Forwards**.
+
+## Services That Use Subdomains
+
+Some services serve more than one name, such as a separate origin for shared files. Such a service answers at every name one label below each domain you add to it — `files.example.com` under `example.com` — and its interfaces may list addresses at those names. Add a wildcard DNS record (`*.example.com`) pointing where the domain points. With Let's Encrypt, StartOS obtains a certificate for each subdomain the first time someone visits it.
+
+No other interface can use a name under such a domain. If one already did when the service began using subdomains, the domain stays off and is marked on the interface page until you remove one of the two.
 
 ## Set Up DNS Records
 

@@ -82,7 +82,7 @@ async fn proxy(
         public_v6: BTreeSet::new(),
         public_v6_gateways: BTreeSet::new(),
         private,
-        acme: None,
+        cert: Default::default(),
         addr: backend,
         addr_v6: None,
         proxy: Some(proxy),

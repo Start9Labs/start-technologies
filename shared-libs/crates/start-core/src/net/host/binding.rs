@@ -86,6 +86,9 @@ pub struct DerivedAddressInfo {
     /// Address removal retains consent; explicit disabling or gateway removal revokes it.
     #[serde(default)]
     pub insecure_enabled: BTreeSet<(InternedString, u16, GatewayId)>,
+    /// COMPUTED: the host's domains whose TLS rows a wildcard conflict holds off.
+    #[serde(default)]
+    pub held_off: BTreeSet<InternedString>,
     /// COMPUTED: NetServiceData::update — all possible addresses for this binding
     pub available: BTreeSet<HostnameInfo>,
     /// Effective address selections shared by network enforcement and clients.
@@ -179,7 +182,7 @@ impl DerivedAddressInfo {
     pub(super) fn resolve_address_groups(&mut self, previous: &DerivedAddressInfo) {
         let is_domain =
             |a: &&HostnameInfo| matches!(a.metadata, HostnameMetadata::PublicDomain { .. });
-        let enabled = previous.enabled();
+        let enabled: BTreeSet<_> = previous.selected_addresses().collect();
         let disabled_domains: BTreeSet<_> = previous
             .available
             .iter()
@@ -354,28 +357,36 @@ impl DerivedAddressInfo {
         }
     }
 
-    /// Effective addresses after saved overrides and per-gateway plaintext consent.
-    /// Internal addresses remain reachable; public sockets require explicit opt-in.
+    /// Effective addresses after operator selections and conflict holds.
     pub fn enabled(&self) -> BTreeSet<&HostnameInfo> {
-        self.available
-            .iter()
-            .filter(|h| {
-                if h.is_internal() {
-                    // lo / lxcbr0 are always reachable and never operator-disablable.
-                    true
-                } else if h.metadata.is_ip() {
-                    if h.public {
-                        self.public_ip_on(h)
-                    } else {
-                        self.lan_ip_on(h)
-                    }
-                } else if matches!(h.metadata, HostnameMetadata::Mdns { .. }) {
-                    self.mdns_on(h)
-                } else {
-                    self.insecure_allowed(h) && self.switched_on(h)
-                }
-            })
+        self.selected_addresses()
+            .filter(|h| !self.is_held_off(h))
             .collect()
+    }
+
+    /// A hold applies to SNI-routed rows alone. A plain-port domain is a name
+    /// on its gateway's IP forward, which no other host's name can contend for.
+    pub(crate) fn is_held_off(&self, address: &HostnameInfo) -> bool {
+        address.ssl && address.takes_subdomains() && self.held_off.contains(&address.hostname)
+    }
+
+    /// Conflict holds must not change the operator's saved switches.
+    fn selected_addresses(&self) -> impl Iterator<Item = &HostnameInfo> {
+        self.available.iter().filter(|h| {
+            if h.is_internal() {
+                true
+            } else if h.metadata.is_ip() {
+                if h.public {
+                    self.public_ip_on(h)
+                } else {
+                    self.lan_ip_on(h)
+                }
+            } else if matches!(h.metadata, HostnameMetadata::Mdns { .. }) {
+                self.mdns_on(h)
+            } else {
+                self.insecure_allowed(h) && self.switched_on(h)
+            }
+        })
     }
 
     /// Move the port of every `enabled`/`disabled` override from `old` to `new`.

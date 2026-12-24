@@ -63,6 +63,7 @@ export default class StartOsUiComponent {
       scheme: 'http',
       sslScheme: 'https',
       suffix: '',
+      subdomain: null,
       username: null,
     },
   }

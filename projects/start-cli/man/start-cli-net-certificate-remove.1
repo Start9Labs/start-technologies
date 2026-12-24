@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH start-cli-net-certificate-remove 1  "remove "
+.SH NAME
+start\-cli\-net\-certificate\-remove \- Remove imported certificates
+.SH SYNOPSIS
+\fBstart\-cli net certificate remove\fR [\fB\-\-fingerprint\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIPROVIDER\fR>
+.SH DESCRIPTION
+Remove imported certificates
+.SH OPTIONS
+.TP
+\fB\-\-fingerprint\fR \fI<FINGERPRINT>\fR
+SHA\-256 fingerprint of the certificate; omit to remove every certificate of the provider
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIPROVIDER\fR>
+Name the certificates are imported under

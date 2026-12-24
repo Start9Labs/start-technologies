@@ -40,6 +40,9 @@ const host = {
   bindingRanges: {},
   publicDomains: {},
   privateDomains: {},
+  certProviders: {},
+  wildcard: false,
+  domainConflicts: {},
   portForwards: [],
 } as unknown as Host
 

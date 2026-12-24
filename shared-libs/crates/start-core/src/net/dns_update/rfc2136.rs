@@ -153,6 +153,20 @@ type PreUpdate =
 #[derive(Default)]
 pub struct RecordStore(BTreeMap<LowerName, Vec<InjectedRecord>>);
 
+/// The records serving a name: its own, else those of the wildcard covering it.
+fn serving_records<'m>(
+    m: &'m BTreeMap<LowerName, Vec<InjectedRecord>>,
+    name: &LowerName,
+) -> Option<&'m Vec<InjectedRecord>> {
+    m.get(name).or_else(|| {
+        let text = name.to_string();
+        let wildcard = crate::net::wildcard::covering_wildcard(text.trim_end_matches('.'))?;
+        let mut wildcard = Name::from_utf8(&*wildcard).ok()?;
+        wildcard.set_fqdn(true);
+        m.get(&LowerName::from(&wildcard))
+    })
+}
+
 impl RecordStore {
     /// The records held under a name, of every type.
     pub fn at(&self, name: &LowerName) -> &[InjectedRecord] {
@@ -305,21 +319,23 @@ impl DnsInjector {
         }
     }
 
+    /// Answers carry the queried name, including those a wildcard serves.
     fn lookup(&self, name: &LowerName, rtype: RecordType) -> Vec<Record> {
+        let owner = Name::from(name);
         self.records.peek(|RecordStore(m)| {
-            m.get(name)
+            serving_records(m, name)
                 .into_iter()
                 .flatten()
                 .filter(|r| rtype == RecordType::ANY || r.rtype == rtype)
-                .map(|r| Record::from_rdata(r.name.clone(), r.ttl, r.rdata.clone()))
+                .map(|r| Record::from_rdata(owner.clone(), r.ttl, r.rdata.clone()))
                 .collect()
         })
     }
 
-    /// Whether any record (of any type) exists for `name`; distinguishes an
+    /// Whether any record (of any type) serves `name`; distinguishes an
     /// authoritative NODATA from a name we don't serve.
     fn contains_name(&self, name: &LowerName) -> bool {
-        self.records.peek(|m| m.0.contains_key(name))
+        self.records.peek(|m| serving_records(&m.0, name).is_some())
     }
 
     /// Verifies and applies a raw UPDATE message; `msg` is its parse.
@@ -613,6 +629,28 @@ mod tests {
             !inj.contains_name(&fqdn("nope.goop")),
             "unknown name -> handler forwards"
         );
+    }
+
+    #[tokio::test]
+    async fn a_wildcard_record_answers_one_label_below_under_the_queried_name() {
+        let inj = injector();
+        inj.upsert(
+            InjectedRecord::from_parts(
+                "*.goop",
+                "A",
+                "10.59.0.2",
+                300,
+                IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            )
+            .unwrap(),
+        );
+        let q = fqdn("app.goop");
+        let answers = inj.lookup(&q, RecordType::A);
+        assert_eq!(answers.len(), 1);
+        assert_eq!(LowerName::from(&answers[0].name), q);
+        assert!(inj.contains_name(&q));
+        assert!(!inj.contains_name(&fqdn("a.app.goop")));
+        assert!(!inj.contains_name(&fqdn("goop")));
     }
 
     #[test]

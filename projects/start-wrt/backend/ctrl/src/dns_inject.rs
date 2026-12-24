@@ -1678,6 +1678,8 @@ fn profile_hosts_content(
     let mut lines: Vec<String> = records
         .iter()
         .filter(|r| matches!(r.rdata, RData::A(_) | RData::AAAA(_)))
+        // A hosts file cannot carry a wildcard name.
+        .filter(|r| !r.name.is_wildcard())
         .filter(|r| source_profile(r).is_some_and(|source| reaches(&source)))
         .map(|r| format!("{} {}\n", r.rdata, r.name.to_utf8().trim_end_matches('.')))
         .collect();

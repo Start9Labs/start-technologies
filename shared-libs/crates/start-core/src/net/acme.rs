@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, Ipv6Addr};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use clap::Parser;
 use clap::builder::ValueParserFactory;
-use futures::future::{BoxFuture, Shared};
-use futures::{FutureExt, StreamExt};
+use futures::FutureExt;
+use futures::future::{BoxFuture, Shared, WeakShared};
 use imbl::OrdMap;
 use imbl_value::InternedString;
 use instant_acme::{Error as AcmeError, LetsEncrypt};
@@ -19,7 +20,6 @@ use serde::{Deserialize, Serialize};
 use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::rustls::crypto::CryptoProvider;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use tokio_rustls::rustls::server::ClientHello;
 use tokio_rustls::rustls::sign::CertifiedKey;
 use url::Url;
 
@@ -30,41 +30,57 @@ use crate::db::model::{Database, DatabaseModel};
 use crate::db::{DbAccess, DbAccessByKey, DbAccessMut};
 use crate::error::ErrorData;
 use crate::mcp::{EFFECT, Effect};
+use crate::net::dns::{QueryDnsRes, query_public_dns};
 use crate::net::gateway::{
-    CheckPortParams, CheckPortRes, CheckPortV6Res, check_port, check_port_v6,
+    CheckPortParams, CheckPortRes, CheckPortV6Res, check_port, check_port_on_gua,
 };
 use crate::net::ssl::{cert_is_unexpired, should_use_cert};
-use crate::net::tls::{SingleCertResolver, TlsHandler, TlsHandlerAction};
+use crate::net::tls::SingleCertResolver;
+use crate::net::utils::ipv6_is_local;
 use crate::net::vhost::ACME_CHALLENGE_PORT;
-use crate::net::web_server::Accept;
 use crate::prelude::*;
-use crate::util::FromStrParser;
 use crate::util::serde::{Der64, HandlerExtSerde, Pem};
 use crate::util::sync::{SyncMutex, Watch};
+use crate::util::{FromStrParser, GeneralGuard};
 
 mod order;
 
 pub const ACME_TLS_ALPN_NAME: &[u8] = b"acme-tls/1";
 
-/// Names with an order in flight. Written only by the order path, which starts
-/// an order only for a name a vhost holds a provider for — so membership here
-/// is what makes a challenge answerable, and it must stay that way.
-pub type AcmeTlsAlpnCache =
-    Arc<SyncMutex<BTreeMap<InternedString, Watch<Option<Arc<CertifiedKey>>>>>>;
+/// Challenge certificates published by in-flight orders.
+/// Each order retires its own entries when it settles or loses its last waiter.
+pub type AcmeTlsAlpnCache = Arc<SyncMutex<BTreeMap<InternedString, (Arc<()>, Arc<CertifiedKey>)>>>;
 
-/// Per-SAN order state: deduplicates concurrent in-flight ACME orders
-/// and arms a cooldown after a failed one. The entry is removed when
-/// `get_cert` next finds a valid cached cert in the DB, so the
-/// success path doesn't need to clean up here.
-#[derive(Default)]
+type OrderFuture = Shared<BoxFuture<'static, Option<CertifiedKey>>>;
+
+/// Per-SAN admission state shared by every listener. Waiters own running orders.
 pub struct OrderEntry {
-    in_flight: Option<Shared<BoxFuture<'static, Option<CertifiedKey>>>>,
+    provider: AcmeProvider,
+    in_flight: Option<WeakShared<BoxFuture<'static, Option<CertifiedKey>>>>,
     /// On failure: server-supplied `Retry-After` (when present) or
     /// [`DEFAULT_FAILURE_BACKOFF`]. Inside this window `get_cert`
     /// returns `None` instead of starting a new order.
     backoff_until: Option<Instant>,
     /// Set once reported, so retries stay silent; dropped with the entry.
     reported: bool,
+}
+
+impl OrderEntry {
+    fn new(provider: AcmeProvider) -> Self {
+        Self {
+            provider,
+            in_flight: None,
+            backoff_until: None,
+            reported: false,
+        }
+    }
+
+    fn pending(&self) -> Option<OrderFuture> {
+        self.in_flight
+            .as_ref()?
+            .upgrade()
+            .filter(|f| f.peek().is_none())
+    }
 }
 
 /// Told the SANs of a failed order and why, to surface to the operator.
@@ -96,16 +112,15 @@ fn retry_after_from_order_error(err: &AcmeError) -> Option<Duration> {
     }
 }
 
-pub struct AcmeTlsHandler<M: HasModel, S> {
+pub struct AcmeTlsHandler<M: HasModel> {
     pub db: TypedPatchDb<M>,
     pub acme_cache: AcmeTlsAlpnCache,
     pub crypto_provider: Arc<CryptoProvider>,
-    pub get_issuance: S,
     pub in_progress: Watch<BTreeMap<BTreeSet<InternedString>, OrderEntry>>,
     pub report_failure: Option<ReportOrderFailure>,
     pub interfaces: Watch<OrdMap<GatewayId, NetworkInterfaceInfo>>,
 }
-impl<M, S> AcmeTlsHandler<M, S>
+impl<M> AcmeTlsHandler<M>
 where
     for<'a> M: DbAccessByKey<AcmeSettings, Key<'a> = &'a AcmeProvider>
         + DbAccessMut<AcmeCertStore>
@@ -113,19 +128,18 @@ where
         + Send
         + Sync
         + 'static,
-    S: GetAcmeIssuance + Clone + Send + Sync,
 {
-    pub async fn get_cert(&self, san_info: &BTreeSet<InternedString>) -> Option<CertifiedKey> {
-        let AcmeIssuance { provider, gateway } = self.get_issuance.get_issuance(san_info).await?;
-        let provider = &provider;
-
+    pub async fn get_cert(
+        &self,
+        san_info: &BTreeSet<InternedString>,
+        AcmeIssuance { provider, gateway }: &AcmeIssuance,
+    ) -> Option<CertifiedKey> {
         let peek = self.db.peek().await;
-        let store = <M as DbAccess<AcmeCertStore>>::access(&peek);
-        let cached = store
-            .as_certs()
-            .as_idx(&provider.0)
-            .and_then(|p| p.as_idx(JsonKey::new_ref(san_info)))
-            .and_then(|cert| cert.de().log_err());
+        let cached = cached_cert(
+            <M as DbAccess<AcmeCertStore>>::access(&peek),
+            provider,
+            san_info,
+        );
         if let Some(cert) = &cached {
             if cert
                 .fullchain
@@ -133,8 +147,12 @@ where
                 .and_then(|c| should_use_cert(&c.0).log_err())
                 .unwrap_or(false)
             {
-                self.in_progress
-                    .send_if_modified(|map| map.remove(san_info).is_some());
+                self.in_progress.send_if_modified(|map| {
+                    let settled = map
+                        .get(san_info)
+                        .is_some_and(|entry| entry.pending().is_none());
+                    settled && map.remove(san_info).is_some()
+                });
                 return certified_key(cert, &self.crypto_provider).log_err();
             }
         }
@@ -147,41 +165,24 @@ where
             .log_err()
         };
 
-        let Some(contact) = <M as DbAccessByKey<AcmeSettings>>::access_by_key(&peek, &provider)
+        let Some(contact) = <M as DbAccessByKey<AcmeSettings>>::access_by_key(&peek, provider)
             .and_then(|settings| settings.as_contact().de().log_err())
         else {
             return renewing();
         };
         drop(peek);
 
-        let cache_entries = san_info
-            .iter()
-            .cloned()
-            .map(|d| (d, Watch::new(None)))
-            .collect::<BTreeMap<_, _>>();
-
-        enum Action {
-            Await(Shared<BoxFuture<'static, Option<CertifiedKey>>>),
-            Backoff,
-        }
-        let action = self.in_progress.send_modify(|map| {
-            let entry = map.entry(san_info.clone()).or_default();
-
-            // Resolved failures live in `backoff_until`, not `in_flight`.
-            if let Some(fut) = &entry.in_flight {
-                if fut.peek().is_some() {
-                    entry.in_flight = None;
-                }
+        let order = self.in_progress.send_modify(|map| {
+            match admit_order(map, san_info, provider, cached.is_some(), Instant::now()) {
+                OrderAdmission::Join(future) => return Some(future),
+                OrderAdmission::Wait => return None,
+                OrderAdmission::Start => (),
             }
-
-            if let Some(fut) = &entry.in_flight {
-                return Action::Await(fut.clone());
-            }
-
-            if let Some(until) = entry.backoff_until {
-                if Instant::now() < until {
-                    return Action::Backoff;
-                }
+            let entry = map
+                .entry(san_info.clone())
+                .or_insert_with(|| OrderEntry::new(provider.clone()));
+            if &entry.provider != provider {
+                *entry = OrderEntry::new(provider.clone());
             }
 
             let provider_clone = provider.clone();
@@ -191,7 +192,6 @@ where
             let db = self.db.clone();
             let in_progress = self.in_progress.clone();
             let san_info_clone = san_info.clone();
-            let cache_entries_clone = cache_entries.clone();
             let contact_clone = contact.clone();
             let crypto_provider = self.crypto_provider.clone();
             let route = self.interfaces.peek(|interfaces| {
@@ -200,12 +200,11 @@ where
             });
 
             let fut = async move {
-                acme_cache.mutate(|c| {
-                    c.extend(
-                        cache_entries_clone
-                            .iter()
-                            .map(|(k, v)| (k.clone(), v.clone())),
-                    );
+                let owner = Arc::new(());
+                let challenge_scope = GeneralGuard::new(|| {
+                    acme_cache.mutate(|cache| {
+                        cache.retain(|_, (claimant, _)| !Arc::ptr_eq(claimant, &owner));
+                    });
                 });
 
                 let res = tokio::time::timeout(Duration::from_secs(120), async {
@@ -213,8 +212,10 @@ where
                         |identifier, cert| {
                             let domain =
                                 InternedString::from_display(&identifier.authorized(false));
-                            if let Some(entry) = cache_entries_clone.get(&domain) {
-                                entry.send(Some(Arc::new(cert)));
+                            if san_info_clone.contains(&domain) {
+                                acme_cache.mutate(|cache| {
+                                    cache.insert(domain, (owner.clone(), Arc::new(cert)));
+                                });
                             }
                             Ok(())
                         },
@@ -240,7 +241,7 @@ where
                 })
                 .await;
 
-                acme_cache.mutate(|c| c.retain(|c, _| !cache_entries_clone.contains_key(c)));
+                challenge_scope.drop();
 
                 let (cert, failure) = match res {
                     Ok(Ok(cert)) => (Some(cert), None),
@@ -290,15 +291,119 @@ where
             .boxed()
             .shared();
 
-            entry.in_flight = Some(fut.clone());
-            Action::Await(fut)
+            entry.in_flight = fut.downgrade();
+            Some(fut)
         });
 
-        match action {
-            Action::Await(fut) => fut.await,
-            Action::Backoff => None,
+        match order {
+            Some(future) => future.await.or_else(renewing),
+            None => renewing(),
         }
-        .or_else(renewing)
+    }
+
+    pub(super) async fn order_config(
+        &self,
+        name: &str,
+        issuance: &AcmeIssuance,
+    ) -> Option<ServerConfig> {
+        let cert = self
+            .get_cert(&BTreeSet::from([name.into()]), issuance)
+            .await?;
+        self.server_config(Arc::new(cert))
+    }
+
+    /// Serves an unexpired certificate regardless of which listener ordered it.
+    pub(super) async fn cached_config(
+        &self,
+        name: &str,
+        provider: &AcmeProvider,
+    ) -> Option<ServerConfig> {
+        let peek = self.db.peek().await;
+        let store = <M as DbAccess<AcmeCertStore>>::access(&peek);
+        let cert = cached_cert(store, provider, &BTreeSet::from([name.into()]))?;
+        if !unexpired(&cert) {
+            return None;
+        }
+        self.server_config(Arc::new(
+            certified_key(&cert, &self.crypto_provider).log_err()?,
+        ))
+    }
+
+    /// An ALPN challenge can answer only from an order in flight.
+    pub(super) fn challenge_config(&self, name: &str) -> Option<ServerConfig> {
+        let cert = self
+            .acme_cache
+            .peek(|c| c.get(name).map(|(_, cert)| cert.clone()))?;
+        let mut cfg = self.server_config(cert)?;
+        cfg.alpn_protocols = vec![ACME_TLS_ALPN_NAME.to_vec()];
+        Some(cfg)
+    }
+
+    fn server_config(&self, cert: Arc<CertifiedKey>) -> Option<ServerConfig> {
+        Some(
+            ServerConfig::builder_with_provider(self.crypto_provider.clone())
+                .with_safe_default_protocol_versions()
+                .log_err()?
+                .with_no_client_auth()
+                .with_cert_resolver(Arc::new(SingleCertResolver(cert))),
+        )
+    }
+}
+
+fn cached_cert(
+    store: &Model<AcmeCertStore>,
+    provider: &AcmeProvider,
+    sans: &BTreeSet<InternedString>,
+) -> Option<AcmeCert> {
+    store
+        .as_certs()
+        .as_idx(&provider.0)?
+        .as_idx(JsonKey::new_ref(sans))?
+        .de()
+        .log_err()
+}
+
+const MAX_NEW_ORDERS: usize = 8;
+const MAX_ORDER_ENTRIES: usize = 1024;
+
+enum OrderAdmission {
+    Join(OrderFuture),
+    Start,
+    Wait,
+}
+
+/// Uncertified names need admission for every new order, including retries.
+fn admit_order(
+    map: &mut BTreeMap<BTreeSet<InternedString>, OrderEntry>,
+    names: &BTreeSet<InternedString>,
+    provider: &AcmeProvider,
+    renewal: bool,
+    now: Instant,
+) -> OrderAdmission {
+    if let Some(entry) = map.get(names) {
+        if let Some(future) = entry.pending() {
+            return if &entry.provider == provider {
+                OrderAdmission::Join(future)
+            } else {
+                OrderAdmission::Wait
+            };
+        }
+        if &entry.provider == provider && entry.backoff_until.is_some_and(|until| until > now) {
+            return OrderAdmission::Wait;
+        }
+    }
+    if !renewal && map.values().filter(|e| e.pending().is_some()).count() >= MAX_NEW_ORDERS {
+        return OrderAdmission::Wait;
+    }
+    if map.len() >= MAX_ORDER_ENTRIES {
+        map.retain(|_, e| {
+            e.pending().is_some() || e.backoff_until.is_some_and(|until| until > now)
+        });
+    }
+    if renewal || map.contains_key(names) || map.len() < MAX_ORDER_ENTRIES {
+        OrderAdmission::Start
+    } else {
+        OrderAdmission::Wait
     }
 }
 
@@ -309,7 +414,7 @@ fn unexpired(cert: &AcmeCert) -> bool {
         .unwrap_or(false)
 }
 
-fn certified_key(
+pub(crate) fn certified_key(
     cert: &AcmeCert,
     crypto_provider: &CryptoProvider,
 ) -> Result<CertifiedKey, ErrorData> {
@@ -335,77 +440,6 @@ fn certified_key(
 pub struct AcmeIssuance {
     pub provider: AcmeProvider,
     pub gateway: GatewayId,
-}
-
-pub trait GetAcmeIssuance {
-    fn get_issuance<'a>(
-        &'a self,
-        san_info: &'a BTreeSet<InternedString>,
-    ) -> impl Future<Output = Option<AcmeIssuance>> + Send + 'a;
-}
-
-impl<'a, A, M, S> TlsHandler<'a, A> for Arc<AcmeTlsHandler<M, S>>
-where
-    A: Accept + 'a,
-    <A as Accept>::Metadata: Send + Sync,
-    for<'m> M: DbAccessByKey<AcmeSettings, Key<'m> = &'m AcmeProvider>
-        + DbAccessMut<AcmeCertStore>
-        + HasModel<Model = Model<M>>
-        + Send
-        + Sync
-        + 'static,
-    S: GetAcmeIssuance + Clone + Send + Sync,
-{
-    async fn get_config(
-        &'a mut self,
-        hello: &'a ClientHello<'a>,
-        _: &'a <A as Accept>::Metadata,
-    ) -> Option<TlsHandlerAction> {
-        let domain = hello.server_name()?;
-        if hello
-            .alpn()
-            .into_iter()
-            .flatten()
-            .any(|a| a == ACME_TLS_ALPN_NAME)
-        {
-            let Some(cert) = self.acme_cache.peek(|c| c.get(domain).cloned()) else {
-                tracing::debug!("no ACME challenge in flight for {domain}");
-                return None;
-            };
-            tracing::info!("Waiting for verification cert for {domain}");
-            let cert = cert
-                .filter(|c| futures::future::ready(c.is_some()))
-                .next()
-                .await
-                .flatten()?;
-            tracing::info!("Verification cert received for {domain}");
-            let mut cfg = ServerConfig::builder_with_provider(self.crypto_provider.clone())
-                .with_safe_default_protocol_versions()
-                .log_err()?
-                .with_no_client_auth()
-                .with_cert_resolver(Arc::new(SingleCertResolver(cert)));
-
-            cfg.alpn_protocols = vec![ACME_TLS_ALPN_NAME.to_vec()];
-            tracing::info!("performing ACME auth challenge");
-
-            return Some(TlsHandlerAction::Tls(cfg));
-        }
-
-        let domains: BTreeSet<InternedString> = [domain.into()].into_iter().collect();
-
-        let crypto_provider = self.crypto_provider.clone();
-        if let Some(cert) = self.get_cert(&domains).await {
-            return Some(TlsHandlerAction::Tls(
-                ServerConfig::builder_with_provider(crypto_provider)
-                    .with_safe_default_protocol_versions()
-                    .log_err()?
-                    .with_no_client_auth()
-                    .with_cert_resolver(Arc::new(SingleCertResolver(Arc::new(cert)))),
-            ));
-        }
-
-        None
-    }
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, HasModel)]
@@ -511,6 +545,14 @@ pub fn acme_api<C: Context>() -> ParentHandler<C> {
                 .with_call_remote::<CliContext>(),
         )
         .subcommand(
+            "check-private-domain",
+            from_fn_async(check_private_domain)
+                .with_metadata(EFFECT, Effect::Read.into())
+                .with_display_serializable()
+                .with_about("about.check-acme-private-domain")
+                .with_call_remote::<CliContext>(),
+        )
+        .subcommand(
             "check-challenge",
             from_fn_async(check_challenge)
                 .with_metadata(EFFECT, Effect::Read.into())
@@ -560,19 +602,26 @@ pub async fn check_challenge(
         return Ok(None);
     }
 
+    Ok(Some(probe_challenge(ctx, gateway, None).await))
+}
+
+async fn probe_challenge(
+    ctx: RpcContext,
+    gateway: GatewayId,
+    ipv6: Option<Ipv6Addr>,
+) -> CheckChallengeRes {
     let params = CheckPortParams {
         port: ACME_CHALLENGE_PORT,
         gateway,
     };
-    let (port_res, port_v6_res) = tokio::join!(
+    let (port, port_v6) = tokio::join!(
         check_port(ctx.clone(), params.clone()),
-        check_port_v6(ctx.clone(), params),
+        check_port_on_gua(ctx, params, ipv6),
     );
-
-    Ok(Some(CheckChallengeRes {
-        port: port_res.log_err(),
-        port_v6: port_v6_res.log_err().flatten(),
-    }))
+    CheckChallengeRes {
+        port: port.log_err(),
+        port_v6: port_v6.log_err().flatten(),
+    }
 }
 
 /// True from the start of the renewal window, not from expiry.
@@ -598,6 +647,70 @@ fn challenge_pending(
         .first()
         .and_then(|c| should_use_cert(&c.0).log_err())
         .unwrap_or(false))
+}
+
+/// An ACME authority validates a private domain over the internet: public DNS
+/// must name a gateway's WAN IP, and that gateway must forward the challenge
+/// port to this server.
+#[derive(Debug, Clone, Deserialize, Serialize, VisitFields)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateAcmeChecks {
+    pub dns: QueryDnsRes,
+    /// Reachability through the gateways assigned to validate this name.
+    /// Null while the certificate is outside its renewal window.
+    pub challenge: Option<BTreeMap<GatewayId, CheckChallengeRes>>,
+}
+
+rpc_toolkit::reflect_ts!(PrivateAcmeChecks);
+rpc_toolkit::ts_export!(PrivateAcmeChecks, namespaces = [""]);
+
+#[derive(Debug, Clone, Deserialize, Serialize, Parser, VisitFields)]
+#[group(skip)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckPrivateDomainParams {
+    #[arg(help = "help.arg.fqdn")]
+    pub fqdn: InternedString,
+    #[arg(long, help = "help.arg.acme-provider")]
+    pub acme: AcmeProvider,
+}
+
+rpc_toolkit::reflect_ts!(CheckPrivateDomainParams);
+rpc_toolkit::ts_export!(CheckPrivateDomainParams, namespaces = [""]);
+
+pub(super) fn can_validate_acme(info: &NetworkInterfaceInfo) -> bool {
+    info.ip_info.as_ref().is_some_and(|i| {
+        i.wan_ip.is_some()
+            || i.subnets
+                .iter()
+                .any(|net| matches!(net.addr(), IpAddr::V6(ip) if !ipv6_is_local(ip)))
+    })
+}
+
+pub async fn check_private_domain(
+    ctx: RpcContext,
+    CheckPrivateDomainParams { fqdn, acme }: CheckPrivateDomainParams,
+) -> Result<PrivateAcmeChecks, Error> {
+    if !challenge_pending(&ctx.db.peek().await, &fqdn, &acme)? {
+        return Ok(PrivateAcmeChecks {
+            dns: QueryDnsRes::default(),
+            challenge: None,
+        });
+    }
+    let dns = query_public_dns(&fqdn).await.log_err().unwrap_or_default();
+    let wan_gateways = ctx.net_controller.vhost.validation_gateways(&fqdn, &acme);
+    let ipv6 = dns.ipv6;
+    let challenge = futures::future::join_all(wan_gateways.into_iter().map(|gateway| {
+        let ctx = ctx.clone();
+        async move {
+            let result = probe_challenge(ctx, gateway.clone(), ipv6).await;
+            (gateway, result)
+        }
+    }))
+    .await;
+    Ok(PrivateAcmeChecks {
+        dns,
+        challenge: Some(challenge.into_iter().collect()),
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, VisitFields)]
@@ -750,6 +863,87 @@ pub async fn remove(
         .await
         .result?;
     Ok(())
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    fn name(i: usize) -> BTreeSet<InternedString> {
+        BTreeSet::from([InternedString::from_display(&format_args!(
+            "n{i}.example.com"
+        ))])
+    }
+
+    #[test]
+    fn saturated_orders_hold_uncertified_retries_but_admit_renewals() {
+        let now = Instant::now();
+        let provider: AcmeProvider = "letsencrypt".parse().unwrap();
+        let retry = name(MAX_NEW_ORDERS);
+        let new = name(MAX_NEW_ORDERS + 1);
+        let pending: Vec<OrderFuture> = (0..MAX_NEW_ORDERS)
+            .map(|_| futures::future::pending().boxed().shared())
+            .collect();
+        let mut map: BTreeMap<_, _> = pending
+            .iter()
+            .enumerate()
+            .map(|(i, future)| {
+                (
+                    name(i),
+                    OrderEntry {
+                        in_flight: future.downgrade(),
+                        ..OrderEntry::new(provider.clone())
+                    },
+                )
+            })
+            .collect();
+        map.insert(
+            retry.clone(),
+            OrderEntry {
+                backoff_until: Some(now),
+                ..OrderEntry::new(provider.clone())
+            },
+        );
+        for names in [&retry, &new] {
+            assert!(matches!(
+                admit_order(&mut map, names, &provider, false, now),
+                OrderAdmission::Wait
+            ));
+        }
+        assert!(matches!(
+            admit_order(&mut map, &retry, &provider, true, now),
+            OrderAdmission::Start
+        ));
+        assert!(matches!(
+            admit_order(&mut map, &name(0), &provider, false, now),
+            OrderAdmission::Join(_)
+        ));
+        drop(pending);
+        assert!(matches!(
+            admit_order(&mut map, &retry, &provider, false, now),
+            OrderAdmission::Start
+        ));
+    }
+
+    #[test]
+    fn a_full_table_retires_settled_state() {
+        let now = Instant::now();
+        let provider: AcmeProvider = "letsencrypt".parse().unwrap();
+        let mut map: BTreeMap<_, _> = (0..MAX_ORDER_ENTRIES)
+            .map(|i| {
+                let entry = OrderEntry {
+                    backoff_until: (i % 2 == 0).then(|| now + Duration::from_secs(60)),
+                    ..OrderEntry::new(provider.clone())
+                };
+                (name(i), entry)
+            })
+            .collect();
+        assert!(matches!(
+            admit_order(&mut map, &name(MAX_ORDER_ENTRIES), &provider, false, now),
+            OrderAdmission::Start
+        ));
+        assert_eq!(map.len(), MAX_ORDER_ENTRIES / 2);
+    }
 }
 
 #[cfg(test)]

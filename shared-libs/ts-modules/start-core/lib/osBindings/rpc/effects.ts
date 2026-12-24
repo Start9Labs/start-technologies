@@ -103,7 +103,6 @@ export type RpcSchemaTree<Schema> = {
         ? { [Name in keyof Schema[Key]]: RpcSchemaTree<Schema[Key][Name]> }
         : never
 }
-export type AcmeProvider = z.output<typeof schemas.AcmeProvider>
 export type ActionAccessInput = z.input<typeof schemas.ActionAccess>
 export type ActionId = z.output<typeof schemas.ActionId>
 export type ActionIdInput = z.input<typeof schemas.ActionId>
@@ -115,6 +114,13 @@ export type BasicCredential = z.output<typeof schemas.BasicCredential>
 export type BasicCredentialInput = z.input<typeof schemas.BasicCredential>
 export type BuildArg = z.output<typeof schemas.BuildArg>
 export type CallbackIdInput = z.input<typeof schemas.CallbackId>
+
+/**
+ * Where a domain's certificate comes from: `local` for the server's root CA,
+ * an ACME directory URL (or `letsencrypt` / `letsencrypt-staging`), or the
+ * name certificates were imported under.
+ */
+export type CertProvider = z.output<typeof schemas.CertProvider>
 export type ClearCallbacksParamsInput = z.input<
   typeof schemas.ClearCallbacksParams
 >

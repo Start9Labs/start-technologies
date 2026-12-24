@@ -29,6 +29,7 @@ const addresses = (
     disabled: [],
     guaWan: [],
     lanEnabled: [],
+    heldOff: [],
     available,
   }) as unknown as T.DerivedAddressInfo
 
@@ -63,6 +64,7 @@ const host = (
             scheme: null,
             sslScheme: null,
             suffix: '',
+            subdomain: null,
           },
         },
       },
@@ -87,6 +89,9 @@ const host = (
     : {},
   publicDomains: {},
   privateDomains: {},
+  certProviders: {},
+  wildcard: false,
+  domainConflicts: {},
   portForwards: [],
 })
 
