@@ -84,7 +84,7 @@ export abstract class ApiService {
   abstract systemFactoryReset(): Promise<null>
   abstract systemLogs(): Promise<LogsResponse>
   abstract followLogs(options?: RpcStreamOptions): Promise<LogsFollowStream>
-  abstract devicesList(): Promise<DeviceFromApi[]>
+  abstract devicesList(timeout?: number): Promise<DeviceFromApi[]>
   abstract devicesUpdate(params: DeviceUpdateReq): Promise<null>
   abstract devicesSetAutoForward(params: {
     mac: string
