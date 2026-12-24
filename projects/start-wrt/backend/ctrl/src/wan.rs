@@ -968,6 +968,7 @@ pub async fn dns_set<C: CtrlContext>(
     ctx: C,
     DeserializeStdin(req): DeserializeStdin<WanDnsSetRequest>,
 ) -> Result<(), Error> {
+    let _policy = crate::outbound::lock_live_policy(&ctx).await?;
     let mut retries = 4;
     loop {
         let arena = Arena::new();
@@ -1028,10 +1029,7 @@ pub async fn dns_set<C: CtrlContext>(
                     None,
                 );
                 if ctx.effectful() {
-                    // Re-read configs to regenerate SmartDNS with the updated state
-                    let smartdns_groups = dns::load_smartdns_groups(ctx.uci_root()).await?;
-                    dns::apply_smartdns_groups(smartdns_groups).await?;
-                    // Use reload_system() which restarts network + smartdns + firewall + dnsmasq
+                    dns::regenerate_smartdns(ctx.uci_root()).await?;
                     profiles::reload_system().await?;
                 }
                 return Ok(());

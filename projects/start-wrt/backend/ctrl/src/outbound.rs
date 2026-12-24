@@ -664,7 +664,7 @@ async fn protect(uci_root: &Path, gateway: &str) -> Result<(), Error> {
 async fn activate(uci_root: &Path, change: Change) -> Result<(), Error> {
     let saved = saved_vpn(uci_root).await?;
     reload_router_firewall(uci_root, saved.as_ref().map(|vpn| &*vpn.gateway)).await?;
-    dns::apply_smartdns_groups(dns::load_smartdns_groups(uci_root).await?).await?;
+    dns::regenerate_smartdns(uci_root).await?;
     // A retry of a saved gateway must still install its missing routes.
     if change == Change::Gateway || !router_rules_match(saved.as_ref()).await {
         profiles::reload_system_full().await?;

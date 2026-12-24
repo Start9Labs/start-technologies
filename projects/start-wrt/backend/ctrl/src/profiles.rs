@@ -1155,10 +1155,7 @@ pub async fn delete<C: CtrlContext>(
             }
             Ok(()) => {
                 if ctx.effectful() {
-                    // Regenerate SmartDNS config after UCI dump so the deleted
-                    // profile's group is removed.
-                    let smartdns_groups = dns::load_smartdns_groups(ctx.uci_root()).await?;
-                    dns::apply_smartdns_groups(smartdns_groups).await?;
+                    dns::regenerate_smartdns(ctx.uci_root()).await?;
 
                     // Bring down the WireGuard interface before reloading services.
                     // reload_system() alone won't tear down an active WireGuard tunnel.
@@ -1755,8 +1752,7 @@ async fn set_locked<C: CtrlContext>(
             Ok(()) => {
                 *unsaved_hold = None;
                 if ctx.effectful() {
-                    let smartdns_groups = dns::load_smartdns_groups(ctx.uci_root()).await?;
-                    dns::apply_smartdns_groups(smartdns_groups).await?;
+                    dns::regenerate_smartdns(ctx.uci_root()).await?;
 
                     if admin_ip_changed {
                         crate::lan::restart_network_services(restart_ifaces).await;
@@ -2123,10 +2119,7 @@ pub async fn create<C: CtrlContext>(
             }
             Ok(()) => {
                 if ctx.effectful() {
-                    // Regenerate SmartDNS config after UCI dump so it reflects
-                    // any dns_override on the new profile.
-                    let smartdns_groups = dns::load_smartdns_groups(ctx.uci_root()).await?;
-                    dns::apply_smartdns_groups(smartdns_groups).await?;
+                    dns::regenerate_smartdns(ctx.uci_root()).await?;
 
                     crate::dns_inject::ensure_hosts_file(&out.interface).await;
                     // Full network restart (not reload) so netifd re-runs IPv6

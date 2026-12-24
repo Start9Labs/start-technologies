@@ -9,7 +9,6 @@ use crate::adopt::OWNED_SMARTDNS_INIT;
 use crate::outbound::{self, SystemOutbound, DIRECT_WAN_MARK};
 use crate::prelude::*;
 use crate::profiles::{UciProfile, DEFAULT_WAN_ZONE};
-use crate::CtrlContext;
 
 /// A single DNS server entry with protocol info.
 /// `ssl: false` = plain UDP on port 53.
@@ -365,22 +364,9 @@ pub async fn load_smartdns_groups(uci_root: impl AsRef<Path>) -> Result<Vec<Smar
     Ok(collect_smartdns_groups(&cfgs))
 }
 
-/// Regenerate `/etc/smartdns/smartdns.conf` from current config state and restart SmartDNS.
-///
-/// Collects SmartDNS groups from the given configs (sync), then writes the
-/// config file and restarts the service (async). The `Configs` reference is
-/// NOT held across any `.await` point.
-pub async fn regenerate_smartdns(ctx: &impl CtrlContext, cfgs: &Configs<'_>) -> Result<(), Error> {
-    if !ctx.effectful() {
-        return Ok(());
-    }
-    let groups = collect_smartdns_groups(cfgs);
-    apply_smartdns_groups(groups).await
-}
-
-/// Writes the SmartDNS config and restarts the service.
-/// With no groups, removes the config and stops the service.
-pub async fn apply_smartdns_groups(groups: Vec<SmartDnsGroup>) -> Result<(), Error> {
+/// The caller holds the outbound policy lock.
+pub(crate) async fn regenerate_smartdns(uci_root: impl AsRef<Path>) -> Result<(), Error> {
+    let groups = load_smartdns_groups(uci_root).await?;
     apply_smartdns_conf(desired_smartdns_conf(&groups)).await
 }
 

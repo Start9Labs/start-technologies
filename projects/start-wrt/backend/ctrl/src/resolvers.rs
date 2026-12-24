@@ -23,7 +23,7 @@ struct Process {
 pub(crate) async fn replace(uci_root: &Path) -> Result<(), Error> {
     let proc = Path::new("/proc");
     let old = running(proc).await?;
-    dns::apply_smartdns_groups(dns::load_smartdns_groups(uci_root).await?).await?;
+    dns::regenerate_smartdns(uci_root).await?;
     crate::run_init_script(Path::new("/etc/init.d/dnsmasq"), "restart").await?;
     retired(proc, &old, RETIRE_TIMEOUT).await
 }
@@ -72,12 +72,21 @@ async fn running(proc: &Path) -> Result<BTreeSet<Process>, Error> {
     Ok(found)
 }
 
-/// Whether a command line names a configuration the profiles' resolvers run on. Its
-/// jail names the same file.
 fn is_resolver(cmdline: &[u8]) -> bool {
-    cmdline.split(|&b| b == 0).any(|arg| {
-        arg == dns::SMARTDNS_CONF_PATH.as_bytes() || arg.starts_with(b"/var/etc/dnsmasq.conf.")
-    })
+    let mut args = cmdline.split(|&b| b == 0);
+    let mut program = args.next().unwrap_or_default();
+    if program == b"/sbin/ujail" {
+        program = args
+            .by_ref()
+            .skip_while(|arg| *arg != b"--")
+            .nth(1)
+            .unwrap_or_default();
+    }
+    match program {
+        b"/usr/sbin/dnsmasq" => args.any(|arg| arg.starts_with(b"/var/etc/dnsmasq.conf.")),
+        b"/usr/sbin/smartdns" => args.any(|arg| arg == dns::SMARTDNS_CONF_PATH.as_bytes()),
+        _ => false,
+    }
 }
 
 /// Field 22 of `/proc/<pid>/stat`. The command in field 2 can contain spaces.
@@ -102,6 +111,18 @@ mod tests {
     }
 
     const GUEST: &str = "/usr/sbin/dnsmasq -C /var/etc/dnsmasq.conf.dns_guest -k";
+
+    #[test]
+    fn a_resolver_jail_counts_but_a_config_reader_does_not() {
+        let jailed = format!("/sbin/ujail -n dnsmasq -- {GUEST}").replace(' ', "\0");
+        assert!(is_resolver(jailed.as_bytes()));
+        assert!(!is_resolver(
+            b"/usr/bin/tail\0-f\0/etc/smartdns/smartdns.conf\0"
+        ));
+        assert!(!is_resolver(
+            b"/bin/sh\0-c\0copy\0/var/etc/dnsmasq.conf.dns_guest\0"
+        ));
+    }
 
     #[tokio::test]
     async fn a_resolver_replaced_after_its_init_command_is_waited_for() {
