@@ -140,10 +140,9 @@ pub(super) async fn wait_update_cleanup(
             continue;
         }
         if let std::task::Poll::Ready(result) = futures::poll!(&mut exit) {
-            let _ = request.result.send(Err(Error::new(
-                eyre!("{}", t!("control.force-stop-unavailable")),
-                ErrorKind::InvalidRequest,
-            )));
+            let _ = request
+                .result
+                .send(result.as_ref().map(|_| ()).map_err(Error::clone_output));
             return result.map(|_| None);
         }
         return Ok(Some(request));
@@ -387,7 +386,7 @@ mod tests {
                 .await
                 .unwrap_err()
                 .kind,
-            ErrorKind::InvalidRequest
+            ErrorKind::ServiceRuntime
         );
     }
 
