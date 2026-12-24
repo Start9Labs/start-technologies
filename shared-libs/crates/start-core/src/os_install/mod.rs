@@ -20,7 +20,9 @@ use crate::disk::mount::filesystem::efivarfs::EfiVarFs;
 use crate::disk::mount::filesystem::overlayfs::OverlayFs;
 use crate::disk::mount::filesystem::{MountType, ReadWrite};
 use crate::disk::mount::guard::{GenericMountGuard, MountGuard, TmpMountGuard};
-use crate::disk::util::{DiskInfo, PartitionTable, get_mount_disk, is_startos_pool_guid};
+use crate::disk::util::{
+    DiskInfo, PartitionTable, get_mount_disk, is_startos_pool_guid, parent_drive,
+};
 use crate::disk::{LIVE_MEDIUM_PATH, OsPartitionInfo};
 use crate::prelude::*;
 use crate::s9pk::merkle_archive::source::multi_cursor_file::MultiCursorFile;
@@ -149,9 +151,10 @@ enum DataDrivePlan {
     Attach(InternedString),
 }
 
-/// Every disk StartOS may be installed to or provision as a data drive.
-pub async fn installable_disks(os: &OsPartitionInfo) -> Result<Vec<DiskInfo>, Error> {
-    let mut disks = crate::disk::util::list_provisionable(os).await?;
+/// Setup omits the running OS partitions and their whole drive.
+async fn installable_disks() -> Result<Vec<DiskInfo>, Error> {
+    let os = OsPartitionInfo::from_fstab().await?;
+    let mut disks = crate::disk::util::list_provisionable(&os).await?;
     if let Some(live) = get_mount_disk(LIVE_MEDIUM_PATH).await? {
         disks.retain(|disk| disk.logicalname != live);
     }
@@ -160,8 +163,7 @@ pub async fn installable_disks(os: &OsPartitionInfo) -> Result<Vec<DiskInfo>, Er
 
 pub(crate) async fn setup_disk_inventory(ctx: &SetupContext) -> Result<Vec<DiskInfo>, Error> {
     ctx.inspect_disks(async {
-        let os = OsPartitionInfo::from_fstab().await.unwrap_or_default();
-        let mut disks = installable_disks(&os).await?;
+        let mut disks = installable_disks().await?;
         inspect_setup_pool_filesystems(&mut disks, probe_setup_package_data_fs).await;
         Ok(disks)
     })
@@ -770,16 +772,19 @@ async fn install_os_inner(
     }: InstallOsParams,
 ) -> Result<SetupInfo, Error> {
     let _access = ctx.disk_access.lock().await;
-    let disks = installable_disks(&Default::default()).await?;
-    let os_disk = os_drive
-        .as_deref()
-        .map(|requested| {
-            disks
-                .iter()
-                .find(|disk| disk.stable_path == requested)
-                .ok_or_else(|| unknown_disk(requested))
-        })
-        .transpose()?;
+    let disks = installable_disks().await?;
+    let os_disk = if let Some(requested) = os_drive.as_deref() {
+        let disk = disks
+            .iter()
+            .find(|disk| disk.stable_path == requested)
+            .ok_or_else(|| unknown_disk(requested))?;
+        if parent_drive(&disk.logicalname).await? != disk.logicalname {
+            return Err(unknown_disk(requested));
+        }
+        Some(disk)
+    } else {
+        None
+    };
     if let Some(dd) = &data_drive {
         if !is_listed(&disks, &dd.stable_path) {
             return Err(unknown_disk(&dd.stable_path));
