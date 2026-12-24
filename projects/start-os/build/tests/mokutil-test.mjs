@@ -296,9 +296,16 @@ for (const [namespace, name] of [
   ].map(name => ['util::mok::enrollment_tests', name]),
   ...[
     'native_setup_provenance_preserves_preexisting_subjects_across_reopen',
-    'native_failed_setup_submission_and_retry_do_not_adopt_unproved_subjects',
+    'native_failed_setup_submission_keeps_introduced_subjects_owned',
     'native_managed_writes_invalidate_setup_provenance_before_firmware_mutation',
   ].map(name => ['util::mok::setup::tests', name]),
+  ...[
+    'native_withdrawal_reopens_exact_subjects_and_hands_off_current_authentication',
+    'native_failed_withdrawal_retains_intent_and_retries_final_request_retirement',
+    'native_failed_handoff_recovers_before_submission_with_the_latest_password',
+    'native_reboot_and_unproved_requests_never_grant_withdrawal',
+    'native_invalid_withdrawal_state_blocks_managed_mutation_and_preserves_reset',
+  ].map(name => ['util::mok::withdrawal::tests', name]),
 ]) {
   test(`production ${name}`, { skip: !productionBinary }, t => {
     const f = fixture(t)

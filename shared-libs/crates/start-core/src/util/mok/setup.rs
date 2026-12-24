@@ -1,5 +1,5 @@
-//! Setup request coverage and confirmed introductions under the host MOK lease.
-//! Coverage alone never authorizes withdrawal. Unconfirmed submissions retain no provenance.
+//! Setup request coverage and introductions under the host MOK lease.
+//! Coverage alone never authorizes withdrawal. Other managed submissions clear introductions first.
 
 use std::path::{Path, PathBuf};
 
@@ -12,8 +12,10 @@ use crate::util::io::{delete_file, maybe_open_file, write_file_private_atomic};
 pub(crate) struct SetupRequest {
     certificates: [PathBuf; 2],
     introductions: PathBuf,
+    pub(super) withdrawal: PathBuf,
 }
 
+/// Subjects setup owned or observed absent before submission.
 /// Valid only within the recorded kernel boot and unchanged enrollment identity.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -35,7 +37,7 @@ pub(crate) async fn request_marker(path: &Path) -> Result<bool, Error> {
     }
 }
 
-async fn boot_id() -> Result<String, Error> {
+pub(super) async fn boot_id() -> Result<String, Error> {
     crate::util::io::read_file_to_string("/proc/sys/kernel/random/boot_id").await
 }
 
@@ -47,11 +49,12 @@ impl SetupRequest {
                 directory.join("enrollment-modules.der"),
             ],
             introductions: directory.join("introductions.json"),
+            withdrawal: directory.join("withdrawal.json"),
         }
     }
 
     pub(crate) async fn is_live(&self, request: &MokRequest) -> Result<bool, Error> {
-        let mut live = false;
+        let mut live = self.withdrawal_pending().await?;
         for path in &self.certificates {
             if request_marker(path).await? {
                 live |= request.import_pending(path).await?;
@@ -68,6 +71,7 @@ impl SetupRequest {
         modules: Option<&[u8]>,
         approval_code: Option<&'a str>,
     ) -> Result<&'a str, Error> {
+        self.require_no_withdrawal().await?;
         let code = approval_code.ok_or_else(|| {
             Error::new(
                 eyre!(t!("fde.enrollment.trusted-reenrollment")),
@@ -105,14 +109,14 @@ impl SetupRequest {
         Ok(code)
     }
 
-    async fn sync(&self) -> Result<(), Error> {
+    pub(super) async fn sync(&self) -> Result<(), Error> {
         if let Some(directory) = maybe_open_file(self.introductions.parent().unwrap()).await? {
             directory.sync_all().await?;
         }
         Ok(())
     }
 
-    /// Every managed firmware mutation invalidates proof before entering the native tool.
+    /// Other managed submissions invalidate proof before entering the native tool.
     pub(super) async fn invalidate_introductions(&self) -> Result<(), Error> {
         match tokio::fs::remove_file(&self.introductions).await {
             Ok(()) => self.sync().await,
@@ -130,7 +134,7 @@ impl SetupRequest {
             .map_err(|_| Error::new(eyre!(t!("error.invalid-request")), ErrorKind::Filesystem))
     }
 
-    /// Confirmed setup introductions still pending in this boot; unknown subjects stay unowned.
+    /// Setup introductions still pending in this boot; unknown subjects stay unowned.
     pub(crate) async fn owned_pending(&self, request: &MokRequest) -> Result<Vec<PathBuf>, Error> {
         let Some(proof) = self.read_introductions().await? else {
             return Ok(Vec::new());
@@ -154,6 +158,11 @@ impl SetupRequest {
     }
 
     pub(crate) async fn clear(&self) -> Result<(), Error> {
+        self.require_no_withdrawal().await?;
+        self.clear_coverage().await
+    }
+
+    pub(super) async fn clear_coverage(&self) -> Result<(), Error> {
         self.invalidate_introductions().await?;
         for path in self.certificates.iter().rev() {
             delete_file(path).await?;
@@ -163,26 +172,24 @@ impl SetupRequest {
 }
 
 impl MokRequest {
-    /// Records only introductions observed across this uninterrupted successful submission.
-    /// Missing proof after failure or restart never promotes pre-existing pending membership.
+    /// Records eligible subjects before firmware mutation, retaining ownership after interruption.
+    /// Pre-existing pending subjects without proof stay unowned.
     pub(crate) async fn submit_setup(
         &self,
         certificates: &[PathBuf],
         hash: &str,
     ) -> Result<(), Error> {
+        self.setup().require_no_withdrawal().await?;
         let setup = self.setup();
+        let (hash_file, _cleanup) = self.prepare_submission(hash).await?;
         let boot_id = boot_id().await?;
-        let mut eligible = setup.owned_pending(self).await?;
+        let owned = setup.owned_pending(self).await?;
         let image = tokio::fs::read(&setup.certificates[0]).await?;
-        for path in &setup.certificates {
-            if request_marker(path).await? && !self.import_pending(path).await? {
-                eligible.push(path.clone());
-            }
-        }
-        self.submit(certificates, hash).await?;
         let mut introduced = Vec::new();
-        for path in eligible {
-            if self.import_pending(&path).await? {
+        for path in &setup.certificates {
+            if request_marker(path).await?
+                && (owned.contains(path) || !self.import_pending(path).await?)
+            {
                 introduced.push(tokio::fs::read(path).await?);
             }
         }
@@ -196,7 +203,8 @@ impl MokRequest {
             serde_json::to_vec(&proof).with_kind(ErrorKind::Serialization)?,
         )
         .await?;
-        setup.sync().await
+        setup.sync().await?;
+        self.import_certificates(certificates, &hash_file).await
     }
 }
 
@@ -304,7 +312,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires the native mokutil component fixture"]
-    async fn native_failed_setup_submission_and_retry_do_not_adopt_unproved_subjects() {
+    async fn native_failed_setup_submission_keeps_introduced_subjects_owned() {
         let (root, request, hash) = native_fixture().await;
         let auth = root.join("efivars/MokAuth-605dab50-e046-4300-abb6-3dd810dd8b23");
         std::fs::remove_file(&auth).unwrap();
@@ -321,29 +329,48 @@ mod tests {
                 .await
                 .unwrap()
         );
-        assert!(
-            request
-                .setup()
-                .owned_pending(&request)
-                .await
-                .unwrap()
-                .is_empty()
+        let introduced = vec![request.setup.certificates[0].clone()];
+        assert_eq!(
+            request.setup().owned_pending(&request).await.unwrap(),
+            introduced
         );
-        assert!(!request.setup.introductions.exists());
         drop(request);
         let request = MokRequest::in_fixture(&root).await.unwrap();
         std::fs::remove_dir(&auth).unwrap();
+        assert_eq!(
+            request.setup().owned_pending(&request).await.unwrap(),
+            introduced
+        );
+        request.withdraw_setup(&hash).await.unwrap();
+        assert!(
+            !request
+                .import_pending(&root.join("other.der"))
+                .await
+                .unwrap()
+        );
+        assert!(
+            request
+                .import_pending(&root.join("certificate.der"))
+                .await
+                .unwrap()
+        );
+        request
+            .setup()
+            .reserve(
+                &request,
+                &std::fs::read(root.join("other.der")).unwrap(),
+                Some(&std::fs::read(root.join("certificate.der")).unwrap()),
+                Some("approval"),
+            )
+            .await
+            .unwrap();
         request
             .submit_setup(&[root.join("other.der")], &hash)
             .await
             .unwrap();
-        assert!(
-            request
-                .setup()
-                .owned_pending(&request)
-                .await
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            request.setup().owned_pending(&request).await.unwrap(),
+            introduced
         );
         request.setup.invalidate_introductions().await.unwrap();
         assert!(

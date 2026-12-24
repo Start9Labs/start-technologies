@@ -8,6 +8,7 @@ use crate::util::io::{maybe_open_file, write_file_private_atomic};
 use crate::util::{FileLock, GeneralBoxedGuard, Invoke, new_guid};
 
 mod setup;
+mod withdrawal;
 pub(crate) use setup::request_marker;
 
 pub const DKMS_MOK_KEY: &str = "/var/lib/dkms/mok.key";
@@ -180,16 +181,18 @@ impl MokRequest {
     }
 
     async fn require_enrollment_support(&self) -> Result<(), Error> {
+        self.require_support(&["--refresh-import-auth", "--test-import"])
+            .await
+    }
+
+    async fn require_support(&self, operations: &[&str]) -> Result<(), Error> {
         let help = self
             .command()?
             .arg("--help")
             .invoke(ErrorKind::Bios)
             .await?;
         let help = String::from_utf8_lossy(&help);
-        if !["--refresh-import-auth", "--test-import"]
-            .iter()
-            .all(|operation| help.contains(operation))
-        {
+        if !operations.iter().all(|operation| help.contains(operation)) {
             return Err(Error::new(
                 eyre!("{}", t!("util.mok.unsupported-auth-refresh")),
                 ErrorKind::Bios,
@@ -226,23 +229,59 @@ impl MokRequest {
     /// Appends certificates and refreshes the shared native request authentication.
     /// A failed firmware write requires retry; pending membership does not confirm authentication.
     pub(crate) async fn submit(&self, certificates: &[PathBuf], hash: &str) -> Result<(), Error> {
-        self.require_enrollment_support().await?;
-        let (hash_file, _cleanup) = password_hash_file(Path::new("/run"), hash).await?;
+        let (hash_file, _cleanup) = self.prepare_submission(hash).await?;
+        self.finish_setup_withdrawal(&hash_file).await?;
         self.setup.invalidate_introductions().await?;
+        self.import_certificates(certificates, &hash_file).await
+    }
+
+    async fn prepare_submission(&self, hash: &str) -> Result<(PathBuf, GeneralBoxedGuard), Error> {
+        self.require_enrollment_support().await?;
+        password_hash_file(Path::new("/run"), hash).await
+    }
+
+    /// The caller durably replaces or clears setup introductions before firmware mutation.
+    async fn import_certificates(
+        &self,
+        certificates: &[PathBuf],
+        hash_file: &Path,
+    ) -> Result<(), Error> {
         self.command()?
             .arg("--import")
             .args(certificates)
             .arg("--hash-file")
-            .arg(&hash_file)
+            .arg(hash_file)
             .invoke(ErrorKind::Bios)
             .await?;
-        self.command()?
-            .arg("--refresh-import-auth")
-            .arg("--hash-file")
-            .arg(&hash_file)
-            .invoke(ErrorKind::Bios)
-            .await?;
+        if !self.refresh_import_authentication(hash_file).await? {
+            return Err(Error::new(
+                eyre!(t!("util.mok.invalid-status")),
+                ErrorKind::Bios,
+            ));
+        }
         Ok(())
+    }
+
+    async fn refresh_import_authentication(&self, hash_file: &Path) -> Result<bool, Error> {
+        let output = self
+            .command()?
+            .args(["--refresh-import-auth", "--hash-file"])
+            .arg(hash_file)
+            .kill_on_drop(true)
+            .output()
+            .await?;
+        if output.stdout.is_empty() && output.stderr.is_empty() {
+            match output.status.code() {
+                Some(0) => return Ok(true),
+                Some(1) => return Ok(false),
+                _ => {}
+            }
+        }
+        super::check_command_output(output, ErrorKind::Bios, "mokutil --refresh-import-auth")?;
+        Err(Error::new(
+            eyre!(t!("util.mok.invalid-status")),
+            ErrorKind::Bios,
+        ))
     }
 }
 
@@ -252,24 +291,33 @@ impl MokRequest {
 /// Unset or locked credentials leave enrollment unchanged.
 /// The caller must retry after writing the start9 password.
 pub async fn enroll_mok(root: &Path) -> Result<bool, Error> {
-    let mok_pub = &root.join(DKMS_MOK_PUB.trim_start_matches('/'));
-    tracing::info!("enroll_mok: checking EFI and mok_pub={}", mok_pub.display());
+    tracing::info!("enroll_mok: checking EFI");
     if tokio::fs::metadata("/sys/firmware/efi").await.is_err() {
         tracing::info!("enroll_mok: no EFI, skipping");
         return Ok(false);
+    }
+    let request = MokRequest::acquire().await?;
+    enroll_dkms(root, &request).await
+}
+
+async fn enroll_dkms(root: &Path, request: &MokRequest) -> Result<bool, Error> {
+    let mok_pub = &root.join(DKMS_MOK_PUB.trim_start_matches('/'));
+    if request.setup().withdrawal_pending().await? {
+        let Some(hash) = crate::auth::start9_password_hash(root).await? else {
+            return Ok(false);
+        };
+        request.resume_setup_withdrawal(&hash).await?;
     }
     if maybe_open_file(mok_pub).await?.is_none() {
         tracing::info!("enroll_mok: mok_pub not found, skipping");
         return Ok(false);
     }
-
-    let request = MokRequest::acquire().await?;
     if enrollment_status(mok_pub).await? == MokEnrollment::Enrolled {
         tracing::info!("enroll_mok: already enrolled, skipping");
         return Ok(false);
     }
 
-    if request.setup().is_live(&request).await? {
+    if request.setup().is_live(request).await? {
         return Ok(false);
     }
 
