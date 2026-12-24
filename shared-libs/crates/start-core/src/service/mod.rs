@@ -167,34 +167,34 @@ impl ServiceRef {
         Arc::downgrade(&self.0)
     }
 
-    /// Stops the main chain through the actor, which owns run state: marks the status
-    /// Updating and waits for the actor to report the stop. `init()` maps Updating back
-    /// to the recorded run state, so the replacement service — or the old one after a
-    /// crash — comes back the way it was.
-    pub async fn quiesce(&self) -> Result<(), Error> {
-        let id = &self.seed.id;
-        let db = &self.seed.ctx.db;
+    /// Requests update shutdown while retaining the recorded run intent.
+    pub async fn quiesce(&self) -> Result<BoxFuture<'static, Result<(), Error>>, Error> {
+        let id = self.seed.id.clone();
+        let db = self.seed.ctx.db.clone();
         db.mutate(|db| {
             db.as_public_mut()
                 .as_package_data_mut()
-                .as_idx_mut(id)
-                .or_not_found(id)?
+                .as_idx_mut(&id)
+                .or_not_found(&id)?
                 .as_status_info_mut()
                 .as_desired_mut()
                 .map_mutate(|s| Ok(s.updating()))
         })
         .await
         .result?;
-        let mut watch = db
-            .watch(
-                format!("/public/packageData/{id}/statusInfo")
-                    .parse()
-                    .unwrap(),
-            )
-            .await
-            .typed::<StatusInfo>();
-        watch.wait_for(|s| s.started.is_none()).await?;
-        Ok(())
+        Ok(async move {
+            let mut watch = db
+                .watch(
+                    format!("/public/packageData/{id}/statusInfo")
+                        .parse()
+                        .unwrap(),
+                )
+                .await
+                .typed::<StatusInfo>();
+            watch.wait_for(|s| s.started.is_none()).await?;
+            Ok(())
+        }
+        .boxed())
     }
 
     pub async fn uninstall(
@@ -438,6 +438,24 @@ impl Service {
             })
             .await
             .result?;
+        let service =
+            Self::prepare(ctx, s9pk, Arc::new(SyncMutex::new(None)), init_progress).await?;
+        let service = Self::initialize(service, event_id, init_kind, recovery_source).await?;
+        service
+            .seed
+            .persistent_container
+            .state
+            .send_modify(|state| state.rt_initialized = true);
+        Ok(service)
+    }
+
+    async fn prepare(
+        ctx: RpcContext,
+        s9pk: S9pk,
+        backup_phase: Arc<SyncMutex<Option<crate::progress::PhaseProgressTrackerHandle>>>,
+        init_progress: Option<crate::progress::PhaseProgressTrackerHandle>,
+    ) -> Result<ServiceRef, Error> {
+        let id = s9pk.as_manifest().id.clone();
         let persistent_container = PersistentContainer::new(&ctx, s9pk).await?;
         let required =
             effects::dependency::required_base_dependencies(&persistent_container.s9pk).await?;
@@ -452,12 +470,20 @@ impl Service {
             })
             .await
             .result?;
-        let service = Self::from_container(
+        Ok(Self::from_container(
             ctx,
             persistent_container,
-            Arc::new(SyncMutex::new(None)),
+            backup_phase,
             init_progress,
-        );
+        ))
+    }
+
+    async fn initialize(
+        service: ServiceRef,
+        event_id: Guid,
+        init_kind: Option<InitKind>,
+        recovery_source: Option<impl GenericMountGuard>,
+    ) -> Result<ServiceRef, Error> {
         let recovery_guard = if let Some(recovery_source) = &recovery_source {
             service.shared_volume_mounts().lock().await.block();
             Some(
@@ -483,11 +509,28 @@ impl Service {
             recovery_source.unmount().await?;
             service.shared_volume_mounts().lock().await.allow();
         }
+        Ok(service)
+    }
+
+    /// Preserves desired state and pending backup ownership across runtime replacement.
+    async fn recover_stopped(
+        ctx: RpcContext,
+        s9pk: S9pk,
+        backup: Option<transition::backup::PendingBackup>,
+        backup_phase: Arc<SyncMutex<Option<crate::progress::PhaseProgressTrackerHandle>>>,
+    ) -> Result<ServiceRef, Error> {
+        let service = Self::prepare(ctx, s9pk, backup_phase, None).await?;
+        service.seed.backup.replace(backup);
+        let service = Self::initialize(service, Guid::new(), None, None::<MountGuard>).await?;
+        service.seed.persistent_container.set_forcing_stop(true);
         service
             .seed
             .persistent_container
             .state
-            .send_modify(|state| state.rt_initialized = true);
+            .send_modify(|state| {
+                state.stop_rpc_completed = true;
+                state.rt_initialized = true;
+            });
         Ok(service)
     }
 

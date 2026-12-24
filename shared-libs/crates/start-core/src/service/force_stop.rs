@@ -1,7 +1,69 @@
 use std::future::Future;
 use std::time::Duration;
 
+use tokio::sync::{Mutex, mpsc, oneshot};
+
 use crate::prelude::*;
+
+pub(super) fn validate_request(
+    status: &crate::status::StatusInfo,
+    deadline: chrono::DateTime<chrono::Utc>,
+) -> Result<(), Error> {
+    ensure_code!(
+        status.can_force_stop(deadline, chrono::Utc::now()),
+        ErrorKind::InvalidRequest,
+        "{}",
+        t!("control.force-stop-unavailable")
+    );
+    Ok(())
+}
+
+pub(super) struct RecoveryRequest {
+    pub deadline: chrono::DateTime<chrono::Utc>,
+    pub result: oneshot::Sender<Result<(), Error>>,
+}
+
+pub(super) struct RecoveryRequests {
+    sender: mpsc::Sender<RecoveryRequest>,
+    receiver: Mutex<mpsc::Receiver<RecoveryRequest>>,
+}
+
+impl Default for RecoveryRequests {
+    fn default() -> Self {
+        let (sender, receiver) = mpsc::channel(1);
+        Self {
+            sender,
+            receiver: Mutex::new(receiver),
+        }
+    }
+}
+
+impl RecoveryRequests {
+    pub fn request(
+        &self,
+        deadline: chrono::DateTime<chrono::Utc>,
+    ) -> Result<oneshot::Receiver<Result<(), Error>>, Error> {
+        let (result, response) = oneshot::channel();
+        self.sender
+            .try_send(RecoveryRequest { deadline, result })
+            .map_err(|_| {
+                Error::new(
+                    eyre!("{}", t!("control.force-stop-in-progress")),
+                    ErrorKind::InvalidRequest,
+                )
+            })?;
+        Ok(response)
+    }
+
+    pub async fn next(&self) -> RecoveryRequest {
+        self.receiver
+            .lock()
+            .await
+            .recv()
+            .await
+            .expect("recovery sender remains owned")
+    }
+}
 
 pub(super) trait ForceStopTarget {
     fn kill_subcontainers(&mut self) -> impl Future<Output = Result<(), Error>> + Send;

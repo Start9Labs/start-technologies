@@ -28,6 +28,7 @@ use crate::progress::{FullProgressTracker, PhaseProgressTrackerHandle, ProgressT
 use crate::s9pk::S9pk;
 use crate::s9pk::manifest::{Manifest, PackageId};
 use crate::s9pk::merkle_archive::source::{DynFileSource, FileSource};
+use crate::service::force_stop::RecoveryRequests;
 use crate::service::rpc::{ExitParams, InitKind};
 use crate::service::{LoadDisposition, Service, ServiceRef, get_data_version};
 use crate::sign::commitment::merkle_archive::MerkleArchiveCommitment;
@@ -89,7 +90,11 @@ impl super::force_stop::ForceStopTarget for ServiceForceStop<'_> {
     }
 
     async fn replace_stopped(&mut self) -> Result<(), Error> {
-        self.service.take().unwrap().hard_shutdown().await?;
+        let outgoing = self.service.take().unwrap();
+        let s9pk = outgoing.seed.persistent_container.s9pk.clone();
+        let backup = outgoing.seed.backup.replace(None);
+        let backup_phase = outgoing.seed.backup_phase.clone();
+        outgoing.hard_shutdown().await?;
         self.ctx
             .db
             .mutate(|db| {
@@ -102,7 +107,113 @@ impl super::force_stop::ForceStopTarget for ServiceForceStop<'_> {
             })
             .await
             .result?;
-        ServiceMap::reload_locked(self.ctx, self.id, LoadDisposition::Retry, self.service).await
+        let result = Service::recover_stopped(self.ctx.clone(), s9pk, backup, backup_phase)
+            .await
+            .map(Some);
+        ServiceMap::store_loaded(self.ctx, self.id, self.service, result).await
+    }
+}
+
+#[derive(Default)]
+struct ServiceEntry {
+    service: Arc<RwLock<Option<ServiceRef>>>,
+    /// Delivery remains available while an operation owns the service slot.
+    recovery: RecoveryRequests,
+}
+
+impl ServiceEntry {
+    /// Waiting work must not retain the replaceable runtime.
+    async fn while_recoverable<T>(
+        &self,
+        ctx: &RpcContext,
+        id: &PackageId,
+        mut service: OwnedRwLockWriteGuard<Option<ServiceRef>>,
+        operation: impl Future<Output = Result<T, Error>>,
+    ) -> Result<(OwnedRwLockWriteGuard<Option<ServiceRef>>, T), Error> {
+        tokio::pin!(operation);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut operation => return Ok((service, result?)),
+                request = self.recovery.next() => {
+                    let ctx = ctx.clone();
+                    let id = id.clone();
+                    service = crate::util::future::complete_on_cancel(async move {
+                        let result = Self::recover_request(&ctx, &id, &mut service, request.deadline).await;
+                        let _ = request.result.send(result);
+                        Ok(service)
+                    }).await?;
+                }
+            }
+        }
+    }
+
+    async fn recover_request(
+        ctx: &RpcContext,
+        id: &PackageId,
+        service: &mut Option<ServiceRef>,
+        deadline: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), Error> {
+        let container = &service.as_ref().or_not_found(id)?.seed.persistent_container;
+        let forcing_stop = &container.forcing_stop;
+        ctx.db
+            .mutate(|db| {
+                let status = db
+                    .as_public()
+                    .as_package_data()
+                    .as_idx(id)
+                    .or_not_found(id)?
+                    .as_status_info()
+                    .de()?;
+                super::force_stop::validate_request(&status, deadline)?;
+                forcing_stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            })
+            .await
+            .result?;
+        container.state.send_modify(|_| {});
+        let result =
+            super::force_stop::force_stop(&mut ServiceForceStop { ctx, id, service }).await;
+        if let Some(service) = service.as_ref() {
+            service.seed.persistent_container.set_forcing_stop(false);
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn recovery_requests_reach_the_owner_holding_the_service_slot() {
+        let entry = ServiceEntry::default();
+        let slot = entry.service.clone().write_owned().await;
+        let deadline = chrono::Utc::now();
+        let response = entry.recovery.request(deadline).unwrap();
+        let request = entry.recovery.next().await;
+        assert_eq!(request.deadline, deadline);
+        assert!(entry.service.try_write().is_err());
+        request.result.send(Ok(())).unwrap();
+        response.await.unwrap().unwrap();
+        drop(slot);
+        assert!(entry.service.try_write().is_ok());
+    }
+
+    #[tokio::test]
+    async fn recovery_queue_is_bounded_and_retains_the_original_request() {
+        let entry = ServiceEntry::default();
+        let deadline = chrono::Utc::now();
+        let response = entry.recovery.request(deadline).unwrap();
+        assert_eq!(
+            entry.recovery.request(deadline).unwrap_err().kind,
+            ErrorKind::InvalidRequest
+        );
+        let request = entry.recovery.next().await;
+        assert_eq!(request.deadline, deadline);
+        request.result.send(Ok(())).unwrap();
+        response.await.unwrap().unwrap();
+        assert!(entry.recovery.request(deadline).is_ok());
     }
 }
 
@@ -174,29 +285,29 @@ fn uninit_target(data_ver: &str, prev: &Manifest, next: &Manifest) -> Result<Exi
 }
 
 #[derive(Default)]
-pub struct ServiceMap(SyncMutex<OrdMap<PackageId, Arc<RwLock<Option<ServiceRef>>>>>);
+pub struct ServiceMap(SyncMutex<OrdMap<PackageId, Arc<ServiceEntry>>>);
 impl ServiceMap {
-    fn entry(&self, id: &PackageId) -> Arc<RwLock<Option<ServiceRef>>> {
+    fn entry(&self, id: &PackageId) -> Arc<ServiceEntry> {
         self.0.mutate(|lock| {
             lock.entry(id.clone())
-                .or_insert_with(|| Arc::new(RwLock::new(None)))
+                .or_insert_with(|| Arc::new(ServiceEntry::default()))
                 .clone()
         })
     }
 
     #[instrument(skip_all)]
     pub fn try_get(&self, id: &PackageId) -> Option<OwnedRwLockReadGuard<Option<ServiceRef>>> {
-        self.entry(id).try_read_owned().ok()
+        self.entry(id).service.clone().try_read_owned().ok()
     }
 
     #[instrument(skip_all)]
     pub async fn get(&self, id: &PackageId) -> OwnedRwLockReadGuard<Option<ServiceRef>> {
-        self.entry(id).read_owned().await
+        self.entry(id).service.clone().read_owned().await
     }
 
     #[instrument(skip_all)]
     pub async fn get_mut(&self, id: &PackageId) -> OwnedRwLockWriteGuard<Option<ServiceRef>> {
-        self.entry(id).write_owned().await
+        self.entry(id).service.clone().write_owned().await
     }
 
     #[instrument(skip_all)]
@@ -237,7 +348,17 @@ impl ServiceMap {
         disposition: LoadDisposition,
         service: &mut Option<ServiceRef>,
     ) -> Result<(), Error> {
-        match Service::load(ctx, id, disposition).await {
+        let result = Service::load(ctx, id, disposition).await;
+        Self::store_loaded(ctx, id, service, result).await
+    }
+
+    async fn store_loaded(
+        ctx: &RpcContext,
+        id: &PackageId,
+        service: &mut Option<ServiceRef>,
+        result: Result<Option<ServiceRef>, Error>,
+    ) -> Result<(), Error> {
+        match result {
             Ok(s) => {
                 ctx.db
                     .mutate(|db| {
@@ -248,7 +369,7 @@ impl ServiceMap {
                     })
                     .await
                     .result?;
-                *service = s.into();
+                *service = s;
             }
             Err(e) => {
                 tracing::error!("Error loading service: {e}");
@@ -278,47 +399,28 @@ impl ServiceMap {
         id: &PackageId,
         deadline: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), Error> {
-        let mut service = self.get_mut(id).await;
-        let forcing_stop = &service
-            .as_ref()
-            .or_not_found(id)?
-            .seed
-            .persistent_container
-            .forcing_stop;
-        ctx.db
-            .mutate(|db| {
-                let status = db
-                    .as_public()
-                    .as_package_data()
-                    .as_idx(id)
-                    .or_not_found(id)?
-                    .as_status_info()
-                    .de()?;
-                ensure_code!(
-                    status.can_force_stop(deadline, chrono::Utc::now()),
-                    ErrorKind::InvalidRequest,
-                    "{}",
-                    t!("control.force-stop-unavailable")
-                );
-                forcing_stop.store(true, std::sync::atomic::Ordering::SeqCst);
-                Ok(())
-            })
+        let status = ctx
+            .db
+            .peek()
             .await
-            .result?;
-        let res = super::force_stop::force_stop(&mut ServiceForceStop {
-            ctx,
-            id,
-            service: &mut service,
-        })
-        .await;
-        if let Some(service) = service.as_ref() {
-            service
-                .seed
-                .persistent_container
-                .forcing_stop
-                .store(false, std::sync::atomic::Ordering::SeqCst);
+            .as_public()
+            .as_package_data()
+            .as_idx(id)
+            .or_not_found(id)?
+            .as_status_info()
+            .de()?;
+        super::force_stop::validate_request(&status, deadline)?;
+        let entry = self.entry(id);
+        let response = entry.recovery.request(deadline)?;
+        let response = async move { response.await.with_kind(ErrorKind::Cancelled)? };
+        tokio::pin!(response);
+        tokio::select! {
+            biased;
+            result = &mut response => result,
+            service = entry.service.clone().write_owned() => {
+                entry.while_recoverable(ctx, id, service, response).await.map(|_| ())
+            }
         }
-        res
     }
 
     #[instrument(skip_all)]
@@ -362,7 +464,8 @@ impl ServiceMap {
             ));
         }
         let developer_key = s9pk.as_archive().signer();
-        let mut service = self.get_mut(&id).await;
+        let entry = self.entry(&id);
+        let service = entry.service.clone().write_owned().await;
         if recovery_source.is_some() && service.is_some() {
             return Err(Error::new(
                 eyre!("{}", t!("backup.restore.package-installed", id = &*id)),
@@ -470,8 +573,8 @@ impl ServiceMap {
             .await?;
 
         Ok(async move {
-            let sync_progress_task = reload_guard
-                .handle(async {
+            let (mut service, sync_progress_task) = reload_guard
+                .handle(entry.while_recoverable(&ctx, &id, service, async {
                     let download_path = s9pk_download_path(&commitment);
 
                     let deref_id = id.clone();
@@ -522,32 +625,38 @@ impl ServiceMap {
                     unpack_progress.complete();
 
                     Ok::<_, Error>(sync_progress_task)
-                })
+                }))
                 .await?;
             Ok(reload_guard
                 .handle_last(async move {
                     finalization_progress.start();
                     let s9pk = S9pk::open(&installed_path, Some(&id)).await?;
                     let mut data_version = get_data_version(&id).await?;
-                    let prev = if let Some(service) = service.take() {
-                        // Snapshot the quiesced tree: the rollback point should be the state
-                        // the user had when they pressed update.
-                        service.quiesce().await?;
+                    let prev = if let Some(outgoing) = service.as_ref() {
+                        let stopped = outgoing.quiesce().await?;
+                        (service, ()) =
+                            entry.while_recoverable(&ctx, &id, service, stopped).await?;
                         crate::volume::InstallBackup::of(&id).snapshot().await?;
+                        let outgoing = service.take().unwrap();
                         // A `.const()` re-run can move the data version while the container comes down.
                         data_version = get_data_version(&id).await?;
                         let uninit = if let Some(ref data_ver) = data_version {
                             uninit_target(
                                 data_ver,
-                                service.seed.persistent_container.s9pk.as_manifest(),
+                                outgoing.seed.persistent_container.s9pk.as_manifest(),
                                 s9pk.as_manifest(),
                             )?
                         } else {
                             ExitParams::target_version(
-                                &*service.seed.persistent_container.s9pk.as_manifest().version,
+                                &*outgoing
+                                    .seed
+                                    .persistent_container
+                                    .s9pk
+                                    .as_manifest()
+                                    .version,
                             )
                         };
-                        let cleanup = service.uninstall(uninit, false).await?;
+                        let cleanup = outgoing.uninstall(uninit, false).await?;
                         Some(cleanup)
                     } else {
                         crate::volume::InstallBackup::of(&id).snapshot().await?;
@@ -662,7 +771,7 @@ impl ServiceMap {
             for (id, service) in lock.iter() {
                 let (id, service) = (id.clone(), service.clone());
                 futs.push(async move {
-                    if let Some(service) = service.write_owned().await.take() {
+                    if let Some(service) = service.service.clone().write_owned().await.take() {
                         service.shutdown(None).await.with_ctx(|e| (e.kind, &id))?
                     }
                     Ok::<_, Error>(())

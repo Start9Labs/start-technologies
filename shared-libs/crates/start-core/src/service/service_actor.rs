@@ -21,10 +21,8 @@ impl Actor for ServiceActor {
     fn init(&mut self, jobs: &BackgroundJobQueue) {
         let seed = self.0.clone();
         let mut state = seed.persistent_container.state.subscribe();
-        let initialized = async move { state.wait_for(|s| s.rt_initialized).await.map(|_| ()) };
-
         jobs.add_job(async move {
-            if initialized.await.is_err() {
+            if state.wait_for(|s| s.rt_initialized).await.is_err() {
                 return;
             }
             let mut watch = seed
@@ -36,11 +34,15 @@ impl Actor for ServiceActor {
             let mut transition: Option<Transition> = None;
 
             loop {
+                state.borrow_and_update();
                 let res = service_actor_loop(&mut watch, &seed, &mut transition).await;
                 let wait = async {
                     if let Err(e) = async {
                         res?;
-                        watch.changed().await?;
+                        tokio::select! {
+                            result = watch.changed() => { result?; }
+                            result = state.changed() => { result.with_kind(ErrorKind::Cancelled)?; }
+                        }
                         Ok::<_, Error>(())
                     }
                     .await
@@ -121,7 +123,14 @@ async fn service_actor_loop<'a>(
             .await
             .result?;
     }
-    let kind = required_transition(&entry, &seed.id, transition.as_ref().map(|task| task.kind))?;
+    let kind = required_transition(
+        &entry,
+        &seed.id,
+        transition.as_ref().map(|task| task.kind),
+        seed.persistent_container
+            .forcing_stop
+            .load(std::sync::atomic::Ordering::SeqCst),
+    )?;
     let task = transition.take().filter(|task| Some(task.kind) == kind);
     *transition = task.or_else(|| match kind {
         Some(TransitionKind::Starting) => Some(seed.start()),
@@ -136,6 +145,7 @@ fn required_transition(
     entry: &Model<PackageDataEntry>,
     id: &PackageId,
     current: Option<TransitionKind>,
+    forcing_stop: bool,
 ) -> Result<Option<TransitionKind>, Error> {
     if current.is_some() {
         return Ok(current);
@@ -148,7 +158,7 @@ fn required_transition(
         return Ok(Some(TransitionKind::Stopping));
     }
 
-    Ok(match status {
+    Ok((match status {
         StatusInfo {
             desired: DesiredStatus::Running | DesiredStatus::Restarting { .. },
             started: None,
@@ -170,6 +180,7 @@ fn required_transition(
         } => Some(TransitionKind::BackingUp),
         _ => None,
     })
+    .filter(|kind| !forcing_stop || *kind == TransitionKind::Stopping))
 }
 
 #[cfg(test)]
@@ -180,6 +191,53 @@ mod tests {
     use crate::db::model::package::{TaskEntry, TaskSeverity};
     use crate::service::action::update_tasks;
     use crate::service::start_stop::StartStop;
+
+    fn required_transition(
+        entry: &Model<PackageDataEntry>,
+        id: &PackageId,
+        current: Option<TransitionKind>,
+    ) -> Result<Option<TransitionKind>, Error> {
+        super::required_transition(entry, id, current, false)
+    }
+
+    #[test]
+    fn recovery_fence_holds_restart_and_backup_until_release() {
+        let id = "service".parse().unwrap();
+        for (desired, expected) in [
+            (
+                DesiredStatus::Restarting {
+                    restart_again: false,
+                },
+                TransitionKind::Starting,
+            ),
+            (
+                DesiredStatus::BackingUp {
+                    on_complete: StartStop::Start,
+                },
+                TransitionKind::BackingUp,
+            ),
+        ] {
+            let stopped = entry(desired, false);
+            assert_eq!(
+                super::required_transition(&stopped, &id, None, true).unwrap(),
+                None
+            );
+            assert_eq!(
+                super::required_transition(&stopped, &id, None, false).unwrap(),
+                Some(expected)
+            );
+            let running = entry(desired, true);
+            assert_eq!(
+                super::required_transition(&running, &id, None, true).unwrap(),
+                Some(TransitionKind::Stopping)
+            );
+            assert_eq!(
+                super::required_transition(&running, &id, Some(TransitionKind::Stopping), true)
+                    .unwrap(),
+                Some(TransitionKind::Stopping)
+            );
+        }
+    }
 
     fn entry(desired: DesiredStatus, started: bool) -> Model<PackageDataEntry> {
         Model::from(

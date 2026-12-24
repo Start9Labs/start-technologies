@@ -554,6 +554,12 @@ impl PersistentContainer {
         errors.into_result()
     }
 
+    pub(super) fn set_forcing_stop(&self, forcing: bool) {
+        self.forcing_stop
+            .store(forcing, std::sync::atomic::Ordering::SeqCst);
+        self.state.send_modify(|_| {});
+    }
+
     pub(super) async fn force_stop(&self) -> Result<(), Error> {
         super::effects::subcontainer::kill_all(self).await
     }
