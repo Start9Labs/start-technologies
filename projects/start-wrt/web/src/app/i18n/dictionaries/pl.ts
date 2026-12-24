@@ -488,7 +488,6 @@ export default {
   531: 'IPv6 nie może zostać zarezerwowane — reguła podąża za bieżącym adresem IPv6 urządzenia',
   533: 'Nie można wyłączyć: reguły opublikowanych portów używają adresów IPv6 urządzeń',
   534: 'Automatyczne',
-  535: 'Otwierane przez zaufane urządzenia samodzielnie za pomocą UPnP lub PCP. Te przekierowania odnawiają się automatycznie i wygasają, gdy urządzenie przestaje ich używać.',
   536: 'Port publiczny',
   537: 'Wygasa',
   538: 'Zezwól na automatyczne przekierowanie portów',

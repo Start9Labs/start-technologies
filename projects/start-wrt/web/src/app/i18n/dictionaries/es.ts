@@ -488,7 +488,6 @@ export default {
   531: 'IPv6 no se puede reservar — la regla sigue la dirección IPv6 actual del dispositivo',
   533: 'No se puede desactivar: las reglas de puertos publicados usan direcciones IPv6 de dispositivos',
   534: 'Automático',
-  535: 'Abiertos por los propios dispositivos de confianza mediante UPnP o PCP. Estos reenvíos se renuevan automáticamente y caducan cuando el dispositivo deja de usarlos.',
   536: 'Puerto público',
   537: 'Caduca',
   538: 'Permitir el reenvío automático de puertos',
