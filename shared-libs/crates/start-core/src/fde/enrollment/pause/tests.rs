@@ -10,7 +10,10 @@ use crate::util::serde::Pem;
 const OLD: &str = "fixture-old";
 const CURRENT: &str = "  current password\n";
 
-async fn enrollment(db: &TypedPatchDb<Database>, certificate: Option<&Path>) -> Enrollment {
+pub(super) async fn enrollment(
+    db: &TypedPatchDb<Database>,
+    certificate: Option<&Path>,
+) -> Enrollment {
     let account = AccountInfo::load(&db.peek().await).unwrap();
     let enrollment = Enrollment {
         image_key: Pem(account.root_ca_key),
@@ -41,7 +44,7 @@ async fn enrollment(db: &TypedPatchDb<Database>, certificate: Option<&Path>) -> 
     enrollment
 }
 
-fn authorities(enrollment: &Enrollment) -> serde_json::Value {
+pub(super) fn authorities(enrollment: &Enrollment) -> serde_json::Value {
     let mut value = serde_json::to_value(enrollment).unwrap();
     value.as_object_mut().unwrap().remove("state");
     value.as_object_mut().unwrap().remove("approval_code");

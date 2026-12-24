@@ -203,4 +203,6 @@ async fn complete_pause(db: &TypedPatchDb<Database>) -> Result<(), Error> {
 }
 
 #[cfg(test)]
+mod daemon_fixture;
+#[cfg(test)]
 mod tests;
