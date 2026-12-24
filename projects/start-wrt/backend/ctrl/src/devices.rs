@@ -429,7 +429,7 @@ pub(crate) async fn dhcp_lease_files() -> Vec<std::path::PathBuf> {
     files
 }
 
-const DNSMASQ_GENERATED_DIR: &str = "/var/etc";
+pub(crate) const DNSMASQ_GENERATED_DIR: &str = "/var/etc";
 const DNSMASQ_RUN_DIR: &str = "/var/run/dnsmasq";
 
 /// Each running dnsmasq instance's value for `option`, read from the config
