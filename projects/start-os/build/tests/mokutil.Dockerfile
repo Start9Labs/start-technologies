@@ -8,6 +8,9 @@ ENV DEBIAN_FRONTEND=noninteractive MOKUTIL_EFIVAR_FIXTURE=/mokutil-file-fixture.
 COPY --from=file-fixture /mokutil-file-fixture.so /mokutil-file-fixture.so
 RUN apt-get update && apt-get install --no-install-recommends -y mokutil nodejs openssl \
     && cp /usr/bin/mokutil /unpatched-mokutil \
+    && mkdir /binary-only \
+    && touch /binary-only/Packages \
+    && printf 'deb [trusted=yes] file:/binary-only ./\n' > /etc/apt/sources.list.d/binary-only.list \
     && dpkg-query -W -f='${binary:Package}\n' > /packages.before \
     && cp -a /etc/apt/sources.list.d /apt-sources.before
 COPY projects/start-os/build/image-recipe/with-debian-source /with-debian-source

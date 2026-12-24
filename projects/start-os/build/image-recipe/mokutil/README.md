@@ -5,7 +5,9 @@ inspection, password encoding and variable access. The image installer rebuilds
 the matching authenticated Debian source through `../with-debian-source`; Rust
 never links these sources. The installed corresponding-source archive includes
 the patch, native Debian build files, component revision and exact Start9 build
-and source-acquisition scripts.
+and source-acquisition scripts. Additional source indexes are optional for
+binary-only repositories; the exact requested source package and version remain
+required, with native APT authentication unchanged.
 
 `--test-import certificate.der` observes byte-identical membership in `MokNew`,
 independently of enrolled and blocked keys. It validates the entire native
@@ -53,8 +55,11 @@ than reconstructing opaque lists from interpreted nodes.
 `make start-os-mokutil-test` builds the image's package through its ordinary
 installer and exercises the actual CLI, OpenSSL and libefivar in a read-only,
 network-isolated container without capabilities. Its private tmpfs permits the
-installer's test-only executable boundary fixtures. The source/build cleanup and
-account/kiosk fixtures remain in the ordinary Dockerfile.
+installer's test-only executable boundary fixtures. The ordinary Dockerfile
+includes a binary-only flat APT repository without a source index. Its installer
+fixture verifies native source acquisition, rejection of an unavailable source
+version, exact package/source restoration after failure, retry and completed-stage
+reuse. The account/kiosk fixtures remain alongside it.
 
 A retained authentication-only predecessor's corresponding source can instead be
 placed at `target/mokutil-source/startos-source.tar.gz`, then consumed with:

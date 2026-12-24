@@ -26,4 +26,12 @@ sha256sum /usr/bin/mokutil > "$fixture/binary.before-reentry"
 PATH="$fixture:$PATH" "$installer"
 [[ $(wc -l < "$fixture/attempts") == 2 ]]
 sha256sum --check "$fixture/binary.before-reentry"
-printf 'Native installer failure cleanup, retry and completed-stage re-entry passed\n'
+[[ -f /binary-only/Packages && ! -e /binary-only/Sources ]]
+status=0
+"$(dirname "$installer")/../with-debian-source" mokutil '0~startos-missing' \
+    touch "$fixture/unavailable-source-accepted" || status=$?
+[[ $status != 0 && ! -e "$fixture/unavailable-source-accepted" ]]
+dpkg-query -W -f='${binary:Package}\n' > "$fixture/packages.after-missing-source"
+cmp /packages.before "$fixture/packages.after-missing-source"
+diff -r /apt-sources.before /etc/apt/sources.list.d
+printf 'Native installer binary-only repository, missing-source rejection, failure cleanup, retry and completed-stage re-entry passed\n'

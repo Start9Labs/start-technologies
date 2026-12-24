@@ -40,7 +40,7 @@ apt --yes modernize-sources
 for source in /etc/apt/sources.list.d/*.sources; do
     sed -i '/^Types:[[:space:]]*deb[[:space:]]*$/s/$/ deb-src/' "$source"
 done
-apt-get update
+apt-get -o Acquire::IndexTargets::deb-src::Sources::Optional=true update
 apt-get build-dep --no-install-recommends -y "$package=$version"
 cd "$scratch"
 apt-get source --download-only "$package=$version"
