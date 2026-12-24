@@ -188,7 +188,8 @@ impl ServiceEntry {
                 Ok(())
             })
             .await
-            .result?;
+            .result
+            .inspect_err(|_| container.set_forcing_stop(false))?;
         container.state.send_modify(|_| {});
         let result =
             super::force_stop::force_stop(&mut ServiceForceStop { ctx, id, service }).await;
@@ -561,14 +562,13 @@ impl ServiceMap {
             }
         }
         let size = s9pk.size();
-        let op_name = if recovery_source.is_none() {
-            if service.is_none() {
-                "Installing"
-            } else {
-                "Updating"
-            }
-        } else {
+        let updating = recovery_source.is_none() && service.is_some();
+        let op_name = if recovery_source.is_some() {
             "Restoring"
+        } else if updating {
+            "Updating"
+        } else {
+            "Installing"
         };
         let mut finalization_progress = progress.add_phase(op_name.into(), Some(50));
         let restoring = recovery_source.is_some();
@@ -708,7 +708,9 @@ impl ServiceMap {
                     finalization_progress.start();
                     let s9pk = S9pk::open(&installed_path, Some(&id)).await?;
                     let mut data_version = get_data_version(&id).await?;
-                    let prev = if let Some(outgoing) = service.as_ref() {
+                    let prev = if updating {
+                        // An empty slot means recovery lost the outgoing version before its uninit.
+                        let outgoing = service.as_ref().or_not_found(&id)?;
                         outgoing.quiesce().await?;
                         service = entry.while_stopping(&ctx, &id, service).await?;
                         crate::volume::InstallBackup::of(&id).snapshot().await?;
