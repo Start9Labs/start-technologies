@@ -194,14 +194,16 @@ The fork is a separate service with its own settings, addresses, data and [backu
 
 ## A service is stuck stopping
 
-After clicking **Stop**, allow the service time to finish writing its data. If it is still stopping after 30 seconds, a **Force stop** button appears on its service page. Click it and confirm the warning to terminate the service immediately. The service remains stopped; if its runtime cannot finish shutdown, StartOS rebuilds its container while retaining its data.
+Allow the service time to finish writing its data. If shutdown stays stuck during **Stop**, a service restart, a backup, a service update or a server restart, a **Force stop** button appears on the service page after 30 seconds by default. Confirm the warning to force the service to stop. StartOS retains its data and continues the operation that was waiting for shutdown. If the runtime still cannot finish stopping, StartOS rebuilds its container.
+
+During a service update, the outgoing version also runs cleanup to prepare its data for the new version. If that cleanup stays stuck, a further Force stop confirmation lets you skip it and continue the update. Skipping cleanup can leave data incompatible with the new version. This requires a separate confirmation; the earlier shutdown confirmation does not authorize it.
 
 > [!WARNING]
 > Force stopping can lose data or leave the service in a bad state. Prefer a normal shutdown whenever possible.
 
 To change when the button appears, set `force-stop-delay-seconds` in `/media/startos/config/config.yaml` and restart the server. The value is a nonnegative number of seconds; `0` makes force stop available as soon as shutdown begins.
 
-From the command line, use `start-cli package force-stop <ID> <FORCE_STOP_AT>` with the current `forceStopAt` timestamp from `/public/packageData/<ID>/statusInfo` in the database. The server rejects early or stale deadlines. The CLI does not prompt for confirmation.
+From the command line, read `/public/packageData/<ID>/statusInfo` with `start-cli db dump`. Use `start-cli package force-stop <ID> <FORCE_STOP_AT>` with its current `forceStopAt` timestamp. If `forceStopSkipUninit` is true, the service is waiting on outgoing update cleanup: read that phase's deadline and add `--skip-uninit` to confirm skipping it. The server rejects early, stale or wrong-phase confirmations. The CLI does not prompt for confirmation.
 
 ## Can I give someone access to my server but not to some of its services?
 

@@ -6671,6 +6671,13 @@ help.arg.signer-name:
   fr_FR: "Nom du signataire"
   pl_PL: "Nazwa sygnatariusza"
 
+help.arg.skip-uninit:
+  en_US: "Confirm skipping stuck outgoing update cleanup (requires its cleanup deadline)"
+  de_DE: "Überspringen der blockierten Bereinigung der alten Version bestätigen (erfordert deren Bereinigungsfrist)"
+  es_ES: "Confirmar omitir la limpieza bloqueada de la versión anterior (requiere su plazo de limpieza)"
+  fr_FR: "Confirmer l’omission du nettoyage bloqué de l’ancienne version (nécessite son échéance de nettoyage)"
+  pl_PL: "Potwierdź pominięcie zablokowanego czyszczenia starej wersji (wymaga terminu tego czyszczenia)"
+
 help.arg.smtp-from:
   en_US: "Email sender address"
   de_DE: "E-Mail-Absenderadresse"

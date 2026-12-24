@@ -133,6 +133,36 @@ fn force_stop_cli_requires_valid_episode_deadline() {
         serde_json::to_value(params).unwrap(),
         serde_json::json!({"id": "demo", "forceStopAt": deadline})
     );
+    let matches = app()
+        .into_command()
+        .try_get_matches_from([
+            "start-cli",
+            "package",
+            "force-stop",
+            "demo",
+            deadline,
+            "--skip-uninit",
+        ])
+        .unwrap();
+    let cleanup = crate::control::ForceStopParams::from_arg_matches(
+        matches
+            .subcommand_matches("package")
+            .unwrap()
+            .subcommand_matches("force-stop")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(cleanup).unwrap(),
+        serde_json::json!({
+            "id": "demo", "forceStopAt": deadline, "skipUninit": true,
+        })
+    );
+    let legacy: crate::control::ForceStopParams = serde_json::from_value(serde_json::json!({
+        "id": "demo", "forceStopAt": deadline,
+    }))
+    .unwrap();
+    assert!(!legacy.skip_uninit);
     for args in [vec![], vec!["demo"], vec!["demo", "not-a-deadline"]] {
         assert!(
             app()

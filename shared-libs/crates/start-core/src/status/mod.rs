@@ -21,6 +21,9 @@ pub struct StatusInfo {
     pub desired: DesiredStatus,
     #[serde(default)]
     pub force_stop_at: Option<DateTime<Utc>>,
+    /// Confirmation permits skipping the outgoing update's uninit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force_stop_skip_uninit: bool,
 }
 
 rpc_toolkit::reflect_ts!(StatusInfo);
@@ -29,12 +32,28 @@ impl StatusInfo {
         self.force_stop_at == Some(deadline) && now >= deadline
     }
 
+    /// Cleanup bypass requires its own confirmation, even when deadlines coincide.
+    pub fn begin_update_cleanup(&mut self, now: DateTime<Utc>, delay: std::time::Duration) {
+        self.force_stop_at = None;
+        self.force_stop_skip_uninit = false;
+        self.sync_force_stop_deadline(true, now, delay);
+        self.force_stop_skip_uninit = true;
+    }
+
+    pub fn end_update_cleanup(&mut self) {
+        self.force_stop_at = None;
+        self.force_stop_skip_uninit = false;
+    }
+
     pub fn sync_force_stop_deadline(
         &mut self,
         stopping: bool,
         now: DateTime<Utc>,
         delay: std::time::Duration,
     ) {
+        if self.force_stop_skip_uninit {
+            return;
+        }
         if stopping {
             self.force_stop_at.get_or_insert_with(|| {
                 chrono::TimeDelta::from_std(delay)
@@ -53,8 +72,16 @@ impl StatusInfo {
     }
 }
 impl Model<StatusInfo> {
+    /// Changing post-update run intent preserves the cleanup confirmation.
+    fn revoke_shutdown_confirmation(&mut self) -> Result<(), Error> {
+        if !self.de()?.force_stop_skip_uninit {
+            self.as_force_stop_at_mut().ser(&None)?;
+        }
+        Ok(())
+    }
+
     pub fn start(&mut self) -> Result<(), Error> {
-        self.as_force_stop_at_mut().ser(&None)?;
+        self.revoke_shutdown_confirmation()?;
         self.as_desired_mut().map_mutate(|s| Ok(s.start()))?;
         Ok(())
     }
@@ -75,7 +102,7 @@ impl Model<StatusInfo> {
         Ok(())
     }
     pub fn restart(&mut self) -> Result<(), Error> {
-        self.as_force_stop_at_mut().ser(&None)?;
+        self.revoke_shutdown_confirmation()?;
         let started = self.as_started().transpose_ref().is_some();
         self.as_desired_mut()
             .map_mutate(|s| Ok(s.restart(started)))?;
@@ -83,7 +110,10 @@ impl Model<StatusInfo> {
         Ok(())
     }
     pub fn init(&mut self) -> Result<(), Error> {
-        self.as_force_stop_at_mut().ser(&None)?;
+        self.mutate(|status| {
+            status.end_update_cleanup();
+            Ok(())
+        })?;
         self.stopped()?;
         self.as_desired_mut().map_mutate(|s| {
             Ok(match s {
@@ -299,6 +329,42 @@ mod tests {
             operation(&mut status).unwrap();
             assert_eq!(status.de().unwrap().force_stop_at, Some(deadline));
         }
+    }
+
+    #[test]
+    fn cleanup_owns_its_deadline_until_completion_or_initialization() {
+        let now = Utc::now();
+        let delay = std::time::Duration::from_secs(30);
+        let mut status = StatusInfo {
+            desired: DesiredStatus::Updating {
+                on_complete: StartStop::Stop,
+            },
+            ..Default::default()
+        };
+        status.begin_update_cleanup(now, delay);
+        let deadline = status.force_stop_at;
+        assert_eq!(deadline, Some(now + chrono::TimeDelta::seconds(30)));
+        for stopping in [false, true] {
+            status.sync_force_stop_deadline(stopping, now + chrono::TimeDelta::hours(1), delay);
+            assert_eq!(status.force_stop_at, deadline);
+            assert!(status.force_stop_skip_uninit);
+        }
+        let mut model = Model::new(&status).unwrap();
+        model.start().unwrap();
+        model.restart().unwrap();
+        assert_eq!(model.de().unwrap().force_stop_at, deadline);
+        assert_eq!(
+            model.de().unwrap().desired,
+            DesiredStatus::Updating {
+                on_complete: StartStop::Start
+            }
+        );
+        model.init().unwrap();
+        assert!(model.de().unwrap().force_stop_at.is_none());
+        assert!(!model.de().unwrap().force_stop_skip_uninit);
+        status.end_update_cleanup();
+        assert!(status.force_stop_at.is_none());
+        assert!(!status.force_stop_skip_uninit);
     }
 
     #[test]

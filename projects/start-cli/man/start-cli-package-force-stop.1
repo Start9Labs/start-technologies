@@ -4,10 +4,13 @@
 .SH NAME
 start\-cli\-package\-force\-stop \- Force stop a stalled service; may cause data loss
 .SH SYNOPSIS
-\fBstart\-cli package force\-stop\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR> <\fIFORCE_STOP_AT\fR>
+\fBstart\-cli package force\-stop\fR [\fB\-\-skip\-uninit\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR> <\fIFORCE_STOP_AT\fR>
 .SH DESCRIPTION
 Force stop a stalled service; may cause data loss
 .SH OPTIONS
+.TP
+\fB\-\-skip\-uninit\fR
+Confirm skipping stuck outgoing update cleanup (requires its cleanup deadline)
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

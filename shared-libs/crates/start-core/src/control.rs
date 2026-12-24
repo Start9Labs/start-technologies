@@ -294,6 +294,9 @@ pub struct ForceStopParams {
     pub id: PackageId,
     #[arg(help = "help.arg.force-stop-at")]
     pub force_stop_at: chrono::DateTime<chrono::Utc>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[arg(long, help = "help.arg.skip-uninit")]
+    pub skip_uninit: bool,
 }
 
 rpc_toolkit::reflect_ts!(ForceStopParams);
@@ -302,10 +305,16 @@ rpc_toolkit::ts_export!(ForceStopParams, namespaces = [""]);
 /// The force stop continues if the caller cancels.
 pub async fn force_stop(
     ctx: RpcContext,
-    ForceStopParams { id, force_stop_at }: ForceStopParams,
+    ForceStopParams {
+        id,
+        force_stop_at,
+        skip_uninit,
+    }: ForceStopParams,
 ) -> Result<(), Error> {
     crate::util::future::complete_on_cancel(async move {
-        ctx.services.force_stop(&ctx, &id, force_stop_at).await
+        ctx.services
+            .force_stop(&ctx, &id, force_stop_at, skip_uninit)
+            .await
     })
     .await
 }

@@ -225,6 +225,14 @@ impl ServiceRef {
             uninit_res?;
         }
 
+        Self::uninstall_cleanup(ctx, id, uninit).await
+    }
+
+    async fn uninstall_cleanup(
+        ctx: RpcContext,
+        id: PackageId,
+        uninit: ExitParams,
+    ) -> Result<BoxFuture<'static, Result<(), Error>>, Error> {
         let s9pk_path = ctx
             .db
             .peek()
@@ -291,21 +299,37 @@ impl ServiceRef {
             .await
     }
 
+    fn request_exit(&self, uninit: Option<ExitParams>) -> BoxFuture<'static, Result<(), Error>> {
+        let client = self.seed.persistent_container.rpc_client.clone();
+        let serving = self.seed.persistent_container.rpc_server.borrow().is_some();
+        let target = uninit.unwrap_or_else(|| {
+            ExitParams::target_version(&*self.seed.persistent_container.s9pk.as_manifest().version)
+        });
+        async move {
+            if serving {
+                client.request(rpc::Exit, target).await?;
+            }
+            Ok(())
+        }
+        .boxed()
+    }
+
     pub async fn shutdown(self, uninit: Option<ExitParams>) -> Result<(), Error> {
+        let exit = self.request_exit(uninit.clone()).await;
+        let teardown = self.finish_shutdown(uninit).await;
+        match exit {
+            Ok(()) => teardown,
+            Err(error) => {
+                teardown.log_err();
+                Err(error)
+            }
+        }
+    }
+
+    /// Exit has completed; consuming teardown must not invoke uninit again.
+    async fn finish_shutdown(self, uninit: Option<ExitParams>) -> Result<(), Error> {
         if let Some((hdl, shutdown)) = self.seed.persistent_container.rpc_server.send_replace(None)
         {
-            self.seed
-                .persistent_container
-                .rpc_client
-                .request(
-                    rpc::Exit,
-                    uninit.clone().unwrap_or_else(|| {
-                        ExitParams::target_version(
-                            &*self.seed.persistent_container.s9pk.as_manifest().version,
-                        )
-                    }),
-                )
-                .await?;
             shutdown.shutdown();
             tokio::time::timeout(Duration::from_secs(30), hdl)
                 .await
@@ -320,7 +344,7 @@ impl ServiceRef {
         })?;
         service
             .actor
-            .shutdown(crate::util::actor::PendingMessageStrategy::FinishAll { timeout: None }) // TODO timeout
+            .shutdown(crate::util::actor::PendingMessageStrategy::FinishAll { timeout: None })
             .await;
         Arc::try_unwrap(service.seed)
             .map_err(|_| {

@@ -2850,6 +2850,10 @@ export const StatusInfo: z.ZodObject<{
   started: z.ZodDefault<z.ZodNullable<z.ZodString>>
   desired: typeof DesiredStatus
   forceStopAt: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * Confirmation permits skipping the outgoing update's uninit.
+   */
+  forceStopSkipUninit: z.ZodOptional<z.ZodBoolean>
 }> = /* @__PURE__ */ object({
   health: z.record(z.string(), NamedHealthCheckResult),
   error: ErrorData.nullable().default(() => null),
@@ -2862,6 +2866,12 @@ export const StatusInfo: z.ZodObject<{
     .string()
     .nullable()
     .default(() => null),
+  /**
+   * Confirmation permits skipping the outgoing update's uninit.
+   */
+  forceStopSkipUninit: z.boolean().optional().meta({
+    description: "Confirmation permits skipping the outgoing update's uninit.",
+  }),
 }).meta({
   id: 'StatusInfo',
 })

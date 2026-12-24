@@ -2230,7 +2230,12 @@ export const ExecParams: z.ZodObject<{
 export const ForceStopParams: z.ZodObject<{
   id: typeof PackageId
   forceStopAt: z.ZodString
-}> = /* @__PURE__ */ object({ id: PackageId, forceStopAt: z.string() }).meta({
+  skipUninit: z.ZodOptional<z.ZodBoolean>
+}> = /* @__PURE__ */ object({
+  id: PackageId,
+  forceStopAt: z.string(),
+  skipUninit: z.boolean().optional(),
+}).meta({
   id: 'ForceStopParams',
 })
 export const ForgetGatewayParams: z.ZodObject<{ gateway: typeof GatewayId }> =

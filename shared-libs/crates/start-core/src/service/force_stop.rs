@@ -11,9 +11,11 @@ use crate::util::sync::SyncMutex;
 pub(super) fn validate_request(
     status: &crate::status::StatusInfo,
     deadline: chrono::DateTime<chrono::Utc>,
+    skip_uninit: bool,
 ) -> Result<(), Error> {
     ensure_code!(
-        status.can_force_stop(deadline, chrono::Utc::now()),
+        status.can_force_stop(deadline, chrono::Utc::now())
+            && status.force_stop_skip_uninit == skip_uninit,
         ErrorKind::InvalidRequest,
         "{}",
         t!("control.force-stop-unavailable")
@@ -28,13 +30,14 @@ pub(super) struct RecoveryRequest {
 
 pub(super) struct RecoveryClaim {
     pub deadline: chrono::DateTime<chrono::Utc>,
+    pub skip_uninit: bool,
     claimed: Arc<AtomicBool>,
 }
 
 impl RecoveryClaim {
     /// The caller must claim inside the episode-validation transaction.
     pub fn accept(&self, status: &crate::status::StatusInfo) -> Result<(), Error> {
-        validate_request(status, self.deadline)?;
+        validate_request(status, self.deadline, self.skip_uninit)?;
         self.claimed.store(true, Ordering::SeqCst);
         Ok(())
     }
@@ -75,6 +78,7 @@ impl RecoveryRequests {
     pub fn request(
         &self,
         deadline: chrono::DateTime<chrono::Utc>,
+        skip_uninit: bool,
     ) -> Result<RecoveryResponse, Error> {
         let (result, response) = oneshot::channel();
         let claimed = Arc::new(AtomicBool::new(false));
@@ -90,6 +94,7 @@ impl RecoveryRequests {
             *pending = Some(RecoveryRequest {
                 claim: RecoveryClaim {
                     deadline,
+                    skip_uninit,
                     claimed: claimed.clone(),
                 },
                 result,
@@ -110,6 +115,38 @@ impl RecoveryRequests {
             }
             ready.await;
         }
+    }
+}
+
+pub(super) trait CleanupClaims {
+    fn accept(&mut self, claim: &RecoveryClaim) -> impl Future<Output = Result<(), Error>> + Send;
+}
+
+/// A completed cleanup result takes precedence over a confirmed bypass.
+pub(super) async fn wait_update_cleanup(
+    exit: impl Future<Output = Result<(), Error>>,
+    requests: &RecoveryRequests,
+    mut claims: impl CleanupClaims,
+) -> Result<Option<RecoveryRequest>, Error> {
+    tokio::pin!(exit);
+    loop {
+        let request = tokio::select! {
+            biased;
+            result = &mut exit => return result.map(|_| None),
+            request = requests.next() => request,
+        };
+        if let Err(error) = claims.accept(&request.claim).await {
+            let _ = request.result.send(Err(error));
+            continue;
+        }
+        if let std::task::Poll::Ready(result) = futures::poll!(&mut exit) {
+            let _ = request.result.send(Err(Error::new(
+                eyre!("{}", t!("control.force-stop-unavailable")),
+                ErrorKind::InvalidRequest,
+            )));
+            return result.map(|_| None);
+        }
+        return Ok(Some(request));
     }
 }
 
@@ -157,7 +194,7 @@ mod tests {
     async fn obsolete_unclaimed_request_releases_the_queue_without_a_runtime_owner() {
         let requests = RecoveryRequests::default();
         let deadline = chrono::Utc::now();
-        let response = requests.request(deadline).unwrap();
+        let response = requests.request(deadline, false).unwrap();
         assert_eq!(
             response
                 .wait(async { unavailable() })
@@ -167,7 +204,7 @@ mod tests {
             ErrorKind::InvalidRequest
         );
         let next_deadline = deadline + chrono::TimeDelta::seconds(1);
-        let response = requests.request(next_deadline).unwrap();
+        let response = requests.request(next_deadline, false).unwrap();
         let request = requests.next().await;
         assert_eq!(request.claim.deadline, next_deadline);
         request.result.send(Ok(())).unwrap();
@@ -179,7 +216,7 @@ mod tests {
         for fails in [false, true] {
             let requests = RecoveryRequests::default();
             let deadline = chrono::Utc::now();
-            let response = requests.request(deadline).unwrap();
+            let response = requests.request(deadline, false).unwrap();
             let request = requests.next().await;
             request.claim.accept(&eligible(deadline)).unwrap();
             let wait = response.wait(async { unavailable() });
@@ -206,7 +243,7 @@ mod tests {
     async fn stale_delivery_never_claims_recovery() {
         let requests = RecoveryRequests::default();
         let deadline = chrono::Utc::now();
-        let response = requests.request(deadline).unwrap();
+        let response = requests.request(deadline, false).unwrap();
         let request = requests.next().await;
         let mut status = eligible(deadline);
         status.force_stop_at = None;
@@ -229,13 +266,129 @@ mod tests {
     async fn recovery_owner_skips_abandoned_requests_and_wakes_for_the_next_one() {
         let requests = RecoveryRequests::default();
         let deadline = chrono::Utc::now();
-        drop(requests.request(deadline).unwrap());
+        drop(requests.request(deadline, false).unwrap());
         let next = requests.next();
         tokio::pin!(next);
         assert!(futures::poll!(&mut next).is_pending());
-        let response = requests.request(deadline).unwrap();
+        let response = requests.request(deadline, false).unwrap();
         next.await.result.send(Ok(())).unwrap();
         response.wait(std::future::pending()).await.unwrap();
+    }
+
+    struct CleanupValidation {
+        status: crate::status::StatusInfo,
+        attempts: Arc<std::sync::atomic::AtomicUsize>,
+        complete: Option<oneshot::Sender<Result<(), Error>>>,
+    }
+
+    impl CleanupClaims for CleanupValidation {
+        async fn accept(&mut self, claim: &RecoveryClaim) -> Result<(), Error> {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            claim.accept(&self.status)?;
+            if let Some(complete) = self.complete.take() {
+                complete
+                    .send(Err(Error::new(
+                        eyre!("uninit failed"),
+                        ErrorKind::ServiceRuntime,
+                    )))
+                    .unwrap();
+            }
+            Ok(())
+        }
+    }
+
+    fn cleanup_validation(deadline: chrono::DateTime<chrono::Utc>) -> CleanupValidation {
+        let mut status = eligible(deadline);
+        status.begin_update_cleanup(deadline, Duration::ZERO);
+        CleanupValidation {
+            status,
+            attempts: Arc::default(),
+            complete: None,
+        }
+    }
+
+    #[test]
+    fn cleanup_requires_a_new_confirmation_even_with_an_identical_deadline() {
+        let deadline = chrono::Utc::now();
+        let mut status = eligible(deadline);
+        validate_request(&status, deadline, false).unwrap();
+        status.begin_update_cleanup(deadline, Duration::ZERO);
+        assert_eq!(status.force_stop_at, Some(deadline));
+        assert!(validate_request(&status, deadline, false).is_err());
+        validate_request(&status, deadline, true).unwrap();
+        status.end_update_cleanup();
+        assert!(validate_request(&status, deadline, true).is_err());
+    }
+
+    #[tokio::test]
+    async fn completed_cleanup_wins_over_a_queued_bypass_including_ordinary_errors() {
+        for fails in [false, true] {
+            let deadline = chrono::Utc::now();
+            let requests = RecoveryRequests::default();
+            let response = requests.request(deadline, true).unwrap();
+            let claims = cleanup_validation(deadline);
+            let attempts = claims.attempts.clone();
+            let exit = async {
+                if fails {
+                    Err(Error::new(
+                        eyre!("uninit failed"),
+                        ErrorKind::ServiceRuntime,
+                    ))
+                } else {
+                    Ok(())
+                }
+            };
+            let result = wait_update_cleanup(exit, &requests, claims).await;
+            if fails {
+                assert_eq!(result.err().unwrap().kind, ErrorKind::ServiceRuntime);
+            } else {
+                assert!(result.unwrap().is_none());
+            }
+            assert_eq!(attempts.load(Ordering::SeqCst), 0);
+            drop(response);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cleanup_wait_has_no_automatic_bypass_and_rejects_the_stop_confirmation() {
+        let deadline = chrono::Utc::now();
+        let requests = RecoveryRequests::default();
+        let validation = cleanup_validation(deadline);
+        let stale = requests.request(deadline, false).unwrap();
+        let wait = wait_update_cleanup(std::future::pending(), &requests, validation);
+        tokio::pin!(wait);
+        assert!(futures::poll!(&mut wait).is_pending());
+        assert_eq!(
+            stale.wait(std::future::pending()).await.unwrap_err().kind,
+            ErrorKind::InvalidRequest
+        );
+        tokio::time::advance(Duration::from_secs(3600)).await;
+        assert!(futures::poll!(&mut wait).is_pending());
+        let response = requests.request(deadline, true).unwrap();
+        let request = wait.await.unwrap().unwrap();
+        request.result.send(Ok(())).unwrap();
+        response.wait(async { unavailable() }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cleanup_failure_during_claim_validation_still_fails_the_update() {
+        let deadline = chrono::Utc::now();
+        let requests = RecoveryRequests::default();
+        let response = requests.request(deadline, true).unwrap();
+        let (complete, completed) = oneshot::channel();
+        let mut validation = cleanup_validation(deadline);
+        validation.complete = Some(complete);
+        let result =
+            wait_update_cleanup(async { completed.await.unwrap() }, &requests, validation).await;
+        assert_eq!(result.err().unwrap().kind, ErrorKind::ServiceRuntime);
+        assert_eq!(
+            response
+                .wait(std::future::pending())
+                .await
+                .unwrap_err()
+                .kind,
+            ErrorKind::InvalidRequest
+        );
     }
 
     #[derive(Default)]

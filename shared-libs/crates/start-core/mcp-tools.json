@@ -4230,7 +4230,8 @@
           "type": "object",
           "properties": {
             "id": { "$ref": "#/$defs/PackageId" },
-            "forceStopAt": { "type": "string" }
+            "forceStopAt": { "type": "string" },
+            "skipUninit": { "type": "boolean" }
           },
           "required": ["id", "forceStopAt"],
           "additionalProperties": true
@@ -4240,7 +4241,8 @@
       "type": "object",
       "properties": {
         "id": { "$ref": "#/$defs/PackageId" },
-        "forceStopAt": { "type": "string" }
+        "forceStopAt": { "type": "string" },
+        "skipUninit": { "type": "boolean" }
       },
       "required": ["id", "forceStopAt"],
       "additionalProperties": true

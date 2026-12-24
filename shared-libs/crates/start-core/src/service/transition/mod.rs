@@ -140,7 +140,7 @@ mod tests {
             .as_status_info()
             .de()
             .unwrap();
-        assert!(super::super::force_stop::validate_request(&status, deadline).is_err());
+        assert!(super::super::force_stop::validate_request(&status, deadline, false).is_err());
         assert!(status.force_stop_at.is_none());
     }
 

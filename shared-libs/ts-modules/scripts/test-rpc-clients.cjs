@@ -1544,6 +1544,14 @@ test('Force stop decoders default legacy deadlines and preserve the issued episo
       `shared-libs/ts-modules/start-core/lib/osBindings/${file}`,
     )
     assert.equal(StatusInfo.parse(status).forceStopAt, null)
+    assert.equal(StatusInfo.parse(status).forceStopSkipUninit, undefined)
+    const cleanup = StatusInfo.parse({
+      ...status,
+      forceStopAt: deadline,
+      forceStopSkipUninit: true,
+    })
+    assert.equal(cleanup.forceStopAt, deadline)
+    assert.equal(cleanup.forceStopSkipUninit, true)
     assert.equal(
       StatusInfo.parse({ ...status, forceStopAt: null }).forceStopAt,
       null,
@@ -1551,6 +1559,21 @@ test('Force stop decoders default legacy deadlines and preserve the issued episo
     assert.equal(
       StatusInfo.parse({ ...status, forceStopAt: deadline }).forceStopAt,
       deadline,
+    )
+  }
+})
+
+test('Force stop input decoders retain explicit cleanup confirmation', () => {
+  const { load } = harness()
+  const request = { id: 'demo', forceStopAt: '2026-10-10T12:00:30.123456Z' }
+  for (const file of ['types.schemas.ts', 'rpc/start-os.schemas.ts']) {
+    const { ForceStopParams } = load(
+      `shared-libs/ts-modules/start-core/lib/osBindings/${file}`,
+    )
+    assert.equal(ForceStopParams.parse(request).skipUninit, undefined)
+    assert.equal(
+      ForceStopParams.parse({ ...request, skipUninit: true }).skipUninit,
+      true,
     )
   }
 })
