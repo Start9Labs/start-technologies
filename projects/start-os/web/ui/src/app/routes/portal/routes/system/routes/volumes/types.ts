@@ -13,6 +13,10 @@ export const VOLUME_TYPES: Record<
 export const isStale = (checkedAt: string | null) =>
   !checkedAt || Date.now() - Date.parse(checkedAt) > 10 * 60 * 1000
 
+export const ignoreNotFound = (error: { code?: number }) => {
+  if (error.code !== 6) throw error
+}
+
 export const VOLUME_STATUSES: Record<T.SharedVolumeAvailability, i18nKey> = {
   unknown: 'Unknown',
   available: 'Available',
