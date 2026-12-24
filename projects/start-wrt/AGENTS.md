@@ -344,9 +344,10 @@ Releases stage through a beta registry before promotion to production, mirroring
    with the alpha apt key's P-521 signing subkey from the `APT_GPG_PRIVATE_KEY` secret), and registers + indexes the version into the **beta
    registry** (signing with the `DEV_KEY` repo secret). It deploys only once both builds pass.
    A tester writes `https://wrt.packages.start9.com/apk/beta/<architecture>/packages.adb`
-   to `/etc/apk/repositories.d/startwrt.list` and installs the key from `apk/beta/startwrt.pem`
-   as `/etc/apk/keys/startwrt-beta.pem` before installing or upgrading with apk. Beta routers
-   that run the Start9 firmware — any router whose UCI
+   to `/etc/apk/repositories.d/startwrt.list`, installs the key from `apk/beta/startwrt.pem`
+   as `/etc/apk/keys/startwrt-beta.pem`, then selects the repository package with
+   `apk --update-cache add --upgrade startwrt`. Adding by name replaces any local APK pin.
+   Beta routers that run the Start9 firmware — any router whose UCI
    `startwrt.system.registry` points at the beta registry (`uci set startwrt.system=system;
 uci set startwrt.system.registry=<beta url>; uci commit startwrt`) — now soak the version as a
    normal OTA update. (If the register step failed or must be redone, the manual fallback is

@@ -14,16 +14,16 @@ StartWRT can be installed as a package on a router already running stock upstrea
 
 ## Install
 
-1.  Over SSH (`ssh root@192.168.1.1`), install Start9's signing key over HTTPS, then install StartWRT from the feed:
+1.  Over SSH (`ssh root@192.168.1.1`), install Start9's signing key over HTTPS, then install or upgrade StartWRT from the feed:
 
     ```
     wget -O /etc/apk/keys/startwrt.pem https://wrt.packages.start9.com/apk/stable/startwrt.pem &&
-      apk --update-cache --repository "https://wrt.packages.start9.com/apk/stable/$(cat /etc/apk/arch)/packages.adb" add startwrt
+      apk --update-cache --repository "https://wrt.packages.start9.com/apk/stable/$(cat /etc/apk/arch)/packages.adb" add --upgrade startwrt
     ```
 
     The first install trusts the HTTPS download of Start9's key. `apk` then verifies the feed against its trusted keys. The package adds Start9's feed for later updates; dependencies such as SmartDNS and WireGuard come from your router's normal OpenWrt feeds.
 
-    Each StartWRT release also attaches the packages to its [GitHub release](https://github.com/Start9Labs/start-technologies/releases), one per package architecture: `cat /etc/apk/arch` names the one your router takes. Installing a downloaded package with `apk add --allow-untrusted startwrt-…_<architecture>.apk` skips the signature check for that install; the package still adds Start9's feed and key, which later updates come from.
+    Each StartWRT [GitHub release](https://github.com/Start9Labs/start-technologies/releases) also attaches one APK per architecture. Installing from a file pins that package in apk; the command above replaces that pin with the package name.
 
 1.  The install moves LuCI behind StartWRT (so StartWRT can answer on port 80) and starts StartWRT in **guest mode**: it is not managing anything yet. LuCI keeps serving at the router's usual address — `http://192.168.1.1` or `http://openwrt.lan` on a default setup — exactly as before.
 
@@ -50,14 +50,13 @@ startwrt-cli adopt --resolve-conflicts  # apply, replacing the listed conflicts 
 
 The root password is also StartWRT's login. When the root account has none, `startwrt-cli adopt` run from a terminal asks you to set one (at least 12 characters) before it applies.
 
-To skip guest mode entirely — take the router over during the install — set the opt-in before `apk add startwrt` in the first step:
+To skip guest mode entirely — take the router over during the install — set the opt-in before the first [install step](#install):
 
 ```
 touch /etc/config/startwrt
 uci set startwrt.install=install
 uci set startwrt.install.auto_adopt=1
 uci commit startwrt
-apk add startwrt
 ```
 
 The setting applies to that one install. When the router has a conflict or its root account has no password, the install stays in guest mode, and the setup screen or `startwrt-cli adopt` finishes it.
@@ -148,6 +147,8 @@ Your board's radio definitions are kept, apart from the off switch moved under [
 ## Updating
 
 When Start9's feed has a newer release, **System > Settings > General** shows a "vX.Y.Z released!" accordion with its release notes. Click **Update now** and confirm. The router installs the new package from the feed, and StartWRT restarts; the router itself does not reboot. Once StartWRT is back, the page reloads to the new interface. The update installs only the release you confirmed: if another feed configured on the router also offers StartWRT, it stops without changing anything, and **System > Settings > Activity** says why. StartWRT never offers a firmware update in this install mode: one would flash a different device's image onto your board.
+
+If you installed 1.6.0 or sideloaded a later APK, run the first [install step](#install) once to switch to the signed feed: until then, apk keeps the package you installed from the file, and Settings cannot update it. Keep StartWRT installed while you do this.
 
 Over SSH, the same update is:
 
