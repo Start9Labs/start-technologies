@@ -238,7 +238,7 @@ impl ArpEntry {
         (!self.ip.contains(':')).then_some(self.ip.as_str())
     }
 
-    fn has_usable_nud_state(&self) -> bool {
+    pub(crate) fn has_usable_nud_state(&self) -> bool {
         matches!(
             self.state.as_str(),
             "REACHABLE" | "STALE" | "DELAY" | "PROBE"
