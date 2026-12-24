@@ -155,6 +155,10 @@ $(STARTWRT_WEB_DIST): $(STARTWRT_WEB_SRC) $(STARTWRT_BINDINGS) $(WEB_SHARED_SRC)
 $(STARTWRT_WEB_CONFIG): $(STARTWRT_GIT_HASH_FILE) $(STARTWRT_DIR)/web/config-sample.json $(STARTWRT_DIR)/web/update-config.sh
 	./$(STARTWRT_DIR)/web/update-config.sh
 
+.PHONY: start-wrt-ui-mock
+start-wrt-ui-mock: .angular/.updated
+	$(call web-mock-serve,start-wrt)
+
 .PHONY: start-wrt-test
 start-wrt-test: $(STARTWRT_RUST_SRC) $(ENVIRONMENT_FILE)
 	bash $(STARTWRT_DIR)/build/test-update-apk.sh

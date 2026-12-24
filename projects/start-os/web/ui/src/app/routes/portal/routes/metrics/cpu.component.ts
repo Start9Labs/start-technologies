@@ -34,7 +34,7 @@ const LABELS: Record<string, i18nKey> = {
     .meter {
       position: absolute;
       inset: 7%;
-      mask: url(/assets/img/meter.svg);
+      mask: url(assets/img/meter.svg);
       background: conic-gradient(
         from 180deg,
         var(--tui-status-positive) 30%,

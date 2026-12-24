@@ -16,7 +16,6 @@ import {
   provideSetupLogsService,
   RELATIVE_URL,
   VERSION,
-  WorkspaceConfig,
 } from '@start9labs/shared'
 import {
   tuiButtonOptionsProvider,
@@ -25,6 +24,7 @@ import {
   tuiDialogOptionsProvider,
 } from '@taiga-ui/core'
 
+import { workspaceConfig } from '../../../../../../shared-libs/ts-modules/config'
 import { ROUTES } from './app.routes'
 import { ApiService } from './services/api.service'
 import { LiveApiService } from './services/live-api.service'
@@ -33,7 +33,7 @@ import { MockApiService } from './services/mock-api.service'
 const {
   useMocks,
   ui: { api },
-} = require('../../../../../../config.json') as WorkspaceConfig
+} = workspaceConfig
 
 const version = require('../../../../../../package.json').version
 
