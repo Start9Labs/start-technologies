@@ -77,9 +77,8 @@ pub struct FdeEnrollmentProgress {
 }
 rpc_toolkit::reflect_ts!(FdeEnrollmentProgress);
 
-fn requires_authentication_request(enrollment: MokEnrollment, approval_code: Option<&str>) -> bool {
-    enrollment == MokEnrollment::NotEnrolled
-        || (enrollment == MokEnrollment::Pending && approval_code.is_some())
+fn new_approval_code() -> String {
+    new_guid().chars().take(16).collect()
 }
 
 impl Enrollment {
@@ -122,7 +121,7 @@ impl Enrollment {
             image_certificate: Pem(image_certificate),
             manifest_key: Pem(gen_nistp256()?),
             policy_key: Pem(gen_nistp256()?),
-            approval_code: Some(new_guid().chars().take(16).collect()),
+            approval_code: Some(new_approval_code()),
             state: SetupState::Enabling,
             administrator: None,
         })
@@ -240,57 +239,17 @@ async fn enroll(ctx: &RpcContext, request: &MokRequest) -> Result<FdeEnrollmentP
         Some(enrollment) => enrollment,
         None => {
             let enrollment = Enrollment::generate(Path::new("/run")).await?;
-            ctx.db
-                .mutate(|db| {
-                    db.as_private_mut()
-                        .as_fde_enrollment_mut()
-                        .ser(&Some(enrollment.clone()))
-                })
-                .await
-                .result?;
+            persist(&ctx.db, &enrollment).await?;
             enrollment
         }
     };
     if enrollment.resume()? {
-        ctx.db
-            .mutate(|db| {
-                db.as_private_mut()
-                    .as_fde_enrollment_mut()
-                    .ser(&Some(enrollment.clone()))
-            })
-            .await
-            .result?;
+        persist(&ctx.db, &enrollment).await?;
     }
     let workspace = TmpDir::new().await?;
     let required = required_certificates(&enrollment.image_certificate, &workspace).await?;
-    let certificate = enrollment.image_certificate.to_der()?;
-    let modules = match required.get(1) {
-        Some((_, path)) => Some(tokio::fs::read(path).await?),
-        None => None,
-    };
+    request_missing(&ctx.db, request, &mut enrollment, &required).await?;
     let reservation = request.setup();
-    let mut pending = Vec::new();
-    let mut needs_request = false;
-    for (_, certificate) in &required {
-        let status = enrollment_status(certificate).await?;
-        needs_request |=
-            requires_authentication_request(status, enrollment.approval_code.as_deref());
-        if status != MokEnrollment::Enrolled {
-            pending.push(certificate.clone());
-        }
-    }
-    if needs_request {
-        let code = reservation
-            .reserve(
-                request,
-                &certificate,
-                modules.as_deref(),
-                enrollment.approval_code.as_deref(),
-            )
-            .await?;
-        let hash = crate::util::crypto::shadow_password_hash(code)?;
-        request.submit_setup(&pending, &hash, code).await?;
-    }
     let progress =
         observe_certificates(request, enrollment.approval_code.clone(), required).await?;
     if progress
@@ -306,19 +265,63 @@ async fn enroll(ctx: &RpcContext, request: &MokRequest) -> Result<FdeEnrollmentP
     let firmware_enrolled = progress.firmware_enrolled;
     if firmware_enrolled && !reservation.is_live(request).await? {
         enrollment.approval_code = None;
-        ctx.db
-            .mutate(|db| {
-                db.as_private_mut()
-                    .as_fde_enrollment_mut()
-                    .ser(&Some(enrollment.clone()))
-            })
-            .await
-            .result?;
+        persist(&ctx.db, &enrollment).await?;
         reservation.clear().await?;
     }
     workspace.delete().await?;
     memory.check()?;
     Ok(progress)
+}
+
+async fn persist(
+    db: &TypedPatchDb<crate::db::model::Database>,
+    enrollment: &Enrollment,
+) -> Result<(), Error> {
+    db.mutate(|db| {
+        db.as_private_mut()
+            .as_fde_enrollment_mut()
+            .ser(&Some(enrollment.clone()))
+    })
+    .await
+    .result
+}
+
+/// Acknowledged retries retain signing authorities when firmware loses enrolled keys.
+async fn request_missing(
+    db: &TypedPatchDb<crate::db::model::Database>,
+    request: &MokRequest,
+    enrollment: &mut Enrollment,
+    required: &[(CertificatePurpose, PathBuf)],
+) -> Result<(), Error> {
+    let mut missing = Vec::new();
+    for (_, certificate) in required {
+        if enrollment_status(certificate).await? != MokEnrollment::Enrolled {
+            missing.push(certificate.clone());
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    if enrollment.approval_code.is_none() {
+        enrollment.approval_code = Some(new_approval_code());
+        persist(db, enrollment).await?;
+    }
+    let image = enrollment.image_certificate.to_der()?;
+    let modules = match required.get(1) {
+        Some((_, path)) => Some(tokio::fs::read(path).await?),
+        None => None,
+    };
+    let code = request
+        .setup()
+        .reserve(
+            request,
+            &image,
+            modules.as_deref(),
+            enrollment.approval_code.as_deref(),
+        )
+        .await?;
+    let hash = crate::auth::shadow_hash(code).await?;
+    request.submit_setup(&missing, &hash, code).await
 }
 
 async fn required_certificates(
@@ -366,15 +369,16 @@ async fn observe_certificates(
         approval_code: None,
         certificates,
     };
-    if pending && requested {
-        if let Some(code) = approval_code {
-            let paths = required
-                .into_iter()
-                .map(|(_, path)| path)
-                .collect::<Vec<_>>();
-            if request.setup().authenticates(&code, &paths).await? {
-                progress.approval_code = Some(code);
-            }
+    if pending
+        && requested
+        && let Some(code) = approval_code
+    {
+        let paths = required
+            .into_iter()
+            .map(|(_, path)| path)
+            .collect::<Vec<_>>();
+        if request.setup().authenticates(&code, &paths).await? {
+            progress.approval_code = Some(code);
         }
     }
     Ok(progress)
@@ -468,28 +472,6 @@ mod tests {
         assert_eq!(paused.state, SetupState::Paused);
         record["state"] = serde_json::json!("unknown");
         assert!(serde_json::from_value::<EnrollmentObservation>(record).is_err());
-    }
-
-    #[test]
-    fn pending_membership_requires_repair_with_the_retained_approval_code() {
-        for code in [None, Some("approval")] {
-            assert!(requires_authentication_request(
-                MokEnrollment::NotEnrolled,
-                code
-            ));
-            assert!(!requires_authentication_request(
-                MokEnrollment::Enrolled,
-                code
-            ));
-        }
-        assert!(requires_authentication_request(
-            MokEnrollment::Pending,
-            Some("approval")
-        ));
-        assert!(!requires_authentication_request(
-            MokEnrollment::Pending,
-            None
-        ));
     }
 
     #[test]

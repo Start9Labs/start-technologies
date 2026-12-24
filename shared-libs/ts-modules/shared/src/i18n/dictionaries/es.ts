@@ -1153,5 +1153,5 @@ export default {
   1361: 'Reintentar pausa',
   1362: 'Reanudar configuración',
   1363: 'Pausando configuración',
-  1364: 'La aprobación del firmware no está lista. Continúe la configuración para solicitarla de nuevo.',
+  1364: 'La aprobación del firmware no está lista. Continúe la activación para solicitarla de nuevo.',
 } satisfies i18n

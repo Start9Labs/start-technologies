@@ -1153,5 +1153,5 @@ export default {
   1361: 'Pausieren erneut versuchen',
   1362: 'Einrichtung fortsetzen',
   1363: 'Einrichtung wird pausiert',
-  1364: 'Die Firmware-Freigabe ist nicht bereit. Setzen Sie die Einrichtung fort, um sie erneut anzufordern.',
+  1364: 'Die Firmware-Bestätigung ist nicht bereit. Setzen Sie die Aktivierung fort, um sie erneut anzufordern.',
 } satisfies i18n

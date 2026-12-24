@@ -33,7 +33,7 @@ impl Enrollment {
             )),
             SetupState::Paused => {
                 self.state = SetupState::Enabling;
-                self.approval_code = Some(crate::util::new_guid().chars().take(16).collect());
+                self.approval_code = Some(super::new_approval_code());
                 Ok(true)
             }
         }

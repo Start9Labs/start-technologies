@@ -285,6 +285,155 @@ async fn access_keeps_failed_pause_intent_and_suppresses_console_dependent_work(
 
 #[tokio::test]
 #[ignore = "requires the native mokutil component fixture"]
+async fn native_completed_setup_requests_lost_keys_under_a_fresh_approval_code() {
+    use crate::fde::enrollment::{
+        CertificatePurpose, observe_certificates, persist, request_missing,
+    };
+
+    let root = std::path::PathBuf::from(std::env::var_os("FDE_MOK_NATIVE_ROOT").unwrap());
+    let (db, _) = database(&root).await;
+    let mut completed = enrollment(&db, Some(&root.join("other.der"))).await;
+    completed.approval_code = None;
+    persist(&db, &completed).await.unwrap();
+    let before = authorities(&completed);
+    let required = || {
+        vec![
+            (CertificatePurpose::Image, root.join("other.der")),
+            (CertificatePurpose::Modules, root.join("certificate.der")),
+        ]
+    };
+    let request = MokRequest::in_fixture(&root).await.unwrap();
+    let auth = variable(&root, "MokAuth");
+    std::fs::remove_file(&auth).unwrap();
+    std::fs::create_dir(&auth).unwrap();
+    assert!(
+        request_missing(&db, &request, &mut completed, &required())
+            .await
+            .is_err()
+    );
+    let code = completed.approval_code.clone().unwrap();
+    assert_eq!(code.len(), 16);
+    assert_eq!(authorities(&completed), before);
+    assert_eq!(
+        request.setup().owned_pending(&request).await.unwrap(),
+        vec![root.join("reservation/enrollment.der")]
+    );
+    assert_eq!(
+        observe_certificates(&request, Some(code.clone()), required())
+            .await
+            .unwrap()
+            .approval_code,
+        None
+    );
+    drop(request);
+    drop(db);
+    let db = TypedPatchDb::<Database>::load(PatchDb::open(root.join("account.db")).await.unwrap())
+        .await
+        .unwrap();
+    completed = db
+        .peek()
+        .await
+        .as_private()
+        .as_fde_enrollment()
+        .de()
+        .unwrap()
+        .unwrap();
+    assert_eq!(completed.approval_code.as_deref(), Some(code.as_str()));
+    std::fs::remove_dir(&auth).unwrap();
+    let request = MokRequest::in_fixture(&root).await.unwrap();
+    request_missing(&db, &request, &mut completed, &required())
+        .await
+        .unwrap();
+    assert_eq!(completed.approval_code.as_deref(), Some(code.as_str()));
+    assert_eq!(authorities(&completed), before);
+    let progress = observe_certificates(&request, Some(code.clone()), required())
+        .await
+        .unwrap();
+    assert_eq!(progress.approval_code.as_deref(), Some(code.as_str()));
+    assert!(!progress.firmware_enrolled);
+    let pending = variable(&root, "MokNew");
+    std::fs::rename(&pending, variable(&root, "MokListRT")).unwrap();
+    completed.approval_code = None;
+    persist(&db, &completed).await.unwrap();
+    let authentication = std::fs::read(&auth).unwrap();
+    request_missing(&db, &request, &mut completed, &required())
+        .await
+        .unwrap();
+    assert_eq!(completed.approval_code, None);
+    assert!(!pending.exists());
+    assert_eq!(std::fs::read(&auth).unwrap(), authentication);
+    assert_eq!(authorities(&completed), before);
+}
+
+#[tokio::test]
+#[ignore = "requires the native mokutil component fixture"]
+async fn native_completed_setup_refreshes_a_preexisting_module_only_request() {
+    use crate::fde::enrollment::{
+        CertificatePurpose, observe_certificates, persist, request_missing,
+    };
+
+    let root = std::path::PathBuf::from(std::env::var_os("FDE_MOK_NATIVE_ROOT").unwrap());
+    let (db, _) = database(&root).await;
+    let mut completed = enrollment(&db, Some(&root.join("other.der"))).await;
+    completed.approval_code = None;
+    persist(&db, &completed).await.unwrap();
+    let before = authorities(&completed);
+    let request = MokRequest::in_fixture(&root).await.unwrap();
+    let pending = variable(&root, "MokNew");
+    let auth = variable(&root, "MokAuth");
+    let module_request = std::fs::read(&pending).unwrap();
+    let ordinary_authentication = std::fs::read(&auth).unwrap();
+    std::fs::remove_file(&pending).unwrap();
+    let hash = std::fs::read_to_string(root.join("new.hash")).unwrap();
+    request
+        .submit(&[root.join("other.der")], hash.trim())
+        .await
+        .unwrap();
+    let enrolled = variable(&root, "MokListRT");
+    std::fs::rename(&pending, &enrolled).unwrap();
+    let image_enrollment = std::fs::read(&enrolled).unwrap();
+    std::fs::write(&pending, &module_request).unwrap();
+    std::fs::write(&auth, &ordinary_authentication).unwrap();
+    let required = || {
+        vec![
+            (CertificatePurpose::Image, root.join("other.der")),
+            (CertificatePurpose::Modules, root.join("certificate.der")),
+        ]
+    };
+    request_missing(&db, &request, &mut completed, &required())
+        .await
+        .unwrap();
+    let code = completed.approval_code.clone().unwrap();
+    let progress = observe_certificates(&request, Some(code.clone()), required())
+        .await
+        .unwrap();
+    assert_eq!(progress.approval_code.as_deref(), Some(code.as_str()));
+    assert!(!progress.firmware_enrolled);
+    assert_eq!(std::fs::read(&pending).unwrap(), module_request);
+    assert_eq!(std::fs::read(&enrolled).unwrap(), image_enrollment);
+    assert_ne!(std::fs::read(&auth).unwrap(), ordinary_authentication);
+    assert!(
+        request
+            .setup()
+            .owned_pending(&request)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(authorities(&completed), before);
+    let stored = db
+        .peek()
+        .await
+        .as_private()
+        .as_fde_enrollment()
+        .de()
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.approval_code, completed.approval_code);
+}
+
+#[tokio::test]
+#[ignore = "requires the native mokutil component fixture"]
 async fn native_application_pause_recovers_before_journal_with_current_credentials() {
     let root = std::path::PathBuf::from(std::env::var_os("FDE_MOK_NATIVE_ROOT").unwrap());
     let (db, account) = database(&root).await;

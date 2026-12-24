@@ -297,10 +297,11 @@ for (const [namespace, name] of [
     'fde::enrollment::tests',
     'native_approval_instructions_require_current_successful_setup_authentication',
   ],
-  [
-    'fde::enrollment::pause::tests',
+  ...[
+    'native_completed_setup_requests_lost_keys_under_a_fresh_approval_code',
+    'native_completed_setup_refreshes_a_preexisting_module_only_request',
     'native_application_pause_recovers_before_journal_with_current_credentials',
-  ],
+  ].map(name => ['fde::enrollment::pause::tests', name]),
   ...[
     'native_enrollment_recovery_repairs_console_and_withdrawal_before_reserving',
     'native_enrollment_recovery_requires_console_repair_but_not_an_unlocked_console',
