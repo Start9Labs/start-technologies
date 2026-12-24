@@ -31,8 +31,9 @@ table bridge startwrt_lan_guard {
 	chain forward {
 		type filter hook forward priority filter; policy accept;
 		meta ibrname "br-usb_eth*" iifname "usb_eth*" accept
-		ether type ip meta l4proto udp udp sport 67 udp dport 68 counter drop
-		ether type ip6 meta l4proto udp udp sport 547 udp dport 546 counter drop
-		ether type ip6 meta l4proto ipv6-icmp icmpv6 type nd-router-advert ether saddr != @ra_allow counter drop
+		# A copy leaving a tagged port has ether type 802.1Q.
+		meta protocol ip meta l4proto udp udp sport 67 udp dport 68 counter drop
+		meta protocol ip6 meta l4proto udp udp sport 547 udp dport 546 counter drop
+		meta protocol ip6 meta l4proto ipv6-icmp icmpv6 type nd-router-advert ether saddr != @ra_allow counter drop
 	}
 }
