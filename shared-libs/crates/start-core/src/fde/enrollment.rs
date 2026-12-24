@@ -179,6 +179,7 @@ pub async fn begin(
         #[cfg(target_os = "linux")]
         super::capture::check_eligibility().await?;
         let request = MokRequest::acquire_for_enrollment().await?;
+        recover_before_enrollment(&ctx.db, &request, Path::new("/")).await?;
         let zram_was_active = crate::system::zram_active().await?;
         let result = async {
             crate::system::disable_zram().await?;
@@ -201,6 +202,28 @@ pub async fn begin(
         result
     })
     .await
+}
+
+/// The caller freshly authenticates and holds `password_changes` before the MOK lease.
+/// Console recovery and withdrawal complete before setup reserves shared authentication.
+async fn recover_before_enrollment(
+    db: &TypedPatchDb<crate::db::model::Database>,
+    request: &MokRequest,
+    root: &Path,
+) -> Result<(), Error> {
+    crate::account::password::recover_shadow_in(db, root).await?;
+    if request.setup().withdrawal_pending().await? {
+        let hash = crate::auth::start9_password_hash(root)
+            .await?
+            .ok_or_else(|| {
+                Error::new(
+                    eyre!(t!("auth.password-incorrect")),
+                    ErrorKind::IncorrectPassword,
+                )
+            })?;
+        request.resume_setup_withdrawal(&hash).await?;
+    }
+    Ok(())
 }
 
 /// The caller owns `password_changes` through the authority check and swap change.
@@ -312,6 +335,9 @@ async fn enroll(ctx: &RpcContext, request: &MokRequest) -> Result<FdeEnrollmentP
         certificates,
     })
 }
+
+#[cfg(test)]
+mod recovery_tests;
 
 #[cfg(test)]
 mod tests {

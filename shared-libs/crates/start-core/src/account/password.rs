@@ -138,7 +138,8 @@ pub(crate) async fn recover_shadow(db: &TypedPatchDb<Database>) -> Result<bool, 
     recover_shadow_in(db, std::path::Path::new("/")).await
 }
 
-async fn recover_shadow_in(
+/// The caller serializes credential writers and retains the console filesystem view.
+pub(crate) async fn recover_shadow_in(
     db: &TypedPatchDb<Database>,
     root: &std::path::Path,
 ) -> Result<bool, Error> {

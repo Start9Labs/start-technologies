@@ -290,6 +290,10 @@ test(
 )
 for (const [namespace, name] of [
   ...[
+    'native_enrollment_recovery_repairs_console_and_withdrawal_before_reserving',
+    'native_enrollment_recovery_rejects_unrepaired_or_locked_console_before_handoff',
+  ].map(name => ['fde::enrollment::recovery_tests', name]),
+  ...[
     'native_pending_refresh_preserves_subjects_and_changes_authentication',
     'native_unpatched_tool_rejects_before_request_mutation',
     'native_auth_failure_preserves_other_subjects_and_retry_finishes',
