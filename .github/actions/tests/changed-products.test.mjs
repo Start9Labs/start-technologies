@@ -34,6 +34,8 @@ for (const [path, push, pullRequest = push, osImage = false] of [
   ['package-lock.json', WEB],
   ['package.json', WEB, undefined, true],
   ['projects/start-sdk/lib/index.ts', ['start-os']],
+  ['projects/start-sdk/docs/gitea-workflows/release.yml', []],
+  ['projects/start-sdk/docs/package-template/package.json', []],
   [
     'projects/start-os/build/image-recipe/build.sh',
     ['start-os'],

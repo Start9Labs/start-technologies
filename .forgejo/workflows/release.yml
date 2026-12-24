@@ -123,7 +123,7 @@ jobs:
       - name: Provision workspace build key
         run: |
           mkdir -p .startos
-          cp ~/.startos/id.key.pem .startos/build-key
+          cp ~/.startos/id.key.pem .startos/build.key.pem
         shell: bash
       - name: Install package dependencies
         run: npm ci
