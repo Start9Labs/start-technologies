@@ -35,6 +35,8 @@ pub struct WgInterface {
     pub addresses: Vec<String>,
     #[uci(default)]
     pub disabled: Option<String>,
+    #[uci(default)]
+    pub fwmark: Option<String>,
     /// Interface MTU. When unset, wireguard.sh leaves the kernel default
     /// (1420 on a clean 1500-byte path).
     #[uci(default)]
@@ -412,11 +414,8 @@ fn wg_server_v6_groups(cfgs: &Configs, profile_interface: &str) -> Option<[u16; 
     if !crate::profiles::is_ipv6_enabled(cfgs) {
         return None;
     }
-    let outbound = profile
-        .outbound
-        .clone()
-        .unwrap_or_else(|| "wan".to_string());
-    if !crate::profiles::outbound_supports_ipv6(cfgs, &outbound) {
+    let gateway = profile.gateway(&cfgs["startwrt"]);
+    if !crate::profiles::outbound_supports_ipv6(cfgs, &gateway) {
         return None;
     }
 
@@ -585,7 +584,7 @@ pub(crate) fn sync_peer_policy_routes(
     let Some(profile) = crate::profiles::uci_profile(&cfgs["startwrt"], profile_interface) else {
         return Ok(());
     };
-    if profile.outbound.as_deref().unwrap_or("wan") == "wan" {
+    if profile.gateway(&cfgs["startwrt"]) == crate::profiles::DEFAULT_WAN_ZONE {
         return Ok(());
     }
     let table = u32::from(profile.vpn_slot());
@@ -1105,6 +1104,7 @@ pub async fn set(
         validate_private_key(key)?;
     }
 
+    let _policy = crate::outbound::lock_policy().await?;
     let profile_interface = &profile;
     let wg_interface_name = format!("wg_{}", profile_interface);
 
@@ -1177,6 +1177,7 @@ pub async fn set(
 
         // Enable proxy ARP on the profile's LAN interface so LAN devices can reach VPN peers
         sync_proxy_arp(&mut cfgs, profile_interface)?;
+        crate::outbound::reconcile_profile_guards(&mut cfgs)?;
 
         // Read vlan_tag before dump_all consumes cfgs
         let vlan_tag = {
@@ -1242,6 +1243,7 @@ pub async fn set(
 /// Delete VPN server configuration for a profile
 #[instrument(skip_all)]
 pub async fn delete(_ctx: ServerContext, args: DeleteArgs) -> Result<(), Error> {
+    let _policy = crate::outbound::lock_policy().await?;
     let profile_interface = &args.profile;
     let wg_interface_name = format!("wg_{}", profile_interface);
 
@@ -1306,6 +1308,7 @@ pub async fn delete(_ctx: ServerContext, args: DeleteArgs) -> Result<(), Error> 
 
         // Disable proxy ARP now that no VPN server exists for this profile
         sync_proxy_arp(&mut cfgs, profile_interface)?;
+        crate::outbound::reconcile_profile_guards(&mut cfgs)?;
 
         // Read vlan_tag before dump_all consumes cfgs
         let vlan_tag = {
@@ -2110,6 +2113,7 @@ fn set_wireguard_interface(
             None
         };
         wg_iface.addresses = addresses.clone();
+        wg_iface.fwmark = Some(crate::outbound::direct_wan_fwmark());
         section.set(&wg_iface)?;
         found = true;
         break;
@@ -2132,6 +2136,7 @@ fn set_wireguard_interface(
             },
             addresses,
             disabled: None,
+            fwmark: Some(crate::outbound::direct_wan_fwmark()),
             mtu: None,
         };
         cfgs["network"].append(&new_iface, Some(interface_name))?;

@@ -2,13 +2,13 @@ use std::net::IpAddr;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use uciedit::openwrt::NetworkInterface;
+use uciedit::openwrt::UciSystemDns;
 use uciedit::{parse_all, Arena, Configs};
 
 use crate::adopt::OWNED_SMARTDNS_INIT;
+use crate::outbound::{self, SystemOutbound, DIRECT_WAN_MARK};
 use crate::prelude::*;
 use crate::profiles::{UciProfile, DEFAULT_WAN_ZONE};
-use crate::CtrlContext;
 
 /// A single DNS server entry with protocol info.
 /// `ssl: false` = plain UDP on port 53.
@@ -20,8 +20,17 @@ pub struct DnsServer {
 }
 rpc_toolkit::reflect_ts!(DnsServer);
 
-/// SmartDNS bind port constants.
+/// The WAN's servers, while the WAN is the system gateway. Profile groups follow
+/// it, by VLAN tag.
 pub const SMARTDNS_SYSTEM_PORT: u16 = 5300;
+/// Servers for the router's own lookups alone.
+pub(crate) const SMARTDNS_ROUTER_PORT: u16 = 5299;
+/// The WAN's servers while the VPN policy blocks the former WAN listener.
+pub(crate) const SMARTDNS_WAN_PORT: u16 = 5298;
+const ISP_GROUP: &str = "isp";
+const ISP_RESOLVERS: &str = "/tmp/resolv.conf.d/resolv.conf.auto";
+pub(crate) const SMARTDNS_UPSTREAM_PREFIX: &str = "127.0.0.1#";
+pub(crate) const SYSTEM_DNS_SECTION: &str = "system_dns";
 pub const SMARTDNS_CONF_PATH: &str = "/etc/smartdns/smartdns.conf";
 /// Opens every configuration [`generate_smartdns_conf`] writes; the package's
 /// scripts match it too.
@@ -52,23 +61,78 @@ pub fn smartdns_port_for_vlan(vlan_tag: u16) -> u16 {
     SMARTDNS_SYSTEM_PORT + vlan_tag
 }
 
+/// The dnsmasq `server` entry of a resolver on loopback.
+pub(crate) fn loopback_upstream(port: u16) -> String {
+    format!("{SMARTDNS_UPSTREAM_PREFIX}{port}")
+}
+
+/// The port that answers from the WAN's servers.
+pub(crate) fn wan_dns_port(cfgs: &Configs) -> u16 {
+    wan_dns_route(&outbound::system(&cfgs["startwrt"])).0
+}
+
+fn wan_dns_route(router: &SystemOutbound) -> (u16, SmartDnsEgress) {
+    if router.gateway == DEFAULT_WAN_ZONE {
+        (SMARTDNS_SYSTEM_PORT, SmartDnsEgress::Unmarked)
+    } else {
+        (SMARTDNS_WAN_PORT, SmartDnsEgress::WanOnly)
+    }
+}
+
+fn isp_resolvers(resolv_conf: &str, ifindex: impl Fn(&str) -> Option<u32>) -> Vec<DnsServer> {
+    resolv_conf
+        .lines()
+        .filter_map(|line| line.strip_prefix("nameserver "))
+        .filter_map(|line| {
+            let line = line.trim();
+            let (address, scope) = line
+                .split_once('%')
+                .map_or((line, None), |(addr, scope)| (addr, Some(scope)));
+            let address = match (address.parse::<IpAddr>().ok()?, scope) {
+                (IpAddr::V6(addr), scope) if addr.is_unicast_link_local() => {
+                    // SmartDNS treats a dot in the scope as IPv4 syntax.
+                    let scope = ifindex(scope?)?;
+                    format!("{addr}%{scope}")
+                }
+                (addr, None) => addr.to_string(),
+                _ => return None,
+            };
+            Some(DnsServer {
+                address,
+                ssl: false,
+            })
+        })
+        .collect()
+}
+
+/// The dnsmasq `server` entries that ask `servers` through a VPN's tunnel.
+pub(crate) fn vpn_upstreams(servers: &[String], via: &str) -> Vec<String> {
+    servers.iter().map(|ip| format!("{ip}@{via}")).collect()
+}
+
 /// A SmartDNS server group with its bind address and upstream servers.
 pub struct SmartDnsGroup {
     pub name: String,
     pub port: u16,
     pub servers: Vec<DnsServer>,
-    /// Interface the upstream sockets are bound to. Unset follows the main table.
-    pub interface: Option<String>,
+    pub(crate) egress: SmartDnsEgress,
 }
 
-/// Where a profile's DNS queries are resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SmartDnsEgress {
+    Unmarked,
+    WanOnly,
+    Tunnel(String),
+}
+
+/// Where the DNS queries of a profile, or of the router, are resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProfileDns {
     /// The WAN's DHCP-supplied resolvers, through the main dnsmasq.
     Isp,
     /// The system SmartDNS group.
     System,
-    /// A per-profile SmartDNS group, bound to the VPN interface when `via` is set.
+    /// A SmartDNS group of its own, bound to the VPN interface when `via` is set.
     Group {
         servers: Vec<DnsServer>,
         source: &'static str,
@@ -94,9 +158,9 @@ impl ProfileDns {
     }
 }
 
-/// Resolves a profile's DNS route. A VPN-routed profile never resolves through
-/// SmartDNS's WAN-bound system group.
-pub fn profile_dns(cfgs: &Configs, outbound: &str, dns_override: &[DnsServer]) -> ProfileDns {
+/// Resolves the DNS route of a profile, or of the router. One routed through a VPN
+/// never resolves through SmartDNS's WAN-bound system group.
+pub fn outbound_dns(cfgs: &Configs, outbound: &str, dns_override: &[DnsServer]) -> ProfileDns {
     let via = (outbound != DEFAULT_WAN_ZONE).then(|| outbound.to_string());
     if !dns_override.is_empty() {
         return ProfileDns::Group {
@@ -143,7 +207,7 @@ pub fn fallback_dns_servers() -> Vec<DnsServer> {
 
 /// Addresses asked in plain DNS through a VPN's tunnel.
 pub fn tunnel_dns_servers(cfgs: &Configs, vpn_interface: &str) -> Vec<IpAddr> {
-    match profile_dns(cfgs, vpn_interface, &[]) {
+    match outbound_dns(cfgs, vpn_interface, &[]) {
         ProfileDns::Group { servers, .. } => servers
             .iter()
             .filter_map(|server| server.address.parse().ok())
@@ -155,19 +219,13 @@ pub fn tunnel_dns_servers(cfgs: &Configs, vpn_interface: &str) -> Vec<IpAddr> {
     }
 }
 
-/// The `list dns` entries of a VPN interface that are IP addresses.
+/// The DNS servers of an outbound VPN that are IP addresses.
 pub fn vpn_dns_servers(cfgs: &Configs, vpn_interface: &str) -> Vec<String> {
-    cfgs["network"]
-        .sections
-        .iter()
-        .find(|s| s.name().as_deref() == Some(vpn_interface))
-        .and_then(|s| s.get::<NetworkInterface>().ok())
-        .map(|iface| {
-            iface
-                .dns
-                .iter()
+    crate::vpn_client::client_by_interface(cfgs, vpn_interface)
+        .map(|meta| {
+            meta.dns
+                .into_iter()
                 .filter(|s| s.parse::<IpAddr>().is_ok())
-                .cloned()
                 .collect()
         })
         .unwrap_or_default()
@@ -188,20 +246,20 @@ pub fn generate_smartdns_conf(groups: &[SmartDnsGroup]) -> String {
                 group.port, group.name
             ));
         }
-        let interface = group
-            .interface
-            .as_ref()
-            .map(|i| format!(" -interface {i}"))
-            .unwrap_or_default();
+        let egress = match &group.egress {
+            SmartDnsEgress::Unmarked => String::new(),
+            SmartDnsEgress::WanOnly => format!(" -set-mark {DIRECT_WAN_MARK}"),
+            SmartDnsEgress::Tunnel(interface) => format!(" -interface {interface}"),
+        };
         for server in &group.servers {
             if server.ssl {
                 conf.push_str(&format!(
-                    "server-https https://{}/dns-query -group {} -exclude-default-group{interface}\n",
+                    "server-https https://{}/dns-query -group {} -exclude-default-group{egress}\n",
                     server.address, group.name
                 ));
             } else {
                 conf.push_str(&format!(
-                    "server {} -group {} -exclude-default-group{interface}\n",
+                    "server {} -group {} -exclude-default-group{egress}\n",
                     server.address, group.name
                 ));
             }
@@ -226,47 +284,72 @@ pub fn serialize_dns_server_list(servers: &[DnsServer]) -> Vec<String> {
         .collect()
 }
 
+pub(crate) fn system_dns_settings(cfgs: &Configs) -> Option<UciSystemDns> {
+    cfgs["startwrt"].sections.iter().find_map(|section| {
+        (section.name().as_deref() == Some(SYSTEM_DNS_SECTION))
+            .then(|| section.get::<UciSystemDns>().ok())
+            .flatten()
+    })
+}
+
 /// Read system DNS servers from the `system_dns` section in `/etc/config/startwrt`.
 pub fn get_system_dns_servers(cfgs: &Configs) -> Vec<DnsServer> {
-    use uciedit::openwrt::UciSystemDns;
-
-    for section in &cfgs["startwrt"].sections {
-        if let Ok(sys_dns) = section.get::<UciSystemDns>() {
-            if section.name().as_deref() == Some("system_dns") {
-                return parse_dns_server_list(&sys_dns.servers);
-            }
-        }
-    }
-    Vec::new()
+    system_dns_settings(cfgs)
+        .map(|settings| parse_dns_server_list(&settings.servers))
+        .unwrap_or_default()
 }
 
 /// Collect all SmartDNS groups (system + per-profile) from the current config.
 pub fn collect_smartdns_groups(cfgs: &Configs) -> Vec<SmartDnsGroup> {
     let mut groups = Vec::new();
-
-    // System DNS group
+    let startwrt = &cfgs["startwrt"];
+    let router = outbound::system(startwrt);
+    let (wan_port, wan_egress) = wan_dns_route(&router);
+    let group_egress =
+        |via: Option<String>| via.map_or_else(|| wan_egress.clone(), SmartDnsEgress::Tunnel);
     let system_servers = get_system_dns_servers(cfgs);
     if !system_servers.is_empty() {
         groups.push(SmartDnsGroup {
             name: "system".into(),
-            port: SMARTDNS_SYSTEM_PORT,
+            port: wan_port,
             servers: system_servers,
-            interface: None,
+            egress: wan_egress.clone(),
+        });
+    } else if wan_egress == SmartDnsEgress::WanOnly || !router.dns.is_empty() {
+        let resolv_conf = std::fs::read_to_string(ISP_RESOLVERS).unwrap_or_default();
+        groups.push(SmartDnsGroup {
+            name: ISP_GROUP.into(),
+            port: wan_port,
+            servers: isp_resolvers(&resolv_conf, |device| {
+                nix::net::if_::if_nametoindex(device).ok()
+            }),
+            egress: wan_egress.clone(),
         });
     }
 
-    for section in &cfgs["startwrt"].sections {
+    if let ProfileDns::Group { servers, via, .. } = outbound_dns(cfgs, &router.gateway, &router.dns)
+    {
+        groups.push(SmartDnsGroup {
+            name: "router".into(),
+            port: SMARTDNS_ROUTER_PORT,
+            servers,
+            egress: group_egress(via),
+        });
+    }
+
+    for section in &startwrt.sections {
         let Ok(profile) = section.get::<UciProfile>() else {
             continue;
         };
-        let outbound = profile.outbound.as_deref().unwrap_or(DEFAULT_WAN_ZONE);
+        let gateway = profile.gateway(startwrt);
         let dns_override = parse_dns_server_list(&profile.dns_override);
-        if let ProfileDns::Group { servers, via, .. } = profile_dns(cfgs, outbound, &dns_override) {
+        if let ProfileDns::Group { servers, via, .. } = outbound_dns(cfgs, &gateway, &dns_override)
+        {
             groups.push(SmartDnsGroup {
                 name: format!("profile_{}", profile.interface),
                 port: smartdns_port_for_vlan(profile.vlan_tag),
                 servers,
-                interface: via,
+                egress: group_egress(via),
             });
         }
     }
@@ -281,59 +364,109 @@ pub async fn load_smartdns_groups(uci_root: impl AsRef<Path>) -> Result<Vec<Smar
     Ok(collect_smartdns_groups(&cfgs))
 }
 
-/// Regenerate `/etc/smartdns/smartdns.conf` from current config state and restart SmartDNS.
-///
-/// Collects SmartDNS groups from the given configs (sync), then writes the
-/// config file and restarts the service (async). The `Configs` reference is
-/// NOT held across any `.await` point.
-pub async fn regenerate_smartdns(ctx: &impl CtrlContext, cfgs: &Configs<'_>) -> Result<(), Error> {
-    if !ctx.effectful() {
-        return Ok(());
-    }
-    let groups = collect_smartdns_groups(cfgs);
-    apply_smartdns_groups(groups).await
+/// The caller holds the outbound policy lock.
+pub(crate) async fn regenerate_smartdns(uci_root: impl AsRef<Path>) -> Result<(), Error> {
+    let groups = load_smartdns_groups(uci_root).await?;
+    apply_smartdns_conf(desired_smartdns_conf(&groups)).await
 }
 
-/// Writes the SmartDNS config and restarts the service.
-/// With no groups, removes the config and stops the service.
-pub async fn apply_smartdns_groups(groups: Vec<SmartDnsGroup>) -> Result<(), Error> {
-    if groups.is_empty() {
+fn desired_smartdns_conf(groups: &[SmartDnsGroup]) -> Option<String> {
+    (!groups.is_empty()).then(|| generate_smartdns_conf(groups))
+}
+
+async fn apply_smartdns_conf(conf: Option<String>) -> Result<(), Error> {
+    let Some(conf) = conf else {
         // Without a bind directive, SmartDNS takes dnsmasq's port 53.
         let _ = tokio::fs::remove_file(SMARTDNS_CONF_PATH).await;
         let _ =
             crate::run_quiet_async(tokio::process::Command::new(OWNED_SMARTDNS_INIT).arg("stop"))
                 .await;
         return Ok(());
-    }
+    };
+    startos::util::io::write_file_atomic(SMARTDNS_CONF_PATH, conf).await?;
+    restart_smartdns().await
+}
 
-    let conf = generate_smartdns_conf(&groups);
-    tokio::fs::create_dir_all("/etc/smartdns").await?;
-    tokio::fs::write(SMARTDNS_CONF_PATH, &conf).await?;
-    restart_smartdns().await;
+pub(crate) async fn restart_smartdns() -> Result<(), Error> {
+    if tokio::fs::try_exists(SMARTDNS_CONF_PATH).await? {
+        crate::run_init_script(Path::new(OWNED_SMARTDNS_INIT), "restart").await?;
+    }
     Ok(())
 }
 
-pub(crate) async fn restart_smartdns() {
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new(OWNED_SMARTDNS_INIT).arg("restart"))
-            .await;
+/// Restores SmartDNS and its configuration after a failed apply or upgrade.
+pub async fn heal_smartdns_conf(uci_root: impl AsRef<Path>) -> Result<(), Error> {
+    let _lock = crate::outbound::lock_policy().await?;
+    let groups = load_smartdns_groups(uci_root).await?;
+    let current = tokio::fs::read_to_string(SMARTDNS_CONF_PATH).await.ok();
+    reconcile_smartdns(desired_smartdns_conf(&groups), current).await
 }
 
-/// Rewrites the SmartDNS config from UCI, restarting SmartDNS only when it differs.
-/// sysupgrade does not keep the config file.
-pub async fn heal_smartdns_conf(uci_root: impl AsRef<Path>) -> Result<(), Error> {
-    let groups = load_smartdns_groups(uci_root).await?;
-    let wanted = (!groups.is_empty()).then(|| generate_smartdns_conf(&groups));
-    let current = tokio::fs::read_to_string(SMARTDNS_CONF_PATH).await.ok();
-    if current == wanted {
+/// Hotplug refreshes only SmartDNS configuration managed by an active installation.
+pub(crate) async fn refresh_wan_resolvers() -> Result<(), Error> {
+    use crate::adopt::{is_image_install, read_install, REMOVING_MARKER};
+
+    let _lock = crate::outbound::lock_policy().await?;
+    let uci_root = Path::new("/etc/config");
+    if !is_image_install()
+        && (Path::new(REMOVING_MARKER).exists() || !read_install(uci_root).await?.adopted)
+    {
         return Ok(());
     }
-    apply_smartdns_groups(groups).await
+    let current = tokio::fs::read_to_string(SMARTDNS_CONF_PATH).await.ok();
+    if !current.as_deref().is_some_and(is_generated) {
+        return Ok(());
+    }
+    let groups = load_smartdns_groups(uci_root).await?;
+    if !groups.iter().any(|group| group.name == ISP_GROUP) {
+        return Ok(());
+    }
+    reconcile_smartdns(desired_smartdns_conf(&groups), current).await
+}
+
+async fn reconcile_smartdns(wanted: Option<String>, current: Option<String>) -> Result<(), Error> {
+    if current != wanted {
+        return apply_smartdns_conf(wanted).await;
+    }
+    if wanted.is_some()
+        && !crate::init_script_status(Path::new(OWNED_SMARTDNS_INIT), "running")
+            .await?
+            .success()
+    {
+        restart_smartdns().await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isp_resolvers_keep_scoped_link_local_servers() {
+        let servers = isp_resolvers(
+            "# Interface wan6\nnameserver 2001:db8::53\nnameserver fe80::1%eth1.10\n\
+             nameserver fe80::1\nnameserver fe80::1%missing\n\
+             # Interface wan\nnameserver 192.0.2.53\nsearch lan\n",
+            |device| (device == "eth1.10").then_some(7),
+        );
+        let group = SmartDnsGroup {
+            name: ISP_GROUP.into(),
+            port: SMARTDNS_WAN_PORT,
+            servers,
+            egress: SmartDnsEgress::WanOnly,
+        };
+        let conf = generate_smartdns_conf(&[group]);
+        let upstreams: Vec<_> = conf
+            .lines()
+            .filter_map(|line| line.strip_prefix("server "))
+            .filter_map(|line| line.split_whitespace().next())
+            .collect();
+        assert_eq!(upstreams, ["2001:db8::53", "fe80::1%7", "192.0.2.53"]);
+        assert!(conf.contains(&format!(
+            "server fe80::1%7 -group isp -exclude-default-group -set-mark {DIRECT_WAN_MARK}"
+        )));
+    }
 
     #[test]
     fn test_smartdns_port_for_vlan() {
@@ -347,7 +480,7 @@ mod tests {
         let groups = vec![SmartDnsGroup {
             name: "system".into(),
             port: 5300,
-            interface: None,
+            egress: SmartDnsEgress::Unmarked,
             servers: vec![
                 DnsServer {
                     address: "1.1.1.1".into(),
@@ -374,7 +507,7 @@ mod tests {
             SmartDnsGroup {
                 name: "system".into(),
                 port: 5300,
-                interface: None,
+                egress: SmartDnsEgress::Unmarked,
                 servers: vec![DnsServer {
                     address: "9.9.9.9".into(),
                     ssl: false,
@@ -383,7 +516,7 @@ mod tests {
             SmartDnsGroup {
                 name: "profile_guest".into(),
                 port: 5401,
-                interface: None,
+                egress: SmartDnsEgress::Unmarked,
                 servers: vec![
                     DnsServer {
                         address: "1.1.1.1".into(),
@@ -487,7 +620,7 @@ mod tests {
             SmartDnsGroup {
                 name: "system".into(),
                 port: 5300,
-                interface: None,
+                egress: SmartDnsEgress::Unmarked,
                 servers: vec![DnsServer {
                     address: "9.9.9.9".into(),
                     ssl: false,
@@ -496,7 +629,7 @@ mod tests {
             SmartDnsGroup {
                 name: "profile_guest".into(),
                 port: 5401,
-                interface: None,
+                egress: SmartDnsEgress::Unmarked,
                 servers: vec![
                     DnsServer {
                         address: "1.1.1.1".into(),
@@ -543,7 +676,7 @@ server-https https://8.8.8.8/dns-query -group profile_guest -exclude-default-gro
                     ssl: true,
                 },
             ],
-            interface: Some("wg_proton".into()),
+            egress: SmartDnsEgress::Tunnel("wg_proton".into()),
         }];
         let conf = generate_smartdns_conf(&groups);
         assert!(conf.contains(

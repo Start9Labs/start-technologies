@@ -45,7 +45,7 @@ To access the web interface securely over HTTPS, download and trust your router'
 
 The StartWRT web interface is organized into five sections:
 
-- **Internet** — [WAN settings](wan.md), [published ports](published-ports.md), [outbound VPNs](outbound-vpn.md)
+- **Internet** — [WAN settings](wan.md), [published ports](published-ports.md), [outbound VPNs](outbound-vpn.md), [outbound traffic](outbound-traffic.md)
 - **Network** — [LAN settings](lan.md), [connected devices](devices.md)
 - **Security Profiles** — [Create and manage access control profiles](security-profiles.md)
 - **Points of Entry** — [Ethernet ports](ethernet.md), [Wi-Fi passwords](wifi.md), [inbound VPN servers](inbound-vpn.md)

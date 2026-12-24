@@ -616,11 +616,11 @@ struct WanDnsSetRequest {
     servers: Option<Vec<DnsServer>>,
 }
 // Response: null
-// Backend: stores custom servers in the `startwrt` config (`system_dns`
-// section), sets `peerdns` on wan/wan6 (0 for Custom, 1 for Isp), rewrites
-// per-profile DNS forwarding (dnsmasq + firewall DNAT), regenerates the
-// SmartDNS config, then runs the full reload_system() (network + smartdns +
-// firewall + dnsmasq)
+// Backend: stores custom servers under `startwrt.system_dns`. Custom mode
+// suppresses peer and static WAN resolvers and forwards the router's own
+// lookups to SmartDNS. ISP mode uses peer resolvers or the static IPv4
+// gateway. Both modes also update profile forwarding, regenerate SmartDNS's
+// configuration, and reload network, SmartDNS, firewall and dnsmasq.
 ```
 
 ### `wan.ddns-get`
@@ -1489,8 +1489,11 @@ struct OutboundVpn {
     /// "Internet" or another VPN's label (for chaining)
     target: String,
     enabled: bool,
-    /// Which security profiles route through this VPN
+    /// The profiles whose traffic this VPN carries, those that follow the
+    /// system gateway included
     used_by: Vec<String>,
+    /// Whether this VPN is the system gateway (`outbound.get`)
+    used_by_router: bool,
     /// True when the WG config supplied at least one IPv6 `Address`. Non-admin
     /// profiles pointed at an outbound VPN with `supports_ipv6 == false` get
     /// IPv6 disabled (RA/DHCPv6) to avoid leaking around the tunnel. The admin
@@ -1507,7 +1510,7 @@ struct OutboundVpn {
     /// WAN counts as IPv6 while the WAN carries IPv6; a chained one not yet
     /// looked up counts as IPv4 when its target has an IPv4 address.
     default_mtu: u16,
-    /// Resolvers reached through the tunnel (the interface's `list dns`).
+    /// Resolvers reached through the tunnel (the VPN's `list dns`).
     dns: Vec<IpAddr>,
     status: OutboundVpnStatus,
     /// Seconds since the tunnel's latest handshake, measured on the router.
@@ -1555,7 +1558,9 @@ struct OutboundVpnCreateResponse {
 // the VPN's own MTU; a commented `#MTU` is ignored. The dedicated vpn_<X> egress zone also gets
 // `option mtu_fix 1` (TCP MSS clamp) as a backstop against too-high MTU.
 // The address entries of the .conf's `DNS =` line (or `dns`, when given)
-// become `list dns`; search-domain entries are dropped.
+// become `list dns` on the VPN's `startwrt.vpn_client` section; search-domain
+// entries are dropped. netifd gives an interface's own `dns` list to the
+// router's resolver.
 //
 // DNS for a profile routed through the VPN, first match wins: the profile's
 // custom servers, then the VPN's `list dns`, then the system custom servers —
@@ -1628,14 +1633,15 @@ struct OutboundVpnUpdateRequest {
     /// edit form always submits the field's current value.
     #[serde(default)]
     mtu: Option<u16>,
-    /// Replaces the interface's `list dns`. null/absent keeps it.
+    /// Replaces the VPN's `list dns`. null/absent keeps it.
     #[serde(default)]
     dns: Option<Vec<IpAddr>>,
 }
 // Response: null
-// Backend: updates label+target metadata and the interface `mtu` and `dns`
-// options. Bounces the WG interface when its MTU changed or it was retargeted; a DNS
-// change rewrites the DNS forwarding of the profiles routed through it.
+// Backend: updates the label, target and `list dns` metadata and the interface
+// `mtu` option. Bounces the WG interface when its MTU changed or it was
+// retargeted; a DNS change rewrites the DNS forwarding of the profiles routed
+// through it.
 //
 // Validation: same `target` rules as vpn-client.create, except the disabled
 // and chained-endpoint checks run ONLY when `target` differs from the stored
@@ -1653,8 +1659,8 @@ struct OutboundVpnDeleteRequest {
 }
 // Response: null
 // Backend: removes UCI interface+peer sections and reloads network. Fails with
-// VpnHasDependents while another VPN chains through it; profiles routed through
-// it revert to `wan`.
+// VpnHasDependents while another VPN chains through it, and with VpnInUse (1029)
+// while it carries the router's or a profile's traffic.
 ```
 
 ### `vpn-client.set-enabled`
@@ -1668,8 +1674,47 @@ struct OutboundVpnSetEnabledRequest {
 // Response: null
 // Backend: sets/clears UCI disabled flag, brings the WG interface up/down, and
 // reloads network. Disabling fails with VpnHasDependents while another VPN
-// chains through it, and reverts profiles routed through it to `wan`.
+// chains through it, and with VpnInUse while it carries the router's or a
+// profile's traffic.
 ```
+
+### `outbound.get`
+
+```rust
+// Request: {}
+
+#[derive(Serialize, Deserialize)]
+struct SystemOutbound {
+    /// "wan" or an outbound VPN's interface. Carries the router's own
+    /// connections and those of every profile whose `outbound` is null.
+    gateway: String,
+    /// Servers for the router's own lookups, reached through `gateway`. Empty
+    /// uses the gateway's DNS. Profiles never use them.
+    dns: Vec<DnsServer>,
+}
+// Response: SystemOutbound
+```
+
+### `outbound.set`
+
+```rust
+// Request: SystemOutbound
+// Response: null
+// Errors: NotFound for an unknown gateway, VpnDisabled for a disabled VPN.
+//   Network when the firewall cannot hold router and follower traffic off the
+//   WAN, which leaves the settings unchanged, or when saved policy did not take
+//   effect, which leaves those outbound connections off the WAN.
+// Backend: stores `startwrt.system_outbound`, reapplies every profile that
+// follows it, and rewrites the router's policy rules (`router_outbound_*`) and
+// DNS forwarding. A `dns` change alone leaves an active routing policy in place.
+// An nftables include marks the router's connections. The policy rules send
+// marked packets to the VPN's routing table and refuse them while it is down.
+// Time sync, the lookups of its servers, a VPN's own packets, and the lookup
+// of the server of a VPN that connects over the WAN always use the WAN.
+```
+
+A profile stores a pinned WAN as `outbound 'direct'`. An absent `outbound`, or the
+`wan` that releases before 1.6.0 stored, follows the system gateway.
 
 ---
 
@@ -2067,8 +2112,10 @@ struct Profile<ProfileId> {
     interface: String,
     vlan_tag: u16,
     gateway_ip: String,
-    /// "wan" for default WAN, or outbound VPN interface name
-    outbound: String,
+    /// "wan", an outbound VPN's interface, or null for the system gateway
+    outbound: Option<String>,
+    /// "wan" or the outbound VPN that carries the profile's traffic
+    gateway: String,
     lan_access: LanAccess<ProfileId>,
     wan_access: WanAccess,
     access_to_new_profiles: bool,
@@ -2097,7 +2144,11 @@ struct Profile<ProfileIdOpt> {
     interface: Option<String>,
     vlan_tag: Option<u16>,
     gateway_ip: String,
-    outbound: String,
+    /// "wan", an outbound VPN's interface, or null for the system gateway
+    outbound: Option<String>,
+    /// Ignored
+    #[serde(default)]
+    gateway: String,
     lan_access: LanAccess<ProfileIdOpt>,
     wan_access: WanAccess,
     access_to_new_profiles: bool,
@@ -2111,7 +2162,7 @@ struct Profile<ProfileIdOpt> {
 // Response: ProfileId
 // Errors: `ReservedVlanTag` (1028) for a vlan_tag of 0 or 4095 and above,
 //   `DuplicateVlanTag` for one another profile holds, Admin's included.
-// Validation: the Subnet rules below. outbound must be "wan" or an outbound VPN that vpn-client.list reports as
+// Validation: the Subnet rules below. outbound must be null, "wan", or an outbound VPN that vpn-client.list reports as
 //   enabled: an unknown interface (or one that is a VPN server rather than a
 //   client) is ErrorKind::NotFound, a disabled one ErrorKind::VpnDisabled.
 //   A disabled VPN's tunnel never comes up, so routing a profile through it
@@ -2165,6 +2216,9 @@ struct ProfileSetRequest {
 // VPN peer protection also uses the resolved interface for fullname-only lookups.
 // Inbound VPN peers the new subnet would break fail the call with
 //   ErrorKind::VpnPeersWouldBreak unless force is set.
+// Moving a profile from the WAN to a VPN fails with Network and changes nothing
+//   when the firewall cannot hold it off the WAN. A Network error after the save
+//   leaves the profile's lookups and WAN traffic refused until a retry succeeds.
 ```
 
 ### `profiles.delete`
@@ -2795,6 +2849,8 @@ The daemon (`backend/ctrl/src/bins/daemon.rs`) also serves:
 | `published-ports.reconcile`         | Published Ports | Internal, hotplug           |
 | `published-ports.wan-changed`       | Published Ports | Internal, hotplug           |
 | `published-ports.sync-hairpin`      | Published Ports | Internal, WAN-schedule cron |
+| `outbound.get`                      | Outbound        |                             |
+| `outbound.set`                      | Outbound        |                             |
 | `vpn-client.list`                   | Outbound VPN    |                             |
 | `vpn-client.create`                 | Outbound VPN    |                             |
 | `vpn-client.update`                 | Outbound VPN    |                             |

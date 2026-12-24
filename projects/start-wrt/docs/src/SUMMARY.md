@@ -35,6 +35,7 @@
 - [Dynamic DNS](ddns.md)
 - [Published Ports](published-ports.md)
 - [Outbound VPNs](outbound-vpn.md)
+- [Outbound Traffic](outbound-traffic.md)
 
 ---
 

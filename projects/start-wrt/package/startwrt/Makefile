@@ -80,6 +80,8 @@ define Package/startwrt/install
 	grep '^/' $(STARTWRT_SRC)/backend/files/lib/upgrade/keep.d/startwrt > $(1)/lib/upgrade/keep.d/startwrt
 	chmod 0644 $(1)/lib/upgrade/keep.d/startwrt
 	$(INSTALL_DATA) ./files/packages.sh $(1)/usr/share/startwrt/packages.sh
+	$(INSTALL_DATA) $(STARTWRT_SRC)/backend/files/usr/share/startwrt/router-outbound.nft $(1)/usr/share/startwrt/router-outbound.nft
+	$(INSTALL_DATA) $(STARTWRT_SRC)/backend/files/usr/share/startwrt/vpn-egress.nft $(1)/usr/share/startwrt/vpn-egress.nft
 	$(INSTALL_DIR) $(1)/lib/apk/commit_hooks.d
 	$(INSTALL_BIN) ./files/commit-hook $(1)/lib/apk/commit_hooks.d/startwrt
 endef
@@ -269,6 +271,7 @@ done
 # A reinstall resumes the adopted configuration with StartWRT's state, identity and CA.
 if [ -n "$$adopted" ]; then
 	touch $$removing
+	/usr/bin/startwrt-cli release-network || echo 'startwrt: could not release router network policy' >&2
 	# The next install saves the two files this removal put back.
 	rm -f $$snapshot/uhttpd $$snapshot/luci
 	sed -i '/^uhttpd /d; /^luci /d' $$snapshot/.manifest 2>/dev/null
@@ -311,22 +314,7 @@ if [ -n "$$adopted" ]; then
 		wifi up
 	/etc/init.d/startwrt-smartdns stop 2>/dev/null
 	/etc/init.d/startwrt-smartdns disable 2>/dev/null
-	# The profile instances forward to SmartDNS, which stops with the package.
-	# Adoption disabled the stock service.
 	[ -x /etc/init.d/smartdns ] && /etc/init.d/smartdns enable 2>/dev/null
-	set -f
-	for section in $$(uci -q show dhcp | sed -n 's/^dhcp\.\(dns_[^.=]*\)=dnsmasq$$/\1/p'); do
-		for server in $$(uci -q get dhcp.$$section.server); do
-			case $$server in
-			127.0.0.1#*)
-				uci -q del_list dhcp.$$section.server="$$server"
-				uci -q delete dhcp.$$section.noresolv
-				;;
-			esac
-		done
-	done
-	set +f
-	uci -q commit dhcp
 	find /usr/share/nftables.d -name '*startwrt*' -exec rm -f {} \;
 fi
 rm -f /tmp/dnsmasq.d/startwrt-guest.conf /tmp/dnsmasq.*.d/startwrt-guest.conf

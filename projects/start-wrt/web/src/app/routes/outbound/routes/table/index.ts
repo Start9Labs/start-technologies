@@ -4,15 +4,14 @@ import { RouterLink } from '@angular/router'
 import { TuiResponsiveDialogService } from '@taiga-ui/addon-mobile'
 import { TuiTable } from '@taiga-ui/addon-table'
 import { TuiButton, TuiHint, TuiLink, TuiTitle } from '@taiga-ui/core'
-import { TUI_CONFIRM, TuiSkeleton, TuiSwitch } from '@taiga-ui/kit'
+import { TuiSkeleton, TuiSwitch } from '@taiga-ui/kit'
 import { TuiHeader } from '@taiga-ui/layout'
-import { filter } from 'rxjs'
 import { Placeholder } from 'src/app/components/placeholder'
 import { ADD_CLIENT } from 'src/app/routes/outbound/dialog'
 import { OutboundService } from 'src/app/routes/outbound/service'
+import { removalBlocker, vpnUsers } from 'src/app/routes/outbound/utils'
 import { OutboundVpn } from 'src/app/services/api/api.service'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
-import { fill } from 'src/app/i18n/validation-errors'
 
 @Component({
   template: `
@@ -49,9 +48,14 @@ import { fill } from 'src/app/i18n/validation-errors'
             </td>
             <td tuiTd>{{ item.target }}</td>
             <td tuiTd>
-              @if (item.used_by.length) {
-                <a tuiLink routerLink="/profiles">
-                  {{ item.used_by.join(', ') }}
+              @if (users(item); as users) {
+                <a
+                  tuiLink
+                  [routerLink]="
+                    item.used_by_router ? '/outbound-traffic' : '/profiles'
+                  "
+                >
+                  {{ users }}
                 </a>
               } @else {
                 -
@@ -64,9 +68,12 @@ import { fill } from 'src/app/i18n/validation-errors'
                 size="s"
                 [showIcons]="false"
                 [ngModel]="item.enabled"
-                [disabled]="hasDependentVpns(item)"
-                [tuiHint]="getDependentVpnHint(item)"
-                (click)="$event.preventDefault(); onToggle(item)"
+                [disabled]="!!blocker(item)"
+                [tuiHint]="blocker(item)"
+                (click)="
+                  $event.preventDefault();
+                  service.setEnabled(item.id, !item.enabled)
+                "
               />
             </td>
           </tr>
@@ -112,46 +119,14 @@ export default class OutboundTable {
   private readonly i18n = inject(i18nPipe)
   protected readonly service = inject(OutboundService)
 
-  protected hasDependentVpns(item: OutboundVpn): boolean {
-    const allVpns = this.service.data() ?? []
-    return allVpns.some(v => v.target === item.label)
-  }
-
-  protected getDependentVpnHint(item: OutboundVpn): string | null {
-    const allVpns = this.service.data() ?? []
-    const dependents = allVpns
-      .filter(v => v.target === item.label)
-      .map(v => v.label)
-    return dependents.length
-      ? fill(
-          this.i18n.transform(
-            'To disable this VPN, first change {vpns} to connect via something else.',
-          ),
-          { vpns: dependents.join(', ') },
-        )
+  protected blocker(item: OutboundVpn): string | null {
+    return item.enabled
+      ? removalBlocker(item, this.service.data() ?? [], this.i18n)
       : null
   }
 
-  protected onToggle(item: OutboundVpn) {
-    if (!item.enabled || !item.used_by.length) {
-      this.service.setEnabled(item.id, !item.enabled)
-      return
-    }
-
-    const profiles = item.used_by.join(', ')
-    this.dialogs
-      .open(TUI_CONFIRM, {
-        label: this.i18n.transform('Disable VPN?'),
-        data: {
-          content: `${this.i18n.transform('The following profiles currently route through this VPN and will be switched to WAN:')} ${profiles}.`,
-          yes: this.i18n.transform('Disable'),
-          no: this.i18n.transform('Cancel'),
-        },
-      })
-      .pipe(filter(Boolean))
-      .subscribe(() => {
-        this.service.setEnabled(item.id, false)
-      })
+  protected users(item: OutboundVpn): string {
+    return vpnUsers(item, this.i18n).join(', ')
   }
 
   protected add() {

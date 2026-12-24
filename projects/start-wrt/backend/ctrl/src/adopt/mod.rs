@@ -17,7 +17,7 @@ use uciedit::{Arena, TypedSection};
 
 use crate::prelude::*;
 use crate::utils::DeserializeStdin;
-use crate::CtrlContext;
+use crate::{init_script_status, run_init_script, CtrlContext};
 
 pub const STATE_DIR: &str = "/etc/startwrt";
 
@@ -46,6 +46,8 @@ const SMARTDNS_AREA: &str = "smartdns";
 /// The SmartDNS configuration adoption replaced; the package's removal puts it back.
 const STOCK_SMARTDNS_CONF: &str = "smartdns.conf";
 const ADOPT_LOCK_PATH: &str = "/var/lock/startwrt-adopt.lock";
+/// Package removal starts before it clears the saved adoption flag.
+pub(crate) const REMOVING_MARKER: &str = "/tmp/startwrt.removing";
 /// Present from an apply's writes until its reloads finish; a reboot clears it.
 /// Names the widest scope still owed.
 const RELOAD_PENDING_PATH: &str = "/var/run/startwrt-adopt.reload";
@@ -967,23 +969,6 @@ async fn reload_services(report: &AdoptReport) -> Result<(), Error> {
     Ok(())
 }
 
-async fn init_script_status(init: &Path, arg: &str) -> Result<std::process::ExitStatus, Error> {
-    crate::run_quiet_async(tokio::process::Command::new(init).arg(arg))
-        .await
-        .with_ctx(|_| (ErrorKind::Network, format!("{} {arg}", init.display())))
-}
-
-async fn run_init_script(init: &Path, arg: &str) -> Result<(), Error> {
-    let status = init_script_status(init, arg).await?;
-    if !status.success() {
-        return Err(Error::new(
-            eyre!("{} {arg} failed: {status}", init.display()),
-            ErrorKind::Network,
-        ));
-    }
-    Ok(())
-}
-
 fn print_report(report: &AdoptReport, opts: Options) {
     for line in report_lines(report, opts) {
         println!("{line}");
@@ -1122,6 +1107,70 @@ pub async fn run_prepare() -> Result<(), Error> {
     run_init_script(init, "restart").await
 }
 
+pub(crate) async fn run_release_network() -> Result<(), Error> {
+    if !is_package_install() {
+        return Err(Error::new(
+            eyre!("only a StartWRT package install releases network policy"),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    let _lock = crate::outbound::lock_policy().await?;
+    let uci_root = Path::new("/etc/config");
+    if !read_install(uci_root).await?.adopted
+        && !Path::new(STATE_DIR)
+            .join(STOCK_CONFIG_DIR)
+            .join(STOCK_ADOPTED)
+            .is_file()
+    {
+        return Ok(());
+    }
+    if release_network_configuration(uci_root).await? {
+        run_init_script(Path::new("/etc/init.d/network"), "reload").await?;
+    }
+    Ok(())
+}
+
+/// Returns whether netifd must reload after removal, including on replay.
+async fn release_network_configuration(uci_root: &Path) -> Result<bool, Error> {
+    let mut retries = 4;
+    loop {
+        let arena = Arena::new();
+        let mut cfgs = uciedit::parse_all(
+            uci_root,
+            &arena,
+            &["dhcp", "firewall", "network", "startwrt"],
+        )
+        .await?;
+        let custom = crate::dns::system_dns_settings(&cfgs).is_some();
+        let router_vpn =
+            crate::outbound::system(&cfgs["startwrt"]).gateway != crate::profiles::DEFAULT_WAN_ZONE;
+        let dhcp_changed = crate::profiles::remove_smartdns_forwarding(&mut cfgs);
+        let (rules_changed, firewall_changed) = crate::outbound::remove_router_policy(&mut cfgs);
+        let network_changed = (custom
+            && crate::wan::restore_suppressed_wan_dns(&mut cfgs["network"])?)
+            || rules_changed;
+        let reload = custom || router_vpn || network_changed;
+        if !dhcp_changed && !network_changed && !firewall_changed {
+            return Ok(reload);
+        }
+        cfgs.remove("startwrt");
+        if !dhcp_changed {
+            cfgs.remove("dhcp");
+        }
+        if !network_changed {
+            cfgs.remove("network");
+        }
+        if !firewall_changed {
+            cfgs.remove("firewall");
+        }
+        match uciedit::dump_all(uci_root, cfgs).await {
+            Err(uciedit::Error::Conflict { .. }) if retries > 0 => retries -= 1,
+            Err(err) => return Err(err.into()),
+            Ok(()) => return Ok(reload),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, visit_rs::VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct AdoptStatusRes {
@@ -1248,6 +1297,113 @@ fn daemon_can_bind(addr: std::net::SocketAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn package_removal_detaches_smartdns_and_restores_wan_upstreams() {
+        use uciedit::openwrt::{NetworkInterface, ProfileDnsmasq};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let settings = "\
+config system_dns 'system_dns'
+\tlist servers '{\"address\":\"9.9.9.9\",\"ssl\":false}'
+";
+        std::fs::write(root.join("startwrt"), settings).unwrap();
+        std::fs::write(
+            root.join("dhcp"),
+            "config dnsmasq
+\toption noresolv '1'
+\tlist server '127.0.0.1#5300'
+\tlist server '/corp.example/192.0.2.53'
+
+config dnsmasq 'dns_lan'
+\toption noresolv '1'
+\tlist server '127.0.0.1#5300'
+\tlist server '/use-application-dns.net/'
+
+config dnsmasq 'dns_vpn'
+\toption noresolv '1'
+\tlist server '192.0.2.54@wg_client'
+",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("network"),
+            "config interface 'wan'
+\toption proto 'static'
+\toption gateway '192.0.2.1'
+\toption peerdns '0'
+
+config interface 'wan6'
+\toption proto 'dhcpv6'
+\toption peerdns '0'
+",
+        )
+        .unwrap();
+
+        assert!(release_network_configuration(root).await.unwrap());
+        let contents = ["startwrt", "dhcp", "network"].map(|name| read(root, name));
+        assert!(release_network_configuration(root).await.unwrap());
+        assert_eq!(
+            contents,
+            ["startwrt", "dhcp", "network"].map(|name| read(root, name))
+        );
+        assert_eq!(contents[0], settings);
+
+        let arena = Arena::new();
+        let cfgs = uciedit::parse_all(root, &arena, &["dhcp", "network"])
+            .await
+            .unwrap();
+        let dhcp = &cfgs["dhcp"].sections;
+        let main = dhcp[0].get::<ProfileDnsmasq>().unwrap();
+        assert_eq!(main.server, ["/corp.example/192.0.2.53"]);
+        assert_eq!(main.noresolv, None);
+        let admin = dhcp[1].get::<ProfileDnsmasq>().unwrap();
+        assert_eq!(admin.server, ["/use-application-dns.net/"]);
+        assert_eq!(admin.noresolv, None);
+        let vpn = dhcp[2].get::<ProfileDnsmasq>().unwrap();
+        assert_eq!(vpn.server, ["192.0.2.54@wg_client"]);
+        assert_eq!(vpn.noresolv.as_deref(), Some("1"));
+
+        let wan = cfgs["network"].sections[0]
+            .get::<NetworkInterface>()
+            .unwrap();
+        let wan6 = cfgs["network"].sections[1]
+            .get::<NetworkInterface>()
+            .unwrap();
+        assert_eq!(wan.dns, ["192.0.2.1"]);
+        assert_eq!(wan6.peerdns.as_deref(), Some("1"));
+    }
+
+    #[tokio::test]
+    async fn package_removal_releases_router_policy_without_forgetting_the_gateway() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |name, contents| std::fs::write(root.join(name), contents).unwrap();
+        let intent = "config system_outbound 'system_outbound'\n\toption gateway 'wg_client'\n";
+        write("startwrt", intent);
+        write(
+            "network",
+            "config rule6 'router_outbound6_fallback'\n\toption in 'loopback'\n\toption lookup '6007'\n\n\
+             config rule6 'stock_rule'\n\toption lookup '200'\n",
+        );
+        write(
+            "firewall",
+            "config include 'router_outbound'\n\toption type 'nftables'\n\n\
+             config include 'stock_include'\n\toption type 'nftables'\n",
+        );
+        assert!(release_network_configuration(root).await.unwrap());
+        let network = read(root, "network");
+        let firewall = read(root, "firewall");
+        assert!(!network.contains("router_outbound6_fallback"));
+        assert!(!firewall.contains("router_outbound"));
+        assert!(network.contains("stock_rule"));
+        assert!(firewall.contains("stock_include"));
+        assert!(release_network_configuration(root).await.unwrap());
+        assert_eq!(read(root, "network"), network);
+        assert_eq!(read(root, "firewall"), firewall);
+        assert_eq!(read(root, "startwrt"), intent);
+    }
 
     #[tokio::test]
     async fn a_restore_keeps_this_routers_snapshot() {
@@ -2374,8 +2530,8 @@ mod tests {
                 &format!("\toption wan_access '{mode}'\n{entries}"),
             )
             .replace(
-                "option outbound 'wan'",
-                &format!("option outbound '{outbound}'"),
+                "\toption access_to_new_profiles",
+                &format!("\toption outbound '{outbound}'\n\toption access_to_new_profiles"),
             );
         assert!(startwrt.contains(&format!("'{mode}'")), "{startwrt}");
         std::fs::write(uci_root.join("startwrt"), startwrt).unwrap();
@@ -2566,7 +2722,8 @@ mod tests {
                 vlan_tag: None,
             },
             gateway_ip: Ipv4Addr::new(192, 168, 1, 1),
-            outbound: "wan".into(),
+            outbound: None,
+            gateway: String::new(),
             lan_access: crate::profiles::LanAccess::All,
             wan_access: crate::profiles::WanAccess::Whitelist(vec!["198.51.100.2".into()]),
             dns_override: Vec::new(),
