@@ -375,6 +375,8 @@ pub struct ActionMetadata {
     /// Service run states that permit this action.
     pub allowed_statuses: AllowedStatuses,
     pub has_input: bool,
+    /// Text for the button that submits the action's input form, in place of "Submit". Ignored when the action has no input
+    pub submit_text: Option<String>,
     /// If provided, this action will be nested under a header of this value, along with other actions of the same group
     pub group: Option<String>,
     /// Who is allowed to invoke this action directly via `effects.action.run`.
