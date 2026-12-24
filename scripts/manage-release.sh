@@ -82,6 +82,13 @@ STARTWRT_BUILD_ARTIFACTS='startwrt-*.img.gz'
 # They have no registry slot: a release takes them from the run that built its images
 # until its GitHub release carries them.
 STARTWRT_PACKAGE_ARTIFACTS='startwrt-*.apk'
+# Where the signed apk feed those packages install and update from is uploaded;
+# build.mk's STARTWRT_FEED_URL serves it. `feed` signs a release's packages into it
+# with the production key, the P-521 signing subkey of build.mk's
+# STARTWRT_FEED_KEYRING. CI's deploy signs beta builds into apk/beta/ with the
+# alpha apt key's, which no package trusts.
+STARTWRT_FEED_S3="${STARTWRT_S3_BUCKET}/apk/stable"
+STARTWRT_APK_KEY="${STARTWRT_APK_KEY:-$HOME/.startos/startwrt-apk.key.pem}"
 # Compat floor for `registry os version add`: the oldest installed version
 # allowed to upgrade to this one. An explicit beta floor (not a `^` caret) keeps
 # beta prerelease tags in range. The upper bound (<=$VERSION) is added in
@@ -908,8 +915,9 @@ release_steps() {
         # beta routers soaked the version — so there's no push here. Pull
         # the registered images (signature-verified) to build the release
         # notes + sign them, tag, cut the GitHub release, and `index`
-        # promotes them from source into production.
-        wrt) echo pre-check pull create-gh-release tag publish-gh-release index sign ;;
+        # promotes them from source into production. `feed` publishes the
+        # packages to the stable apk feed.
+        wrt) echo pre-check pull create-gh-release tag publish-gh-release index feed sign ;;
     esac
 }
 
@@ -960,6 +968,7 @@ detect_progress() {
             ;;
         wrt)
             [ -n "$(missing_registry_assets "$STARTWRT_TARGET_REGISTRY")" ] || DONE[index]=1
+            if wrt_feed_published; then DONE[feed]=1; fi
             ;;
         cli | deb)
             for arch in $DEB_ARCHES; do
@@ -1111,6 +1120,9 @@ cmd_pre_check() {
     if [ "$KIND" = npm ] && [ -n "${DONE[push]:-}" ] && [ -n "${FORCE:-}" ]; then
         >&2 echo "  ✗ ${SDK_NPM_PACKAGE}@${VERSION} already published to npm (cannot republish)"
         errors=1
+    fi
+    if [ "$KIND" = wrt ] && { [ -z "${DONE[feed]:-}" ] || [ -n "${FORCE:-}" ]; }; then
+        wrt_pre_check_feed || errors=1
     fi
 
     # A resume works from the commit origin's tag already names.
@@ -1784,6 +1796,100 @@ index_promote() {
     esac
 }
 
+# Empty for a tree whose packages trust no feed.
+wrt_feed_keyring() {
+    git -C "$REPO_ROOT" show "$1:projects/start-wrt/build.mk" |
+        sed -nE 's/^STARTWRT_FEED_KEYRING[[:space:]]*:=[[:space:]]*//p'
+}
+
+# The public key the release's packages install. Empty without a feed.
+wrt_feed_pubkey() (
+    local keyring tmp
+    keyring=$(wrt_feed_keyring "$1") || return
+    [ -n "$keyring" ] || return 0
+    tmp=$(mktemp -d) || return
+    trap 'rm -rf "$tmp"' EXIT
+    if ! { git -C "$REPO_ROOT" show "$1:projects/start-wrt/build/apk-key.mjs" > "$tmp/apk-key.mjs" \
+        && git -C "$REPO_ROOT" show "$1:$keyring" > "$tmp/keyring" \
+        && node "$tmp/apk-key.mjs" public "$tmp/keyring"; }; then
+        >&2 echo "  ✗ Cannot derive the feed key from ${keyring} at $1."
+        return 1
+    fi
+)
+
+wrt_feed_receipt() { printf '%s/published/%s/%s\n' "$STARTWRT_FEED_S3" "$VERSION" "$1"; }
+
+# Completion survives replacement of the live index by another release.
+wrt_feed_published() {
+    local sha keyring receipt
+    sha=$(release_commit_sha) || return
+    keyring=$(wrt_feed_keyring "$sha") || return
+    [ -n "$keyring" ] || return 0
+    receipt=$(s3cmd get "$(wrt_feed_receipt "$sha")" - 2>/dev/null) || return
+    [ "$receipt" = "$sha" ]
+}
+
+# A feed signed with another key than the trusted one fails every router's `apk update`.
+wrt_check_feed_key() {
+    local trusted signing
+    if [ ! -r "$STARTWRT_APK_KEY" ]; then
+        >&2 echo "  ✗ No feed signing key at ${STARTWRT_APK_KEY}; set STARTWRT_APK_KEY to the production key."
+        return 1
+    fi
+    trusted=$(openssl pkey -pubin -outform DER <<< "$1" 2>/dev/null | sha256sum)
+    signing=$(openssl pkey -in "$STARTWRT_APK_KEY" -pubout -outform DER 2>/dev/null | sha256sum)
+    if [ "$signing" != "$trusted" ] || [ "$signing" = "$(sha256sum < /dev/null)" ]; then
+        >&2 echo "  ✗ ${STARTWRT_APK_KEY} is not the key ${TAG}'s packages trust, its feed keyring's P-521 signing subkey."
+        return 1
+    fi
+}
+
+wrt_pre_check_feed() {
+    local sha trusted
+    sha=$(release_commit_sha) || return
+    trusted=$(wrt_feed_pubkey "$sha") || return
+    [ -n "$trusted" ] || return 0
+    wrt_check_feed_key "$trusted" || return
+    if ! command -v s3cmd >/dev/null; then
+        >&2 echo "  ✗ s3cmd not installed (needed to publish the StartWRT feed)"
+        return 1
+    fi
+    echo "  ✓ ${STARTWRT_APK_KEY} signs the feed ${TAG}'s packages trust"
+}
+
+wrt_sign_feed() { "$REPO_ROOT/projects/start-wrt/build/apk-feed.sh" "$@"; }
+wrt_upload_feed() { "$SCRIPT_DIR/s3-put-apk-feed.sh" "$@"; }
+
+cmd_feed() (
+    require_kind wrt
+    local sha trusted expected dir name feed
+    sha=$(release_commit_sha) || return
+    trusted=$(wrt_feed_pubkey "$sha") || return
+    if [ -z "$trusted" ]; then
+        echo "Skipping feed: ${TAG}'s packages trust no feed key."
+        return 0
+    fi
+    wrt_check_feed_key "$trusted" || return
+    expected=$(wrt_expected_packages "$sha") || return
+    dir=$(release_dir)
+    local -a packages=()
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        if [ ! -f "$dir/$name" ]; then
+            >&2 echo "  ✗ ${dir}/${name} is missing; run pull first."
+            return 1
+        fi
+        packages+=("$dir/$name")
+    done <<< "$expected"
+    feed=$(mktemp -d) || return
+    trap 'rm -rf "$feed"' EXIT
+    echo "Publishing ${#packages[@]} packages to ${STARTWRT_FEED_S3} ..."
+    wrt_sign_feed "$STARTWRT_APK_KEY" "$feed" "${packages[@]}" \
+        && wrt_upload_feed "$feed" "$STARTWRT_FEED_S3" \
+        && printf '%s\n' "$sha" > "$feed/published" \
+        && s3cmd put "$feed/published" "$(wrt_feed_receipt "$sha")"
+)
+
 cmd_register() {
     require_kind wrt
     local payload notes
@@ -2150,7 +2256,8 @@ Projects:
   start-wrt       flashable images (sdcard + sysupgrade .img.gz) -> S3 +
                   StartWRT registries (CI's deploy indexes into beta; `release`
                   promotes beta -> production); OpenWrt packages (.apk) from
-                  the deploy run (RUN_ID) -> GitHub release
+                  the deploy run (RUN_ID) -> GitHub release + the stable apk
+                  feed (`feed`)
 
 Version is read from the project's manifest (Cargo.toml — for start-wrt the ctrl
 crate's — or package.json for start-sdk); the git tag / GitHub release is
@@ -2214,6 +2321,11 @@ Subcommands:
                      promote the version into the production registry. (os:
                      pre-release promotes alpha into beta. wrt: CI indexes into
                      beta.)
+  feed               wrt only: sign the release's OpenWrt packages with the
+                     production key (STARTWRT_APK_KEY) into the stable apk
+                     feed that packages install and update from, and upload
+                     it. Needs s3cmd for the StartWRT bucket. A release whose
+                     packages trust no feed key skips it.
   register           wrt only: register + index a CI build's images into the
                      source (beta) registry, pointing at their S3/CDN URLs.
                      Manual fallback — the CI deploy normally does this. Run
@@ -2249,6 +2361,8 @@ Environment variables:
                            built commit). Unset links to the GitHub release.
   RUN_ID                   GitHub Actions run id/url for pull-gha, and for
                            start-wrt's pull (the deploy run of its images)
+  STARTWRT_APK_KEY         start-wrt's production feed signing key (default:
+                           ~/.startos/startwrt-apk.key.pem)
   COMMIT                   Commit to tag (default: HEAD)
   FORCE                    Set to 1 to re-release an already-released version:
                            run every step even if published, force-move the tag,
@@ -2314,6 +2428,7 @@ case "$SUBCOMMAND" in
     publish-gh-release) cmd_publish_gh_release ;;
     push) cmd_push ;;
     index) cmd_index ;;
+    feed) cmd_feed ;;
     register) cmd_register ;;
     sign) cmd_sign ;;
     cosign) cmd_cosign ;;

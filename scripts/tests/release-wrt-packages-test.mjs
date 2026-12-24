@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import {
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -12,6 +13,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { REPO } from './fixtures.mjs'
+import { openpgpKey } from './openpgp-fixture.mjs'
 
 const BUILD = 'abc1234'
 const RUN_SHA = BUILD + 'f'.repeat(33)
@@ -738,4 +740,184 @@ cmd_create_gh_release`,
   assert.ok(actions[2].includes(PACKAGES[1]), stderr)
   assert.ok(!actions[2].includes(PACKAGES[0]), stderr)
   assert.ok(actions[3].includes('release-notes.json'), stderr)
+})
+
+const APK_KEY_TOOL = 'projects/start-wrt/build/apk-key.mjs'
+
+// A feed signing key: a P-521 signing subkey in the public keyring, and its secret as apk takes it.
+function feedKey(t) {
+  const key = openpgpKey(t)
+  key.addSigningSubkey()
+  const keyring = key.keyring()
+  const secret = spawnSync(
+    'node',
+    [join(REPO, APK_KEY_TOOL), 'secret', keyring],
+    {
+      input: key.gpg('--export-secret-subkeys', key.primary),
+      encoding: 'utf8',
+    },
+  )
+  assert.equal(secret.status, 0, secret.stderr)
+  const pem = join(key.env.GNUPGHOME, 'apk.key.pem')
+  writeFileSync(pem, secret.stdout, { mode: 0o600 })
+  return { key: pem, keyring }
+}
+
+// A tree that builds packages, trusting the feed keyring when there is one.
+function feedTree(t, keyring) {
+  const feed = keyring
+    ? 'STARTWRT_FEED_URL := https://feed.example.invalid/apk/stable\nSTARTWRT_FEED_KEYRING := apt/start9.gpg\n'
+    : ''
+  const { repo, git } = history(t, BUILDS_PACKAGES + feed)
+  if (keyring) {
+    mkdirSync(join(repo, 'apt'), { recursive: true })
+    mkdirSync(join(repo, 'projects/start-wrt/build'), { recursive: true })
+    copyFileSync(keyring, join(repo, 'apt/start9.gpg'))
+    copyFileSync(join(REPO, APK_KEY_TOOL), join(repo, APK_KEY_TOOL))
+    git('add', '.')
+    git('commit', '-qm', 'feed key')
+  }
+  const sha = git('rev-parse', 'HEAD').stdout.trim()
+  const packages = ARCHES.split(' ').map(
+    arch => `startwrt-1.6.0-${sha.slice(0, 7)}_${arch}.apk`,
+  )
+  return { repo, sha, packages }
+}
+
+const FEED_STUBS = `
+wrt_sign_feed() { echo "sign $1 \${*:3}" >&2; mkdir -p "$2"; }
+wrt_upload_feed() { echo "upload $2" >&2; }
+s3cmd() {
+  [ "$1" = put ] || return 2
+  echo "receipt $3 $(<"$2")" >&2
+}`
+
+test('a release publishes its feed between promoting the images and signing', t => {
+  const { status, stdout, stderr } = release(t, [], 'release_steps')
+  assert.equal(status, 0, stderr)
+  assert.match(stdout, /\bindex feed sign\b/)
+})
+
+test('a tree whose packages trust no feed key publishes none and needs none', t => {
+  const { repo } = feedTree(t)
+  const { status, stdout, stderr } = release(
+    t,
+    [],
+    `REPO_ROOT=${repo}${FEED_STUBS}
+cmd_feed
+wrt_feed_published && echo published`,
+  )
+  assert.equal(status, 0, stderr)
+  assert.match(stdout, /Skipping feed/)
+  assert.match(stdout, /^published$/m)
+  assert.doesNotMatch(stderr, /sign|upload/)
+})
+
+test('only the key the packages trust signs their feed', t => {
+  const trusted = feedKey(t)
+  const other = feedKey(t)
+  const { repo, sha, packages } = feedTree(t, trusted.keyring)
+  for (const [key, message] of [
+    [other.key, /is not the key start-wrt\/v1\.6\.0's packages trust/],
+    [join(tmpdir(), 'no-such-key.pem'), /No feed signing key at/],
+  ]) {
+    const { status, stderr } = release(
+      t,
+      packages,
+      `REPO_ROOT=${repo}${FEED_STUBS}
+STARTWRT_APK_KEY=${key}
+cmd_feed`,
+    )
+    assert.notEqual(status, 0)
+    assert.match(stderr, message)
+    assert.doesNotMatch(stderr, /^(sign|upload) /m)
+  }
+  const { status, stderr, dir } = release(
+    t,
+    packages,
+    `REPO_ROOT=${repo}${FEED_STUBS}
+STARTWRT_APK_KEY=${trusted.key}
+cmd_feed`,
+  )
+  assert.equal(status, 0, stderr)
+  assert.match(
+    stderr,
+    new RegExp(
+      `^sign ${trusted.key} ${packages.map(p => join(dir, p)).join(' ')}$`,
+      'm',
+    ),
+  )
+  const uploaded = 'upload s3://startwrt-images/apk/stable'
+  const receipt = `receipt s3://startwrt-images/apk/stable/published/1.6.0/${sha} ${sha}`
+  assert.deepEqual(stderr.trim().split('\n').slice(-2), [uploaded, receipt])
+})
+
+test('an incomplete upload leaves no publication receipt', t => {
+  const { key, keyring } = feedKey(t)
+  const { repo, packages } = feedTree(t, keyring)
+  const { status, stderr } = release(
+    t,
+    packages,
+    `REPO_ROOT=${repo}${FEED_STUBS}
+STARTWRT_APK_KEY=${key}
+wrt_upload_feed() { return 7; }
+cmd_feed`,
+  )
+  assert.equal(status, 7, stderr)
+  assert.doesNotMatch(stderr, /^receipt /m)
+})
+
+test('a feed keyring without a P-521 signing subkey stops the feed', t => {
+  const { key } = feedKey(t)
+  const { repo, packages } = feedTree(t, openpgpKey(t).keyring())
+  const { status, stderr } = release(
+    t,
+    packages,
+    `REPO_ROOT=${repo}${FEED_STUBS}
+STARTWRT_APK_KEY=${key}
+cmd_feed`,
+  )
+  assert.notEqual(status, 0)
+  assert.match(stderr, /no P-521 signing subkey/)
+  assert.match(stderr, /Cannot derive the feed key from apt\/start9\.gpg/)
+  assert.doesNotMatch(stderr, /^(sign|upload) /m)
+})
+
+test('the feed waits for every package of the release', t => {
+  const { key, keyring } = feedKey(t)
+  const { repo, packages } = feedTree(t, keyring)
+  const { status, stderr } = release(
+    t,
+    packages.slice(1),
+    `REPO_ROOT=${repo}${FEED_STUBS}
+STARTWRT_APK_KEY=${key}
+cmd_feed`,
+  )
+  assert.notEqual(status, 0)
+  assert.match(stderr, new RegExp(`${packages[0]} is missing; run pull first`))
+  assert.doesNotMatch(stderr, /^(sign|upload) /m)
+})
+
+test('the receipt identifies a release independently of the live index', t => {
+  const { keyring } = feedKey(t)
+  const { repo, sha } = feedTree(t, keyring)
+  for (const [receipt, liveVersion, expected] of [
+    [`1.6.0/${sha}`, '1.6.1-r9', 'published'],
+    [`1.6.0/${OTHER_SHA}`, '1.6.0-r9', 'unpublished'],
+    [`1.6.1/${sha}`, '1.6.0-r9', 'unpublished'],
+    ['', '1.6.0-r9', 'unpublished'],
+  ]) {
+    const { status, stdout, stderr } = release(
+      t,
+      [],
+      `REPO_ROOT=${repo}
+s3cmd() {
+  [ "$1" = get ] && [ "$2" = "s3://startwrt-images/apk/stable/published/${receipt}" ] && [ "$3" = - ] && echo '${sha}'
+}
+curl() { echo '${liveVersion}'; }
+if wrt_feed_published; then echo published; else echo unpublished; fi`,
+    )
+    assert.equal(status, 0, stderr)
+    assert.equal(stdout.trim(), expected)
+  }
 })
