@@ -2,12 +2,18 @@
 .el .ds Aq '
 .TH start-cli-backup-target-cifs-update 1  "update "
 .SH NAME
-start\-cli\-backup\-target\-cifs\-update \- Update an existing backup target
+start\-cli\-backup\-target\-cifs\-update \- Replace a CIFS backup target\*(Aqs connection details. Pass \-\-port or \-\-default\-port.
 .SH SYNOPSIS
-\fBstart\-cli backup target cifs update\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR> <\fIHOSTNAME\fR> <\fIPATH\fR> <\fIUSERNAME\fR>
+\fBstart\-cli backup target cifs update\fR [\fB\-\-port\fR] [\fB\-\-default\-port\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR> <\fIHOSTNAME\fR> <\fIPATH\fR> <\fIUSERNAME\fR>
 .SH DESCRIPTION
-Update an existing backup target
+Replace a CIFS backup target\*(Aqs connection details. Pass \-\-port or \-\-default\-port.
 .SH OPTIONS
+.TP
+\fB\-\-port\fR \fI<PORT>\fR
+Port number
+.TP
+\fB\-\-default\-port\fR
+Use the default SMB port (445, falling back to 139)
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

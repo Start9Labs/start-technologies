@@ -13,6 +13,7 @@ fn database() -> (DatabaseModel, SharedVolumeId, BackupTargetId) {
     let target_id = volume_id.as_ref().parse().unwrap();
     let source = SharedVolumeSource::Cifs {
         hostname: format!("fixture-{}", volume_id),
+        port: None,
         path: "/share".into(),
         username: "user".into(),
     };

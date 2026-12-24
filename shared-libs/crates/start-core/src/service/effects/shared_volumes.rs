@@ -363,6 +363,7 @@ mod tests {
                 name: "Music".into(),
                 source: SharedVolumeSource::Cifs {
                     hostname: "nas".into(),
+                    port: None,
                     path: "/music".into(),
                     username: String::new(),
                 },
@@ -414,6 +415,7 @@ mod tests {
         assert!(changed(&|c| {
             c.get_mut(&mine).unwrap().source = SharedVolumeSource::Cifs {
                 hostname: "nas2".into(),
+                port: None,
                 path: "/music".into(),
                 username: String::new(),
             }
@@ -497,6 +499,7 @@ mod tests {
                     name: "Music".into(),
                     source: SharedVolumeSource::Cifs {
                         hostname: "nas".into(),
+                        port: None,
                         path: "/music".into(),
                         username: "reader".into(),
                     },
@@ -510,6 +513,7 @@ mod tests {
                     name: "Private".into(),
                     source: SharedVolumeSource::Cifs {
                         hostname: "other-nas".into(),
+                        port: None,
                         path: "/private".into(),
                         username: "owner".into(),
                     },

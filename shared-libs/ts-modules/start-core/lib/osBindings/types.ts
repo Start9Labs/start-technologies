@@ -80,6 +80,16 @@ export type Cifs = z.output<typeof schemas.Cifs>
 export type CifsInput = z.input<typeof schemas.Cifs>
 export type CifsAddParams = z.output<typeof schemas.CifsAddParams>
 export type CifsAddParamsInput = z.input<typeof schemas.CifsAddParams>
+
+/**
+ * An absent update keeps the stored port.
+ */
+export type CifsPortUpdate = z.output<typeof schemas.CifsPortUpdate>
+
+/**
+ * An absent update keeps the stored port.
+ */
+export type CifsPortUpdateInput = z.input<typeof schemas.CifsPortUpdate>
 export type ClearCallbacksParams = z.output<typeof schemas.ClearCallbacksParams>
 export type ClearCallbacksParamsInput = z.input<
   typeof schemas.ClearCallbacksParams

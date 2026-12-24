@@ -1118,4 +1118,6 @@ export default {
   1327: 'El reloj de este dispositivo ya no coincide con el del servidor; inténtelo de nuevo',
   1328: 'Esperando',
   1329: 'BIOS',
+  1330: 'Puerto',
+  1331: 'Opcional. Déjalo en blanco para usar la conexión SMB predeterminada.',
 } satisfies i18n

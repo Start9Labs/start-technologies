@@ -1119,4 +1119,6 @@ export const ENGLISH: Record<string, number> = {
   "This device's clock no longer matches the server's; try again": 1327,
   'Waiting': 1328,
   'BIOS': 1329,
+  'Port': 1330,
+  'Optional. Leave blank for the default SMB connection.': 1331,
 }
