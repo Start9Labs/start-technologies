@@ -361,8 +361,7 @@ export class StartSdk<Manifest extends T.SDKManifest> {
          * @param effects - The effects context
          * @param opts - `{ hostId, packageId?, internalPort, ssl?, fallbackPort? }`.
          * Pass `ssl` only for a binding publishing both a plaintext and a TLS
-         * address; `fallbackPort` only for a flag that must be passed even while
-         * the dependency is absent (tor's SOCKS 9050).
+         * address. Use `fallbackPort` only for always-on Tor SOCKS flags.
          */
         getBridgeAddress,
       },
