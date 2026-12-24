@@ -100,7 +100,11 @@ impl ServiceState {
         Some(Error::new(data.clone(), *kind).with_info(data.info.clone()))
     }
 
+    /// Records a failure only while retiring, for the owner replacing this runtime.
     pub(super) fn finish_stop(&mut self, result: Result<(), Error>) -> Result<(), Error> {
+        if result.is_err() && !self.quiescing {
+            return result;
+        }
         self.stop_rpc_result = Some(result.map_err(|error| (error.kind, error.into())));
         self.stop_error().map_or(Ok(()), Err)
     }
@@ -624,10 +628,7 @@ impl PersistentContainer {
             .request(rpc::Stop, Empty {})
             .await
             .map_err(Error::from);
-        let mut outcome = Ok(());
-        self.state
-            .send_modify(|state| outcome = state.finish_stop(result));
-        outcome
+        publish_stop(&self.state, result)
     }
 
     #[instrument(skip_all)]
@@ -726,6 +727,19 @@ impl PersistentContainer {
     }
 }
 
+/// An unrecorded failure leaves the actor in its retry delay.
+fn publish_stop(
+    state: &watch::Sender<ServiceState>,
+    result: Result<(), Error>,
+) -> Result<(), Error> {
+    let mut outcome = Ok(());
+    state.send_if_modified(|state| {
+        outcome = state.finish_stop(result);
+        state.stop_rpc_result.is_some()
+    });
+    outcome
+}
+
 impl Drop for PersistentContainer {
     fn drop(&mut self) {
         if let Some(destroy) = self.destroy(None, Some(DROP_RPC_SHUTDOWN_TIMEOUT)) {
@@ -737,19 +751,26 @@ impl Drop for PersistentContainer {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn failed_stop_remains_a_failure_in_retiring_runtimes() {
+    fn only_a_retiring_runtime_records_and_announces_a_failed_stop() {
         for quiescing in [false, true] {
             let mut state = super::ServiceState::new();
             state.quiescing = quiescing;
+            state.stop_rpc_result = None;
+            let (state, receiver) = tokio::sync::watch::channel(state);
             let error = crate::error::Error::new(
                 color_eyre::eyre::eyre!("runtime exited"),
                 crate::error::ErrorKind::Network,
             );
-            assert!(state.finish_stop(Err(error)).is_err());
+            assert!(super::publish_stop(&state, Err(error)).is_err());
+            assert_eq!(receiver.has_changed().unwrap(), quiescing);
+            let state = state.borrow();
             assert!(state.needs_stop(&crate::status::StatusInfo::default()));
-            let error = state.stop_error().unwrap();
-            assert_eq!(error.kind, crate::error::ErrorKind::Network);
-            assert!(error.to_string().contains("runtime exited"));
+            let recorded = state.stop_error();
+            assert_eq!(recorded.is_some(), quiescing);
+            if let Some(error) = recorded {
+                assert_eq!(error.kind, crate::error::ErrorKind::Network);
+                assert!(error.to_string().contains("runtime exited"));
+            }
         }
     }
 
