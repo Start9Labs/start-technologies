@@ -63,6 +63,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::ScopeIpv6Names,
     Migration::AdminProfileOnLanVlan,
     Migration::RemoveOrphanedProfileRouting,
+    Migration::RestoreWanRouteMetric,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -119,6 +120,8 @@ enum Migration {
     AdminProfileOnLanVlan,
     /// Earlier releases left most of a deleted profile's policy routing behind.
     RemoveOrphanedProfileRouting,
+    /// Earlier releases recreated the WAN without a metric on an Ethernet save.
+    RestoreWanRouteMetric,
 }
 
 impl Migration {
@@ -145,7 +148,9 @@ impl Migration {
                     .await
                     .map(|_| ())
             }
-            Migration::RankWanBehindProfiles => rank_wan_behind_profiles(root).await,
+            Migration::RankWanBehindProfiles | Migration::RestoreWanRouteMetric => {
+                rank_wan_behind_profiles(root).await
+            }
             Migration::BindDevicePermissionsToProfiles => {
                 bind_device_permissions_to_profiles(root).await
             }
@@ -185,7 +190,8 @@ impl Migration {
             | Migration::StoreVpnClientMtus
             | Migration::RouteVpnChainsByParent
             | Migration::ScopeIpv6Names
-            | Migration::RemoveOrphanedProfileRouting => false,
+            | Migration::RemoveOrphanedProfileRouting
+            | Migration::RestoreWanRouteMetric => false,
             Migration::AdminProfileOnLanVlan => true,
         }
     }
@@ -243,6 +249,9 @@ impl Migration {
             Migration::AdminProfileOnLanVlan => "keep the Admin profile on the VLAN the LAN uses",
             Migration::RemoveOrphanedProfileRouting => {
                 "remove routes left behind by deleted Security Profiles"
+            }
+            Migration::RestoreWanRouteMetric => {
+                "restore the default WAN route metric where it is missing"
             }
         }
     }
@@ -1673,20 +1682,20 @@ config route 'vcrb_wg_child'
     }
 
     #[tokio::test]
-    async fn wan_ranks_behind_profiles_unless_its_metric_is_set() {
+    async fn upgrade_from_1_5_1_restores_only_a_missing_wan_metric() {
         const WAN: &str = "config interface 'wan'\n\toption device 'eth1'\n\toption proto 'dhcp'\n";
         for (network, expected) in [
             (WAN.to_string(), "\toption metric '10'\n"),
             (
-                format!("{WAN}\toption metric '5'\n"),
-                "\toption metric '5'\n",
+                format!("{WAN}\toption metric '0'\n"),
+                "\toption metric '0'\n",
             ),
         ] {
-            let dir = router(None, true);
+            let dir = router(Some("23\n"), true);
             write(&dir, "etc/config/network", &network);
-            rank_wan_behind_profiles(dir.path()).await.unwrap();
-            rank_wan_behind_profiles(dir.path()).await.unwrap();
+            run(dir.path()).await.unwrap();
             assert_eq!(read(&dir, "etc/config/network"), format!("{WAN}{expected}"));
+            assert_eq!(record(&dir), current());
         }
     }
 
