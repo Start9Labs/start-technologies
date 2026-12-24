@@ -1135,7 +1135,7 @@ pub async fn delete<C: CtrlContext>(
             }
         };
         deleted.name_devices(&crate::port_control::device_display_names(&cfgs["dhcp"])?);
-        outbound::reconcile_egress_guards(&mut cfgs)?;
+        outbound::reconcile_profile_guards(&mut cfgs)?;
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
         match dump_result {
@@ -1621,19 +1621,19 @@ pub async fn set<C: CtrlContext>(
 ) -> Result<ProfileId, Error> {
     let _policy = outbound::lock_live_policy(&ctx).await?;
     let uci_root = ctx.uci_root();
-    let mut held = false;
-    let result = set_locked(ctx, req, &mut held).await;
-    if held && result.is_err() {
-        outbound::drop_unsaved_hold(&uci_root).await;
+    let mut unsaved_hold = None;
+    let result = set_locked(ctx, req, &mut unsaved_hold).await;
+    if let (Err(_), Some(interface)) = (&result, unsaved_hold) {
+        outbound::drop_unsaved_hold(&uci_root, &interface).await;
     }
     result
 }
 
-/// `held` reports whether the profile was held off the WAN before its save.
+/// The caller cancels `unsaved_hold` if saving fails.
 async fn set_locked<C: CtrlContext>(
     ctx: C,
     req: ProfileSetRequest,
-    held: &mut bool,
+    unsaved_hold: &mut Option<String>,
 ) -> Result<ProfileId, Error> {
     let mut profile = req.profile;
     let force = req.force;
@@ -1726,15 +1726,15 @@ async fn set_locked<C: CtrlContext>(
             };
             on_wan(old.outbound.as_deref()) && !on_wan(profile.outbound.as_deref())
         });
-        if moves_onto_vpn && !*held && ctx.effectful() {
+        if moves_onto_vpn && unsaved_hold.is_none() && ctx.effectful() {
             drop(cfgs);
             drop(arena);
-            *held = true;
+            *unsaved_hold = Some(out.interface.clone());
             outbound::hold_profile(&ctx.uci_root(), &out.interface).await?;
             continue;
         }
 
-        outbound::reconcile_egress_guards(&mut cfgs)?;
+        outbound::reconcile_profile_guards(&mut cfgs)?;
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
         match dump_result {
@@ -1753,9 +1753,8 @@ async fn set_locked<C: CtrlContext>(
                 return Err(err.into());
             }
             Ok(()) => {
+                *unsaved_hold = None;
                 if ctx.effectful() {
-                    // Regenerate SmartDNS config after UCI dump so it reflects
-                    // any dns_override changes on this profile.
                     let smartdns_groups = dns::load_smartdns_groups(ctx.uci_root()).await?;
                     dns::apply_smartdns_groups(smartdns_groups).await?;
 
@@ -2104,7 +2103,7 @@ pub async fn create<C: CtrlContext>(
                 return Err(e);
             }
         };
-        outbound::reconcile_egress_guards(&mut cfgs)?;
+        outbound::reconcile_profile_guards(&mut cfgs)?;
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
         match dump_result {

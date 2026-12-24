@@ -1,13 +1,13 @@
 # Loaded by the `startwrt_vpn_egress` firewall include, which exists while a VPN
 # carries a profile. `outbound.rs` generates the rules that set these marks.
 
-# 0x400 marks what arrives from a profile on a VPN. Runs before fw4 accepts
-# established flows or offloads them. Replies to inbound connections pass.
 chain startwrt_vpn_egress_deny {
 	type filter hook forward priority mangle + 1; policy accept;
 
-	ct direction reply return
-	meta mark and 0x400 == 0x400 oifname { $wan_devices, "startwrt-none" } counter drop
+	meta mark and 0x400 != 0x400 return
+	ct direction original oifname { $wan_devices, "startwrt-none" } counter drop
+	# fw4 can offload both directions from a WAN reply.
+	ct direction reply iifname { $wan_devices, "startwrt-none" } counter drop
 }
 
 # 0x800 marks lookups from a profile that is moving onto a VPN.

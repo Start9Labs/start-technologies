@@ -264,6 +264,8 @@ struct MarkRule {
     #[uci(default)]
     dest: Option<String>,
     device: String,
+    #[uci(default)]
+    direction: Option<String>,
     proto: Vec<String>,
     #[uci(default)]
     dest_port: Option<String>,
@@ -272,17 +274,18 @@ struct MarkRule {
 }
 
 impl MarkRule {
-    fn egress(device: String) -> Self {
-        Self {
-            name: format!("StartWRT-VPN-Egress-{device}"),
+    fn egress(device: String) -> [Self; 2] {
+        ["in", "out"].map(|direction| Self {
+            name: format!("StartWRT-VPN-Egress-{device}-{direction}"),
             src: "*".into(),
             dest: Some("*".into()),
-            device,
+            device: device.clone(),
+            direction: Some(direction.into()),
             proto: vec!["all".into()],
             dest_port: None,
             set_mark: EGRESS_MARK.into(),
             target: "MARK".into(),
-        }
+        })
     }
 
     fn dns_hold(device: String) -> Self {
@@ -291,6 +294,7 @@ impl MarkRule {
             src: "*".into(),
             dest: None,
             device,
+            direction: None,
             proto: vec!["tcp".into(), "udp".into()],
             dest_port: Some("53".into()),
             set_mark: DNS_HOLD_MARK.into(),
@@ -328,17 +332,37 @@ fn ingress_devices(cfgs: &Configs, interfaces: &BTreeSet<String>) -> BTreeSet<St
         .collect()
 }
 
-/// Keeps every profile whose gateway is a VPN off the WAN, established connections
-/// included. Call after changing a profile's gateway or devices.
-pub(crate) fn reconcile_egress_guards(cfgs: &mut Configs) -> Result<(), Error> {
+/// Call after changing a profile's gateway or devices.
+pub(crate) fn reconcile_profile_guards(cfgs: &mut Configs) -> Result<(), Error> {
     let gateway = system(&cfgs["startwrt"]).gateway;
-    let interfaces = vpn_profiles(&cfgs["startwrt"], &gateway);
-    write_egress_guards(cfgs, &interfaces)
+    let vpn = vpn_profiles(&cfgs["startwrt"], &gateway);
+    let held = held_profiles(&cfgs["firewall"]);
+    write_profile_guards(cfgs, vpn, held)
 }
 
-fn write_egress_guards(cfgs: &mut Configs, interfaces: &BTreeSet<String>) -> Result<(), Error> {
-    remove_generated(cfgs, &[EGRESS_PREFIX]);
-    let devices = ingress_devices(cfgs, interfaces);
+/// DNS holds belong to logical profiles, not their current devices.
+fn held_profiles(firewall: &Config<'_>) -> BTreeSet<String> {
+    firewall
+        .sections
+        .iter()
+        .filter_map(|section| {
+            let name = section.name()?;
+            let suffix = name.strip_prefix(DNS_HOLD_PREFIX)?.strip_prefix('_')?;
+            let (interface, _) = suffix.rsplit_once('_')?;
+            Some(interface.to_owned())
+        })
+        .collect()
+}
+
+fn write_profile_guards(
+    cfgs: &mut Configs,
+    mut guarded: BTreeSet<String>,
+    mut held: BTreeSet<String>,
+) -> Result<(), Error> {
+    held.retain(|interface| profiles::uci_profile(&cfgs["startwrt"], interface).is_some());
+    guarded.extend(held.iter().cloned());
+    remove_generated(cfgs, &[EGRESS_PREFIX, DNS_HOLD_PREFIX]);
+    let devices = ingress_devices(cfgs, &guarded);
     if devices.is_empty() {
         return Ok(());
     }
@@ -353,8 +377,18 @@ fn write_egress_guards(cfgs: &mut Configs, interfaces: &BTreeSet<String>) -> Res
     append_marks(
         &mut cfgs["firewall"],
         EGRESS_PREFIX,
-        devices.into_iter().map(MarkRule::egress),
-    )
+        devices.into_iter().flat_map(MarkRule::egress),
+    )?;
+    for interface in held {
+        let prefix = format!("{DNS_HOLD_PREFIX}_{interface}");
+        let devices = ingress_devices(cfgs, &BTreeSet::from([interface]));
+        append_marks(
+            &mut cfgs["firewall"],
+            &prefix,
+            devices.into_iter().map(MarkRule::dns_hold),
+        )?;
+    }
+    Ok(())
 }
 
 fn append_marks(
@@ -368,9 +402,8 @@ fn append_marks(
     Ok(())
 }
 
-/// Loads the WAN deny of a profile that is about to move onto a VPN, and refuses its
-/// lookups until `finish_dns_hold`. The resolver that still serves it asks the WAN.
-/// The caller holds the policy lock, and calls `drop_unsaved_hold` if it then fails.
+/// Load the WAN deny and DNS hold before saving a move onto a VPN.
+/// The caller holds the policy lock and cancels an unsaved hold on failure.
 pub(crate) async fn hold_profile(uci_root: &Path, interface: &str) -> Result<(), Error> {
     update_firewall(uci_root, |cfgs| stage_profile_hold(cfgs, interface)).await?;
     let held = async {
@@ -392,22 +425,16 @@ pub(crate) async fn hold_profile(uci_root: &Path, interface: &str) -> Result<(),
 
 fn stage_profile_hold(cfgs: &mut Configs, interface: &str) -> Result<(), Error> {
     let gateway = system(&cfgs["startwrt"]).gateway;
-    let mut guarded = vpn_profiles(&cfgs["startwrt"], &gateway);
-    guarded.insert(interface.to_owned());
-    write_egress_guards(cfgs, &guarded)?;
-    remove_generated(cfgs, &[DNS_HOLD_PREFIX]);
-    let devices = ingress_devices(cfgs, &BTreeSet::from([interface.to_owned()]));
-    append_marks(
-        &mut cfgs["firewall"],
-        DNS_HOLD_PREFIX,
-        devices.into_iter().map(MarkRule::dns_hold),
-    )
+    let vpn = vpn_profiles(&cfgs["startwrt"], &gateway);
+    let mut held = held_profiles(&cfgs["firewall"]);
+    held.insert(interface.to_owned());
+    write_profile_guards(cfgs, vpn, held)
 }
 
-/// Undoes the hold of a profile that was not saved. A saved one stays held.
-pub(crate) async fn drop_unsaved_hold(uci_root: &Path) {
+/// Cancels only this profile's unsaved hold.
+pub(crate) async fn drop_unsaved_hold(uci_root: &Path, interface: &str) {
     let dropped = async {
-        update_firewall(uci_root, release_unsaved_hold).await?;
+        update_firewall(uci_root, |cfgs| release_unsaved_hold(cfgs, interface)).await?;
         crate::published_ports::reload_firewall_wait().await
     }
     .await;
@@ -416,23 +443,14 @@ pub(crate) async fn drop_unsaved_hold(uci_root: &Path) {
     }
 }
 
-fn release_unsaved_hold(cfgs: &mut Configs) -> Result<(), Error> {
-    reconcile_egress_guards(cfgs)?;
+fn release_unsaved_hold(cfgs: &mut Configs, interface: &str) -> Result<(), Error> {
     let gateway = system(&cfgs["startwrt"]).gateway;
-    let saved = ingress_devices(cfgs, &vpn_profiles(&cfgs["startwrt"], &gateway));
-    cfgs["firewall"].sections.retain(|section| {
-        !is_dns_hold(section)
-            || section
-                .option("device")
-                .is_some_and(|device| saved.contains(&*device))
-    });
+    let vpn = vpn_profiles(&cfgs["startwrt"], &gateway);
+    let mut held = held_profiles(&cfgs["firewall"]);
+    if !vpn.contains(interface) && held.remove(interface) {
+        write_profile_guards(cfgs, vpn, held)?;
+    }
     Ok(())
-}
-
-fn is_dns_hold(section: &Section<'_>) -> bool {
-    section
-        .name()
-        .is_some_and(|name| name.starts_with(DNS_HOLD_PREFIX))
 }
 
 /// Lets a moved profile look names up again, once the resolvers it could reach have
@@ -441,7 +459,7 @@ async fn finish_dns_hold(uci_root: &Path) -> Result<(), Error> {
     let held = {
         let arena = Arena::new();
         let cfgs = parse_all(uci_root, &arena, &["firewall"]).await?;
-        cfgs["firewall"].sections.iter().any(is_dns_hold)
+        !held_profiles(&cfgs["firewall"]).is_empty()
     };
     if !held {
         return Ok(());
@@ -450,7 +468,7 @@ async fn finish_dns_hold(uci_root: &Path) -> Result<(), Error> {
     crate::devices::reload_dnsmasq_checked().await?;
     update_firewall(uci_root, |cfgs| {
         remove_generated(cfgs, &[DNS_HOLD_PREFIX]);
-        Ok(())
+        reconcile_profile_guards(cfgs)
     })
     .await?;
     crate::published_ports::reload_firewall_wait().await
@@ -491,7 +509,7 @@ async fn update_firewall(
 /// The firewall holds them off WAN without the policy routes.
 pub(crate) fn rewrite_router_policy(cfgs: &mut Configs) -> Result<(), Error> {
     remove_generated(cfgs, &[ROUTER_POLICY_PREFIX]);
-    reconcile_egress_guards(cfgs)?;
+    reconcile_profile_guards(cfgs)?;
     let gateway = system(&cfgs["startwrt"]).gateway;
     if gateway == DEFAULT_WAN_ZONE {
         return Ok(());
@@ -633,8 +651,9 @@ const PROTECTION_CONFIGS: &[&str] = &["network", "firewall", "startwrt"];
 fn stage_protection(cfgs: &mut Configs, gateway: &str) -> Result<(), Error> {
     remove_generated(cfgs, &[ROUTER_POLICY_PREFIX]);
     append_protection(cfgs, gateway)?;
-    let interfaces = vpn_profiles(&cfgs["startwrt"], gateway);
-    write_egress_guards(cfgs, &interfaces)
+    let vpn = vpn_profiles(&cfgs["startwrt"], gateway);
+    let held = held_profiles(&cfgs["firewall"]);
+    write_profile_guards(cfgs, vpn, held)
 }
 
 /// Loads the WAN denies of the router and its followers before the VPN is saved.
@@ -1483,7 +1502,7 @@ config timeserver 'ntp'
         assert!(!guards_are_live(&skipped, &guard("guard-br-lan.1")));
     }
 
-    async fn marked(ctx: &TestContext, prefix: &str) -> Vec<String> {
+    async fn mark_rules(ctx: &TestContext, prefix: &str) -> Vec<MarkRule> {
         let arena = Arena::new();
         let cfgs = parse_all(ctx.uci_root(), &arena, &["firewall"])
             .await
@@ -1493,7 +1512,16 @@ config timeserver 'ntp'
             .iter()
             .filter(|s| s.name().is_some_and(|name| name.starts_with(prefix)))
             .filter_map(|s| s.get::<MarkRule>().ok())
+            .collect()
+    }
+
+    async fn marked(ctx: &TestContext, prefix: &str) -> Vec<String> {
+        mark_rules(ctx, prefix)
+            .await
+            .into_iter()
             .map(|rule| rule.device)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .collect()
     }
 
@@ -1546,9 +1574,19 @@ config timeserver 'ntp'
         assert!(marked(&ctx, EGRESS_PREFIX).await.is_empty());
         assert!(!text(&ctx.0, "firewall").contains(EGRESS_NFT_PATH));
         pin_guest(&ctx, Some("wg_test")).await;
+        let marks = mark_rules(&ctx, EGRESS_PREFIX).await;
+        let directions: Vec<_> = marks
+            .iter()
+            .map(|rule| (rule.device.as_str(), rule.direction.as_deref().unwrap()))
+            .collect();
         assert_eq!(
-            marked(&ctx, EGRESS_PREFIX).await,
-            ["br-lan.101", "wg_guest"]
+            directions,
+            [
+                ("br-lan.101", "in"),
+                ("br-lan.101", "out"),
+                ("wg_guest", "in"),
+                ("wg_guest", "out"),
+            ]
         );
         assert!(text(&ctx.0, "firewall").contains(EGRESS_NFT_PATH));
 
@@ -1580,9 +1618,12 @@ config timeserver 'ntp'
             ["br-lan.1", "br-lan.101"]
         );
         assert_eq!(marked(&ctx, DNS_HOLD_PREFIX).await, ["br-lan.101"]);
-        update_firewall(&ctx.uci_root(), release_unsaved_hold)
-            .await
-            .unwrap();
+        let cancel = || async {
+            update_firewall(&ctx.uci_root(), |cfgs| release_unsaved_hold(cfgs, "guest"))
+                .await
+                .unwrap()
+        };
+        cancel().await;
         assert_eq!(
             firewall_sections(&ctx),
             settled,
@@ -1592,15 +1633,57 @@ config timeserver 'ntp'
         hold().await;
         pin_guest(&ctx, None).await;
         assert_eq!(marked(&ctx, DNS_HOLD_PREFIX).await, ["br-lan.101"]);
-        update_firewall(&ctx.uci_root(), release_unsaved_hold)
-            .await
-            .unwrap();
+        cancel().await;
         heal_router_policy(ctx.clone()).await.unwrap();
         assert_eq!(
             marked(&ctx, DNS_HOLD_PREFIX).await,
             ["br-lan.101"],
             "a saved move stays held"
         );
+    }
+
+    #[tokio::test]
+    async fn another_move_cannot_release_a_saved_hold() {
+        let (_dir, ctx) = router();
+        let root = ctx.uci_root();
+        update_firewall(&root, |cfgs| stage_profile_hold(cfgs, "guest"))
+            .await
+            .unwrap();
+        pin_guest(&ctx, Some("wg_test")).await;
+
+        update_firewall(&root, |cfgs| stage_profile_hold(cfgs, "lan"))
+            .await
+            .unwrap();
+        assert_eq!(
+            marked(&ctx, DNS_HOLD_PREFIX).await,
+            ["br-lan.1", "br-lan.101"]
+        );
+        update_firewall(&root, |cfgs| release_unsaved_hold(cfgs, "lan"))
+            .await
+            .unwrap();
+        assert_eq!(marked(&ctx, DNS_HOLD_PREFIX).await, ["br-lan.101"]);
+        assert_eq!(marked(&ctx, EGRESS_PREFIX).await, ["br-lan.101"]);
+    }
+
+    #[tokio::test]
+    async fn a_dns_hold_follows_the_profiles_device() {
+        let (_dir, ctx) = router();
+        let root = ctx.uci_root();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(&root, &arena, PROTECTION_CONFIGS).await.unwrap();
+        cfgs["network"]
+            .sections
+            .iter_mut()
+            .find(|section| section.name().as_deref() == Some("lan"))
+            .unwrap()
+            .set_option("device", "br-lan");
+        stage_profile_hold(&mut cfgs, "lan").unwrap();
+        profiles::attach_lan_to_vlan(&mut cfgs, "br-lan", 1).unwrap();
+        reconcile_profile_guards(&mut cfgs).unwrap();
+        dump_all(&root, cfgs).await.unwrap();
+
+        assert_eq!(marked(&ctx, DNS_HOLD_PREFIX).await, ["br-lan.1"]);
+        assert_eq!(marked(&ctx, EGRESS_PREFIX).await, ["br-lan.1"]);
     }
 
     #[tokio::test]

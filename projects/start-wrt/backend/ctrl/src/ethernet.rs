@@ -452,7 +452,7 @@ pub async fn set<C: CtrlContext>(
         if preview {
             return Ok(EthernetSetResult { leaving_profile });
         }
-        crate::outbound::reconcile_egress_guards(&mut cfgs)?;
+        crate::outbound::reconcile_profile_guards(&mut cfgs)?;
         match dump_all(ctx.uci_root(), cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
                 retries -= 1;
