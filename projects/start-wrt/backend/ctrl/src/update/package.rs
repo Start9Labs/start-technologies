@@ -30,6 +30,8 @@ pub struct Apk {
     /// The feed's repository lists by precedence: an operator's, then the default
     /// `package/startwrt/Makefile` installs.
     feeds: [PathBuf; 2],
+    /// apk's world, whose `startwrt` entry an upgrade cannot move past a pinned package.
+    world: PathBuf,
     /// apk's cache for one update: the indexes its check reads and its upgrade installs from.
     snapshot: PathBuf,
     log: PathBuf,
@@ -46,6 +48,7 @@ impl Apk {
                 "/etc/apk/repositories.d/startwrt.list".into(),
                 "/lib/apk/repositories.d/startwrt.list".into(),
             ],
+            world: "/etc/apk/world".into(),
             snapshot: "/run/startwrt/update-cache".into(),
             log: "/run/startwrt/upgrade.log".into(),
             marker: PENDING_UPDATE_MARKER.into(),
@@ -134,6 +137,12 @@ impl Apk {
         let Some(feed) = self.feed() else {
             return Err(Error::other("the StartWRT feed is not configured"));
         };
+        if pins_startwrt(&tokio::fs::read_to_string(&self.world).await?) {
+            return Err(Error::other(
+                "StartWRT was installed from a file, which apk keeps: run the install guide's first \
+                 step once to update from Start9's feed",
+            ));
+        }
         if let Err(e) = self.select_from_snapshot(feed, target_ver).await {
             self.cleanup_snapshot().await;
             return Err(e);
@@ -292,6 +301,15 @@ impl Listed {
     }
 }
 
+/// Whether apk's world holds StartWRT to one version or package, as installing from a file does.
+fn pins_startwrt(world: &str) -> bool {
+    world.split_ascii_whitespace().any(|dependency| {
+        dependency
+            .strip_prefix(PACKAGE)
+            .is_some_and(|constraint| constraint.starts_with(['=', '<', '>', '~']))
+    })
+}
+
 fn startwrt_package(listed: Vec<Listed>) -> Option<Listed> {
     listed.into_iter().find(|package| package.name == PACKAGE)
 }
@@ -373,6 +391,7 @@ mod tests {
                 "http://feed/x86_64/packages.adb\n",
             )
             .unwrap();
+            std::fs::write(root.join("world"), "base-files=1722~be3d18fc70\nstartwrt\n").unwrap();
             let script = format!(
                 r##"#!/bin/sh
 ROOT='{root}'
@@ -395,6 +414,7 @@ esac
             let apk = Apk {
                 program,
                 feeds: [root.join("operator.list"), root.join("default.list")],
+                world: root.join("world"),
                 snapshot: root.join("snapshot"),
                 log: root.join("upgrade.log"),
                 marker: root.join("pending-update"),
@@ -437,6 +457,34 @@ esac
         assert_eq!(product_version("1.6.1-r12"), "1.6.1");
         assert_eq!(product_version("1.6.1"), "1.6.1");
         assert_eq!(product_version("1.6.1-rc"), "1.6.1-rc");
+    }
+
+    #[test]
+    fn a_file_install_pins_startwrt_in_the_world() {
+        assert!(!pins_startwrt(
+            "base-files=1722~be3d18fc70\nstartwrt\nstartwrt-image><Q1x=\n"
+        ));
+        assert!(!pins_startwrt("startwrt@beta"));
+        assert!(pins_startwrt(
+            "luci\nstartwrt><Q1g9T4t6Pr1zRJdevV1v9McuoTjF8=\n"
+        ));
+        assert!(pins_startwrt("startwrt=1.6.0-r1"));
+        assert!(pins_startwrt("startwrt~1.6"));
+    }
+
+    #[tokio::test]
+    async fn a_router_that_installed_startwrt_from_a_file_is_sent_to_the_feed_setup() {
+        let router = Router::new(Some(&format!("{NEWER}-r2")), "0.0.1-r1", "exit 1");
+        std::fs::write(
+            router.path("world"),
+            "luci\nstartwrt><Q1g9T4t6Pr1zRJdevV1v9McuoTjF8=\n",
+        )
+        .unwrap();
+        let error = router.upgrade(NEWER).await.unwrap_err().to_string();
+        assert!(error.contains("installed from a file"), "{error}");
+        assert!(router.calls().is_empty());
+        assert!(!router.path("snapshot").exists());
+        assert_eq!(router.marker(), None);
     }
 
     #[test]
