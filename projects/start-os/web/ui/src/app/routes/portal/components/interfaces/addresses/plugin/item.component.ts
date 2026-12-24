@@ -1,6 +1,6 @@
 import { Component, input, signal } from '@angular/core'
 import { i18nPipe } from '@start9labs/shared'
-import { TuiButton } from '@taiga-ui/core'
+import { TuiButton, TuiHint } from '@taiga-ui/core'
 import {
   MappedServiceInterface,
   PluginAddress,
@@ -33,6 +33,7 @@ import { PluginActionsComponent } from './actions.component'
             size="xs"
             [iconStart]="currentlyMasked() ? '@tui.eye' : '@tui.eye-off'"
             (click)="currentlyMasked.set(!currentlyMasked())"
+            [tuiHint]="(currentlyMasked() ? 'Reveal' : 'Hide') | i18n"
           >
             {{ (currentlyMasked() ? 'Reveal' : 'Hide') | i18n }}
           </button>
@@ -84,7 +85,7 @@ import { PluginActionsComponent } from './actions.component'
       }
     }
   `,
-  imports: [PluginActionsComponent, TuiButton, i18nPipe],
+  imports: [TuiHint, PluginActionsComponent, TuiButton, i18nPipe],
 })
 export class PluginItemComponent {
   readonly currentlyMasked = signal(true)

@@ -369,7 +369,28 @@ export type ShutdownParamsInput = z.input<typeof schemas.ShutdownParams>
  * So a signal strength is a number between 0-100, I want the null option to be 0 since there is no signal
  */
 export type SignalStrength = z.output<typeof schemas.SignalStrength>
+export type SmtpSecurity = z.output<typeof schemas.SmtpSecurity>
 export type SmtpSecurityInput = z.input<typeof schemas.SmtpSecurity>
+
+/**
+ * The address a service sends as, shown to recipients as `name <account@domain>`.
+ */
+export type SmtpSender = z.output<typeof schemas.SmtpSender>
+
+/**
+ * The address a service sends as, shown to recipients as `name <account@domain>`.
+ */
+export type SmtpSenderInput = z.input<typeof schemas.SmtpSender>
+
+/**
+ * A 32-character uppercase base32 SMTP server identity.
+ */
+export type SmtpServerId = z.output<typeof schemas.SmtpServerId>
+
+/**
+ * A 32-character uppercase base32 SMTP server identity.
+ */
+export type SmtpServerIdInput = z.input<typeof schemas.SmtpServerId>
 export type SshDeleteParamsInput = z.input<typeof schemas.SshDeleteParams>
 export type SshKeyResponse = z.output<typeof schemas.SshKeyResponse>
 export type SshPubKeyInput = z.input<typeof schemas.SshPubKey>
@@ -428,6 +449,9 @@ export type AddPrivateDomainParamsInput = z.input<
 export type AddPublicDomainParamsInput = z.input<
   typeof schemas.AddPublicDomainParams
 >
+export type AddSmtpServerParamsInput = z.input<
+  typeof schemas.AddSmtpServerParams
+>
 export type AddTrustedKeyParamsInput = z.input<
   typeof schemas.AddTrustedKeyParams
 >
@@ -438,6 +462,9 @@ export type AddressInfo = z.output<typeof schemas.AddressInfo>
  * The protocols a binding answers with, carried on the wire as the list itself.
  */
 export type AlpnInfo = z.output<typeof schemas.AlpnInfo>
+export type AssignSmtpServerParamsInput = z.input<
+  typeof schemas.AssignSmtpServerParams
+>
 export type AttachParamsInput = z.input<typeof schemas.AttachParams>
 
 /**
@@ -560,12 +587,18 @@ export type RebuildParamsInput = z.input<typeof schemas.RebuildParams>
 export type RegistryIdentity = z.output<typeof schemas.RegistryIdentity>
 export type RemoveAcmeParamsInput = z.input<typeof schemas.RemoveAcmeParams>
 export type RemoveKeyParamsInput = z.input<typeof schemas.RemoveKeyParams>
+export type RemoveSmtpServerParamsInput = z.input<
+  typeof schemas.RemoveSmtpServerParams
+>
 export type RemoveTunnelParamsInput = z.input<typeof schemas.RemoveTunnelParams>
 export type RenameGatewayParamsInput = z.input<
   typeof schemas.RenameGatewayParams
 >
 export type RenameSharedVolumeParamsInput = z.input<
   typeof schemas.RenameSharedVolumeParams
+>
+export type RenameSmtpServerParamsInput = z.input<
+  typeof schemas.RenameSmtpServerParams
 >
 export type RenameTargetParamsInput = z.input<typeof schemas.RenameTargetParams>
 export type RequiresHostIdInput = z.input<typeof schemas.RequiresHostId>
@@ -603,7 +636,7 @@ export type SharedVolumeInspection = z.output<
 export type SharedVolumeParamsInput = z.input<typeof schemas.SharedVolumeParams>
 export type SharedVolumeSource = z.output<typeof schemas.SharedVolumeSource>
 export type SideloadResponse = z.output<typeof schemas.SideloadResponse>
-export type SmtpValueInput = z.input<typeof schemas.SmtpValue>
+export type SmtpAssignment = z.output<typeof schemas.SmtpAssignment>
 export type SshAddParamsInput = z.input<typeof schemas.SshAddParams>
 
 /**
@@ -619,8 +652,14 @@ export type TargetParamsInput = z.input<typeof schemas.TargetParams>
  */
 export type TemperatureSensor = z.output<typeof schemas.TemperatureSensor>
 export type TestSmtpParamsInput = z.input<typeof schemas.TestSmtpParams>
+export type TestSmtpServerParamsInput = z.input<
+  typeof schemas.TestSmtpServerParams
+>
 export type TransportWire = z.output<typeof schemas.TransportWire>
 export type UmountParamsInput = z.input<typeof schemas.UmountParams>
+export type UnassignSmtpServerParamsInput = z.input<
+  typeof schemas.UnassignSmtpServerParams
+>
 export type UninstallParamsInput = z.input<typeof schemas.UninstallParams>
 export type UnsetGatewaySecureParamsInput = z.input<
   typeof schemas.UnsetGatewaySecureParams
@@ -630,6 +669,9 @@ export type UpdateCifsSharedVolumeParamsInput = z.input<
 >
 export type UpdateCifsTargetParamsInput = z.input<
   typeof schemas.UpdateCifsTargetParams
+>
+export type UpdateSmtpServerParamsInput = z.input<
+  typeof schemas.UpdateSmtpServerParams
 >
 export type UpdateSystemRes = z.output<typeof schemas.UpdateSystemRes>
 export type UpdateTunnelParamsInput = z.input<typeof schemas.UpdateTunnelParams>
@@ -687,6 +729,7 @@ export type ResetPasswordParamsInput = z.input<
 export type ServiceInterface = z.output<typeof schemas.ServiceInterface>
 export type SharedVolume = z.output<typeof schemas.SharedVolume>
 export type SideloadParamsInput = z.input<typeof schemas.SideloadParams>
+export type SmtpServer = z.output<typeof schemas.SmtpServer>
 export type SubscribeParamsInput = z.input<typeof schemas.SubscribeParams>
 
 /**

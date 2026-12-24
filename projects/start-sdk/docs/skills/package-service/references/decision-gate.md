@@ -68,7 +68,7 @@ Ask what the research made live. Skip what it settled.
 - **Which settings become actions**, and which the package fixes. Recommend the smallest
   set that covers the recurring support questions from the research, and say what you are
   deliberately locking down.
-- **SMTP** — off, StartOS system SMTP, or user-supplied (`recipe-smtp.md`).
+- **SMTP** — the user assigns a StartOS SMTP server on the service page (`recipe-smtp.md`).
 - **Registration gating**, when the service has public signup.
 
 ### Credentials and first run

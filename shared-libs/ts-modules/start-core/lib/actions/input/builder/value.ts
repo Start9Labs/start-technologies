@@ -1011,7 +1011,7 @@ export class Value<
      */
     default: (keyof Values & string) | null
     /**
-     * @description A mapping of unique radio options to their human readable display format.
+     * @description Maps option keys to labels. The form stores the key; labels may repeat.
      * @example
      * ```
       {

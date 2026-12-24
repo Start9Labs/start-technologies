@@ -52,8 +52,8 @@ See the [Prompt User to Create Admin Credentials](./recipe-admin-credentials.md)
 Ask the user to configure something before the service can function:
 
 ```typescript
-await sdk.action.createOwnTask(effects, manageSmtp, 'important', {
-  reason: i18n('Configure email settings to enable notifications'),
+await sdk.action.createOwnTask(effects, configureBackend, 'important', {
+  reason: i18n('Choose a storage backend to enable uploads'),
 })
 ```
 

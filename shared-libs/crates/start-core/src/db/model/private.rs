@@ -47,6 +47,17 @@ pub struct Private {
         crate::shared_volumes::SharedVolumeCredentials,
     >,
     #[serde(default)]
+    pub smtp_credentials: BTreeMap<crate::smtp::SmtpServerId, crate::smtp::SmtpCredentials>,
+    /// The server the server-wide SMTP setting became; read by packages built before per-service SMTP.
+    #[serde(default)]
+    pub legacy_smtp_server: Option<crate::smtp::SmtpServerId>,
+    /// The from address of the server-wide SMTP setting.
+    #[serde(default)]
+    pub legacy_smtp_from: Option<String>,
+    /// Packages that may import SMTP credentials into the table.
+    #[serde(default)]
+    pub smtp_import_pending: std::collections::BTreeSet<PackageId>,
+    #[serde(default)]
     pub package_stores: BTreeMap<PackageId, Value>,
 }
 

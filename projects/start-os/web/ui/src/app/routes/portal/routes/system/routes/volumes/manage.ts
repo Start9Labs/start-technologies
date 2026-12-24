@@ -26,7 +26,7 @@ import { SOURCE_MANAGE_STYLES } from './manage.styles'
           <div class="access">
             @for (pkg of packages(); track pkg.id) {
               <div tuiCell>
-                <span tuiAvatar aria-hidden="true">
+                <span tuiAvatar size="s" aria-hidden="true">
                   <img alt="" [pkgIcon]="pkg.id" />
                 </span>
                 <span tuiTitle>{{ pkg.title }}</span>
@@ -82,12 +82,6 @@ import { SOURCE_MANAGE_STYLES } from './manage.styles'
       .access [tuiCell] {
         position: relative;
         padding-inline: 0;
-
-        [tuiAvatar] {
-          --t-size: 2rem;
-          inline-size: 2rem;
-          block-size: 2rem;
-        }
 
         &:not(:last-child)::after {
           content: '';

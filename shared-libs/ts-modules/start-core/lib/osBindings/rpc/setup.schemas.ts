@@ -1181,6 +1181,7 @@ export const Api = {
         },
       },
     },
+    smtp: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
     ssh: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
     util: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
     volumes: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },

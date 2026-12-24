@@ -1,0 +1,44 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH start-cli-smtp-update 1  "update "
+.SH NAME
+start\-cli\-smtp\-update \- Update an SMTP server\*(Aqs connection and account
+.SH SYNOPSIS
+\fBstart\-cli smtp update\fR [\fB\-\-name\fR] <\fB\-\-host\fR> <\fB\-\-port\fR> <\fB\-\-security\fR> <\fB\-\-username\fR> [\fB\-\-password\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR>
+.SH DESCRIPTION
+Update an SMTP server\*(Aqs connection and account
+.SH OPTIONS
+.TP
+\fB\-\-name\fR \fI<NAME>\fR
+Display name for the SMTP server
+.TP
+\fB\-\-host\fR \fI<HOST>\fR
+SMTP server hostname
+.TP
+\fB\-\-port\fR \fI<PORT>\fR
+SMTP server port
+.TP
+\fB\-\-security\fR \fI<SECURITY>\fR
+Connection security mode (starttls or tls)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+starttls
+.IP \(bu 2
+tls
+.RE
+.TP
+\fB\-\-username\fR \fI<USERNAME>\fR
+SMTP authentication username
+.TP
+\fB\-\-password\fR \fI<PASSWORD>\fR
+New SMTP password; omit to keep the current one, empty to clear it
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIID\fR>
+SMTP server ID

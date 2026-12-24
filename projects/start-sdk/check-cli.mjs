@@ -9,19 +9,35 @@ import { Version } from '@start9labs/start-core/exver'
 const { manifest } = createRequire(import.meta.url)(
   resolve('javascript/index.js'),
 )
-export const requiresSharedVolumes = !!manifest.sharedVolumes
+/** The first start-cli release that packs each manifest opt-in. */
+const CLI_FLOORS = {
+  sharedVolumes: '3.0.0',
+  smtp: '4.0.0',
+}
+
+export const requiredManifestCapabilities = Object.keys(CLI_FLOORS).filter(
+  field => manifest[field] === true,
+)
 
 function checkCli() {
-  if (!requiresSharedVolumes) return
-  const required = '3.0.0'
+  if (!requiredManifestCapabilities.length) return
   const installed = execFileSync('start-cli', ['--version'], {
     encoding: 'utf8',
   })
     .trim()
     .replace(/^start-cli\s+/, '')
-  if (Version.parse(installed).compare(Version.parse(required)) === 'less') {
+  const version = Version.parse(installed)
+  const unsupported = requiredManifestCapabilities.filter(
+    field => version.compare(Version.parse(CLI_FLOORS[field])) === 'less',
+  )
+  if (unsupported.length) {
     throw new Error(
-      `Volume packages require start-cli ${required} or later; found ${installed}`,
+      unsupported
+        .map(
+          field =>
+            `Packages declaring ${field} require start-cli ${CLI_FLOORS[field]} or later`,
+        )
+        .join('; ') + `; found ${installed}`,
     )
   }
 }

@@ -1195,6 +1195,8 @@ async fn get_disk_info() -> Result<MetricsDisk, Error> {
     Clone,
     Copy,
     Default,
+    PartialEq,
+    Eq,
     serde::Serialize,
     serde::Deserialize,
     VisitVariants,
@@ -1210,7 +1212,9 @@ pub enum SmtpSecurity {
 rpc_toolkit::reflect_ts!(SmtpSecurity);
 rpc_toolkit::ts_export!(SmtpSecurity, namespaces = [""]);
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Parser, VisitFields)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Parser, VisitFields,
+)]
 #[group(skip)]
 #[serde(rename_all = "camelCase")]
 pub struct SmtpValue {
@@ -1233,32 +1237,6 @@ pub struct SmtpValue {
 
 rpc_toolkit::reflect_ts!(SmtpValue);
 rpc_toolkit::ts_export!(SmtpValue, namespaces = [""]);
-pub async fn set_system_smtp(ctx: RpcContext, smtp: SmtpValue) -> Result<(), Error> {
-    let smtp = Some(smtp);
-    ctx.db
-        .mutate(|db| {
-            db.as_public_mut()
-                .as_server_info_mut()
-                .as_smtp_mut()
-                .ser(&smtp)
-        })
-        .await
-        .result?;
-    Ok(())
-}
-pub async fn clear_system_smtp(ctx: RpcContext) -> Result<(), Error> {
-    ctx.db
-        .mutate(|db| {
-            db.as_public_mut()
-                .as_server_info_mut()
-                .as_smtp_mut()
-                .ser(&None)
-        })
-        .await
-        .result?;
-    Ok(())
-}
-
 #[derive(Debug, Clone, Deserialize, Serialize, Parser, VisitFields)]
 #[group(skip)]
 pub struct SetEchoipUrlsParams {

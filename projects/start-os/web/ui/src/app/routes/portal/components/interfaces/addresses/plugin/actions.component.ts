@@ -8,6 +8,7 @@ import {
   TuiDataList,
   TuiDropdown,
   TuiInput,
+  TuiHint,
 } from '@taiga-ui/core'
 import { PolymorpheusComponent } from '@taiga-ui/polymorpheus'
 import { QRModal } from 'src/app/routes/portal/modals/qr.component'
@@ -38,6 +39,7 @@ import {
                 (click)="
                   runRowAction(addr.hostnameInfo.metadata.removeAction, meta)
                 "
+                [tuiHint]="meta.name"
               >
                 {{ meta.name }}
               </button>
@@ -49,6 +51,7 @@ import {
           appearance="flat-grayscale"
           iconStart="@tui.qr-code"
           (click)="showQR()"
+          [tuiHint]="'Show QR' | i18n"
         >
           {{ 'Show QR' | i18n }}
         </button>
@@ -57,6 +60,7 @@ import {
           appearance="flat-grayscale"
           iconStart="@tui.copy"
           (click)="copyService.copy(addr.url)"
+          [tuiHint]="'Copy URL' | i18n"
         >
           {{ 'Copy URL' | i18n }}
         </button>
@@ -70,6 +74,7 @@ import {
               iconStart="@tui.ellipsis-vertical"
               [tuiAppearanceState]="overflowOpen() ? 'hover' : null"
               [(tuiDropdownOpen)]="overflowOpen"
+              [tuiHint]="overflowOpen() ? '' : ('More' | i18n)"
             >
               {{ 'More' | i18n }}
               <tui-data-list *tuiDropdown (click)="overflowOpen.set(false)">
@@ -101,6 +106,7 @@ import {
           iconStart="@tui.ellipsis-vertical"
           [tuiAppearanceState]="mobileOpen() ? 'hover' : null"
           [(tuiDropdownOpen)]="mobileOpen"
+          [tuiHint]="mobileOpen() ? '' : ('Actions' | i18n)"
         >
           {{ 'Actions' | i18n }}
           <tui-data-list *tuiDropdown (click)="mobileOpen.set(false)">
@@ -192,7 +198,7 @@ import {
       }
     }
   `,
-  imports: [TuiButton, TuiDropdown, TuiDataList, TuiInput, i18nPipe],
+  imports: [TuiHint, TuiButton, TuiDropdown, TuiDataList, TuiInput, i18nPipe],
   providers: [tuiButtonOptionsProvider({ appearance: 'icon' })],
 })
 export class PluginActionsComponent {

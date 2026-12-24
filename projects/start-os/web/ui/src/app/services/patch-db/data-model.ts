@@ -12,6 +12,7 @@ export type DataModel = Pick<
   }
   packageData: AllPackageData
   sharedVolumes: T.Public['sharedVolumes']
+  smtpServers: T.Public['smtpServers']
   disks: T.Public['disks']
   backupTargets: T.Public['backupTargets']
 }

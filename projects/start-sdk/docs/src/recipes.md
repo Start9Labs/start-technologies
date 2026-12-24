@@ -17,7 +17,7 @@ If you're using [Claude Code](https://claude.com/claude-code) (recommended), poi
 | [Pass Config via Environment Variables](recipe-env-vars.md) | Configure your service through environment variables in the daemon definition                                                                       |
 | [Hardcode Config Values](recipe-hardcode-config.md)         | Lock down ports, paths, or auth modes so users cannot change them                                                                                   |
 | [Set a Primary URL](recipe-primary-url.md)                  | Let users choose which hostname the service uses for links, invites, notifications, and federation                                                  |
-| [Set Up SMTP / Email](recipe-smtp.md)                       | Let users configure email sending with disabled/system/custom modes                                                                                 |
+| [Set Up SMTP / Email](recipe-smtp.md)                       | Send email through the SMTP server the user assigns to the service                                                                                  |
 
 ## Credentials & Access Control
 

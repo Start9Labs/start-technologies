@@ -77,6 +77,7 @@ fn database(host: Host, server: Host, ports: AvailablePorts) -> DatabaseModel {
             "ui": {},
             "disks": [],
             "sharedVolumes": {},
+            "smtpServers": {},
             "backupTargets": {},
             "sshPubkeys": {},
             "serverInfo": {

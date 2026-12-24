@@ -489,10 +489,25 @@ pub fn handler<C: Context>() -> ParentHandler<C> {
         )
         // system
         .subcommand(
+            "get-smtp",
+            from_fn_async(system::get_smtp)
+                .with_display_serializable()
+                .with_about("about.container-get-smtp")
+                .with_call_remote::<ContainerCliContext>(),
+        )
+        .subcommand(
             "get-system-smtp",
             from_fn_async(system::get_system_smtp)
                 .with_display_serializable()
                 .with_about("about.container-get-system-smtp")
                 .with_call_remote::<ContainerCliContext>(),
+        )
+        .subcommand("import-smtp", from_fn_async(system::import_smtp).no_cli())
+        .subcommand(
+            "import-smtp",
+            from_fn_async(forward_stdin)
+                .no_ts()
+                .with_display_serializable()
+                .with_about("about.container-import-smtp"),
         )
 }

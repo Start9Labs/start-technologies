@@ -10,6 +10,8 @@ use crate::prelude::*;
 use crate::volume::PKG_VOLUME_DIR;
 use crate::{DATA_DIR, PackageId};
 
+/// Uninstall cleanup uses the saved data choice, including after restart.
+/// Uninstall closes SMTP import and retains the assignment only with service data.
 pub async fn cleanup(
     ctx: &RpcContext,
     id: &PackageId,
@@ -89,9 +91,11 @@ fn remove_package_from_db(
         }
     }
     if keep_data {
+        crate::smtp::close_import_window(db, id)?;
         Ok(None)
     } else {
         crate::shared_volumes::revoke_package_grants(db, id)?;
+        crate::smtp::clear_assignment(db, id)?;
         Ok(Some(
             pde.state_info.into_manifest(ManifestPreference::Old).id,
         ))
@@ -110,6 +114,7 @@ mod tests {
     use crate::shared_volumes::{
         SharedVolume, SharedVolumeGrant, SharedVolumeId, SharedVolumeSource,
     };
+    use crate::smtp::{SmtpAssignment, SmtpSender, SmtpServer, SmtpServerId};
     use crate::util::serde::Der64;
 
     #[test]
@@ -130,6 +135,7 @@ mod tests {
             "images": {},
             "volumes": [],
             "sharedVolumes": true,
+            "smtp": true,
         }))
         .unwrap();
         let package_id = manifest.id.clone();
@@ -142,8 +148,36 @@ mod tests {
             .public
             .shared_volumes
             .insert(volume_id.clone(), volume);
+        let smtp_id = SmtpServerId::new();
+        let assignment = SmtpAssignment {
+            from: SmtpSender {
+                name: None,
+                account: "service".into(),
+                domain: "example.com".into(),
+            },
+        };
+        database.public.smtp_servers.insert(
+            smtp_id.clone(),
+            SmtpServer {
+                name: "Mail".into(),
+                host: "smtp.example.com".into(),
+                port: 587,
+                security: Default::default(),
+                username: "service".into(),
+                assignments: Default::default(),
+            },
+        );
 
-        for keep_data in [true, false] {
+        for (keep_data, assigned) in [(true, true), (true, false), (false, true), (false, false)] {
+            let server = database.public.smtp_servers.get_mut(&smtp_id).unwrap();
+            server.assignments = assigned
+                .then(|| (package_id.clone(), assignment.clone()))
+                .into_iter()
+                .collect();
+            database.private.smtp_import_pending = (!assigned)
+                .then(|| package_id.clone())
+                .into_iter()
+                .collect();
             database.public.package_data.0.insert(
                 package_id.clone(),
                 PackageDataEntry {
@@ -176,6 +210,13 @@ mod tests {
                 volumes[&volume_id].grants.get(&package_id),
                 keep_data.then_some(&grant)
             );
+            let servers = public.as_smtp_servers().de().unwrap();
+            assert_eq!(
+                servers[&smtp_id].assignments.get(&package_id),
+                (keep_data && assigned).then_some(&assignment)
+            );
+            let pending = db.as_private().as_smtp_import_pending().de().unwrap();
+            assert!(!pending.contains(&package_id));
         }
     }
 }
