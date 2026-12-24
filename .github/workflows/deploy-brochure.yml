@@ -55,12 +55,8 @@ jobs:
           npm --prefix shared-libs/ts-modules/start-core ci
           cd shared-libs/ts-modules/start-core && make dist
 
-      # brochure transitively bundles patch-db-client (file:../shared-libs/crates/patch-db/client),
-      # so its dist must be built too.
       - name: Build patch-db client
-        run: |
-          npm --prefix shared-libs/crates/patch-db/client ci
-          npm --prefix shared-libs/crates/patch-db/client run build
+        run: npm run build:patch-db
 
       - name: Install web dependencies
         run: npm ci

@@ -54,6 +54,9 @@ jobs:
           npm --prefix shared-libs/ts-modules/start-core ci
           cd shared-libs/ts-modules/start-core && make dist
 
+      - name: Build patch-db client
+        run: npm run build:patch-db
+
       - name: Install web dependencies
         run: npm ci
 
