@@ -1,6 +1,50 @@
 // prettier-ignore
 /** German help content (lazy-loaded on language switch). */
 const HELP_DE: Record<string, string> = {
+  '/access-points': `## Zugangspunkte
+
+Weitere StartWRT-Router, die als Zugangspunkte aufgenommen sind, erweitern Ihr WLAN und Ihre Profile. Jede Einstellung eines Zugangspunkts stammt von diesem Router: WLAN-Netzwerk und Passwörter, Land, Profile, seine Portzuweisungen, Zeitzone und Admin-Anmeldung.
+
+### Wartet auf Aufnahme
+
+Ein neuer oder auf Werkseinstellungen zurückgesetzter StartWRT-Router erscheint hier, sobald sein WAN-Anschluss mit einem auf **Delegieren** gestellten Port verbunden ist, direkt oder über einen Managed Switch. Klicken Sie auf **Aufnehmen**, geben Sie ihm einen kurzen Namen und geben Sie das WLAN-Passwort von seinem Aufkleber oder den Aufnahmecode seiner Einrichtungsseite ein.
+
+### Status
+
+**Verbunden** bedeutet, dass er Ihr Netzwerk versorgt. **Inaktiv** bedeutet, dass er verbunden ist, aber sein WLAN aus und seine Ports getrennt sind: Er startet, übernimmt gerade eine Änderung oder braucht ein Update. **Nicht erreichbar** bedeutet, dass er seit etwa 45 Sekunden nicht antwortet; bis er zurück ist, schaltet er sein WLAN aus und trennt seine Ports. \`Einstellungen > Aktivität\` verzeichnet jede Unterbrechung mit Dauer und Grund.
+
+### Ports
+
+Wählen Sie für jeden seiner Ethernet-Ports ein Profil oder **Aus**. Sein WAN-Anschluss ist das Kabel zu diesem Router und kann nicht zugewiesen werden.
+
+### Geräte
+
+Die über ihn verbundenen Geräte, nach Profil. Bei einem nicht erreichbaren Zugangspunkt stammen die Zahlen vom Zeitpunkt, zu dem er zuletzt gesehen wurde.
+
+### Updates
+
+Ein Zugangspunkt mit älterer Firmware als dieser Router zeigt **Update verfügbar**. Einer, der zu alt ist, um die Einstellungen dieses Routers zu übernehmen, zeigt **Update erforderlich** und bleibt bis zum Update dunkel. Updates laufen nacheinander, und die Zeile zeigt jeden Schritt.
+
+### SSH
+
+Ein Zugangspunkt akzeptiert das Admin-Passwort und die SSH-Schlüssel dieses Routers. Er ist nur über diesen Router erreichbar: Verbinden Sie sich mit \`ssh -J root@<Adresse dieses Routers> root@<Adresse des Zugangspunkts>\`, mit der Adresse unter dem Namen des Zugangspunkts.
+
+### Entfernen
+
+Er versorgt nichts mehr und wartet darauf, mit demselben Aufnahmecode oder dem WLAN-Passwort vom Aufkleber erneut aufgenommen zu werden. Um ihn als Hauptrouter zu nutzen, setzen Sie ihn auf Werkseinstellungen zurück.`,
+  '/access-points/dialog': `## Zugangspunkt aufnehmen
+
+### Name
+
+Ein kurzer Name: bis zu 11 Kleinbuchstaben, Ziffern und Bindestriche. Er erscheint bei den über den Zugangspunkt verbundenen Geräten, zum Beispiel \`Wi-Fi 2.4GHz (garage)\`.
+
+### Eine gespeicherte Konfiguration übernehmen
+
+Um einen nicht erreichbaren Zugangspunkt zu ersetzen, wählen Sie seinen Namen unter **Oder eine gespeicherte Konfiguration übernehmen**: Der neue Zugangspunkt behält diesen Namen und seine Portzuweisungen. Jeder andere Name nimmt einen neuen Zugangspunkt auf. Die Zeile neben **Aufnehmen** zeigt, was geschieht.
+
+### WLAN-Passwort vom Aufkleber oder Aufnahmecode
+
+Geben Sie das auf dem Aufkleber des Routers aufgedruckte WLAN-Passwort ein oder, bei einem Board ohne Aufkleber, den Code seiner Einrichtungsseite. Ein Router, der schon einmal Zugangspunkt war, behält seinen damaligen Code; setzen Sie ihn auf Werkseinstellungen zurück, um einen neuen anzuzeigen. Fünf Fehlversuche unterbrechen die Aufnahme für eine Minute.`,
   '/devices': `## Geräte
 
 Alle Geräte in Ihrem Netzwerk anzeigen und verwalten. Online-Geräte sind derzeit verbunden, Offline-Geräte waren zuvor verbunden, sind aber aktuell nicht aktiv.

@@ -115,6 +115,12 @@ fn root_ca_response(
     }
 }
 
+async fn reload_firewall() {
+    let _ =
+        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("reload"))
+            .await;
+}
+
 async fn guest_mode() -> bool {
     crate::adopt::awaits_adoption(std::path::Path::new("/"))
         .await
@@ -128,6 +134,7 @@ async fn guest_mode() -> bool {
 pub async fn reconcile_after_adopt<C: CtrlContext + Clone>(ctx: &C) {
     reconcile_at_boot(ctx).await;
     start_profile_services();
+    start_access_point_services();
 }
 
 /// Exists before the HTTPS listener, which takes its Remote Access hand-off once.
@@ -148,6 +155,19 @@ fn start_profile_services() {
     if crate::dns_inject::DNS_INJECT.set(di.clone()).is_ok() {
         tokio::spawn(crate::dns_inject::run(di));
     }
+}
+
+/// Adoption, liveness, the tunnel API and the fleet queue serve the access point feature.
+fn start_access_point_services() {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    crate::adoption::start();
+    crate::liveness::start();
+    crate::control::start();
+    // Must follow check_pending_update_marker.
+    crate::fleet_update::resume();
 }
 
 /// Every boot-path step that writes config belongs here.
@@ -335,6 +355,7 @@ impl<V: MetadataVisitor> Visit<V> for WebserverListener {
 
 #[instrument(skip_all)]
 async fn inner_main() -> Result<(), Error> {
+    let started = std::time::Instant::now();
     <ServerContext as LocalAuthContext>::init_auth_cookie().await?;
 
     let setup_mode = setup::is_setup_mode().await;
@@ -344,13 +365,18 @@ async fn inner_main() -> Result<(), Error> {
     let server_identity = auth.server_identity().await?;
     let ctx = ServerContext {
         setup_flash: Arc::new(tokio::sync::Mutex::new(())),
-        system_update: Arc::new(tokio::sync::Mutex::new(())),
+        system_update: crate::update::IN_FLIGHT.clone(),
         secure_session: None,
         continuations: continuations.clone(),
         auth,
         server_identity,
     };
 
+    // In the role, adopted or not: a released access point holds no WAN, no
+    // addresses and no DHCP, and serves nothing until a main router takes it.
+    let role = crate::access_points::load_role();
+    let is_access_point = role.role == crate::access_points::RouterRole::AccessPoint;
+    let first_start = !setup_mode && crate::boot::record_start(crate::update::update_pending());
     if setup_mode {
         tracing::info!("setup mode detected (booted from removable media)");
 
@@ -387,8 +413,20 @@ async fn inner_main() -> Result<(), Error> {
                 tracing::error!("captive portal setup failed: {e}");
             }
         }
+    } else if is_access_point {
+        if role.is_adopted() {
+            crate::liveness::begin_restart_outage(first_start, started);
+        }
+        crate::update::check_pending_update_marker();
+        // The guard variant lives under /usr/share, which an upgrade replaces.
+        if let Some(uplink) = role.uplink {
+            match crate::ap::sync_committed_bridge_filters(&uplink).await {
+                Ok(true) => reload_firewall().await,
+                Ok(false) => {}
+                Err(e) => tracing::error!("Access point bridge filters not written: {e}"),
+            }
+        }
     } else {
-        crate::boot::record_start(crate::update::update_pending());
         if guest_mode().await {
             tracing::info!(
                 "guest mode: not adopted — opt-in screen on http://{}/, LuCI on every other name",
@@ -434,7 +472,7 @@ async fn inner_main() -> Result<(), Error> {
 
     let tls = init_tls(ctx.clone()).await;
 
-    if !setup_mode {
+    if !setup_mode && !is_access_point {
         // The IGD UUID derives from the initialized root CA.
         // Configure reply diversion before constructing the SNI demux.
         startos::net::transparent::set_divert_config(startos::net::transparent::DivertConfig {
@@ -455,6 +493,9 @@ async fn inner_main() -> Result<(), Error> {
         if !crate::adopt::is_guest() {
             start_profile_services();
         }
+    }
+    if !setup_mode && !crate::adopt::is_guest() {
+        start_access_point_services();
     }
 
     if !setup_mode {

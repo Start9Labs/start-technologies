@@ -21,3 +21,16 @@
 /etc/startwrt/ipv6_neighbors.json
 # A package install's copy of the router's pre-StartWRT configuration.
 /etc/startwrt/stock-config/
+# Router role. Absent, load_role() reads as a main router, so an access point
+# that updated would boot as a main router and start serving its own LAN.
+/etc/startwrt/role.json
+# A stickerless access point keeps the credential first shown at setup.
+/etc/startwrt/adoption-code.json
+# Adopted access points. The main router is the only holder of these records;
+# losing them orphans every access point from the authoritative side.
+/etc/startwrt/access-points.json
+# The main router's sync generation. Lost, it restarts at one and every access
+# point refuses the payload as older than what it applied.
+/etc/startwrt/sync.json
+# An access point's last applied payload, including its router-advertisement grants.
+/etc/startwrt/ap-payload.json

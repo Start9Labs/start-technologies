@@ -726,7 +726,7 @@ fn parse_nlbw_json(output: &str) -> Vec<(String, u64, u64)> {
 
 /// The connection label of each station hostapd lists, by MAC, and the names
 /// of the access points hostapd serves.
-async fn get_wifi_clients() -> (HashMap<String, String>, HashSet<String>) {
+pub(crate) async fn get_wifi_clients() -> (HashMap<String, String>, HashSet<String>) {
     let mut access_points = HashSet::new();
     let mut stations = HashMap::new();
     let ubus_list = run_cmd("ubus", &["list"]).await;
@@ -787,7 +787,7 @@ fn serves_wifi_stations(port: &str, access_points: &HashSet<String>) -> bool {
 }
 
 /// Connection label for an access point's operating frequency in MHz.
-fn wifi_band_label(freq: Option<u64>) -> &'static str {
+pub(crate) fn wifi_band_label(freq: Option<u64>) -> &'static str {
     match freq.and_then(crate::wifi::frequency_band) {
         Some("2g") => "Wi-Fi 2.4GHz",
         Some("5g") => "Wi-Fi 5GHz",
@@ -1053,8 +1053,10 @@ async fn flush_device_from_network(mac: &str) {
 // --- Handlers ---
 
 /// A device's status and, while it is online, how it is connected.
+/// `behind_access_point` names the connection, not whether it is online.
 fn presence(
     wifi_band: Option<&String>,
+    behind_access_point: Option<&String>,
     fdb: Option<&FdbEntry>,
     access_points: &HashSet<String>,
     unreachable: bool,
@@ -1080,7 +1082,10 @@ fn presence(
         wired_port || neighbor_alive
     };
     if ethernet && !unreachable {
-        (DeviceStatus::Online, Some("Ethernet".to_string()))
+        let connection = behind_access_point
+            .cloned()
+            .unwrap_or_else(|| "Ethernet".to_string());
+        (DeviceStatus::Online, Some(connection))
     } else {
         (DeviceStatus::Offline, None)
     }
@@ -1763,6 +1768,27 @@ pub(crate) async fn prod_ipv6_neighbors() {
     }
 }
 
+/// Where each device behind an access point connects, by MAC, as an access
+/// point in contact reports it.
+fn access_point_clients(
+    registry: Vec<crate::access_points::AccessPoint>,
+) -> HashMap<String, String> {
+    registry
+        .into_iter()
+        .filter(|s| s.live)
+        .flat_map(|s| {
+            s.clients.into_iter().map(move |c| {
+                let via = if c.via.starts_with("Wi-Fi") {
+                    c.via
+                } else {
+                    "Ethernet".to_string()
+                };
+                (c.mac, format!("{via} ({})", s.name))
+            })
+        })
+        .collect()
+}
+
 #[instrument(skip_all)]
 pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
     // --- Phase 1: IPv6 multicast discovery (~1s) ---
@@ -1819,6 +1845,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
     );
 
     let (wifi_clients, access_points) = wifi_result;
+    let access_point_clients = access_point_clients(crate::access_points::load_registry());
     let fdb_by_mac = fdb_result;
     let initial_arp = parse_arp_output(&arp_output);
 
@@ -2072,6 +2099,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
 
         let (status, connection) = presence(
             wifi_clients.get(mac),
+            access_point_clients.get(mac),
             fdb_by_mac.get(mac),
             &access_points,
             unreachable_macs.contains(mac),
@@ -3012,6 +3040,35 @@ fn days_to_ymd(days: u64) -> (u64, u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_access_points_in_contact_locate_their_clients() {
+        use crate::access_points::{AccessPoint, ClientInfo};
+        let client = |mac: &str, via: &str| ClientInfo {
+            mac: mac.into(),
+            via: via.into(),
+            vlan: None,
+        };
+        let live = AccessPoint {
+            name: "Den".into(),
+            live: true,
+            clients: vec![client("AA:00:00:00:00:01", "Wi-Fi 5GHz")],
+            ..Default::default()
+        };
+        let dark = AccessPoint {
+            name: "Attic".into(),
+            live: false,
+            clients: vec![client("AA:00:00:00:00:02", "eth0")],
+            ..Default::default()
+        };
+        assert_eq!(
+            access_point_clients(vec![live, dark]),
+            HashMap::from([(
+                "AA:00:00:00:00:01".to_string(),
+                "Wi-Fi 5GHz (Den)".to_string()
+            )])
+        );
+    }
 
     #[tokio::test]
     async fn current_leases_keep_the_serving_instance() {
@@ -4284,6 +4341,7 @@ aa:bb:cc:dd:ee:03 dev phy0-ap0-x vlan 30 master br-lan
         let failed = arp("192.168.20.9", "br-lan.20", "FAILED");
         let (status, connection) = presence(
             None,
+            None,
             fdb.get("AA:BB:CC:DD:EE:01"),
             &access_points(),
             false,
@@ -4302,6 +4360,7 @@ aa:bb:cc:dd:ee:03 dev phy0-ap0-x vlan 30 master br-lan
         let live = arp("192.168.1.9", "br-lan.1", "REACHABLE");
         let (status, connection) = presence(
             None,
+            None,
             fdb.get("AA:BB:CC:DD:EE:01"),
             &access_points(),
             false,
@@ -4319,6 +4378,7 @@ aa:bb:cc:dd:ee:03 dev phy0-ap0-x vlan 30 master br-lan
         );
         let (status, connection) = presence(
             None,
+            None,
             fdb.get("AA:BB:CC:DD:EE:01"),
             &access_points(),
             false,
@@ -4334,6 +4394,7 @@ aa:bb:cc:dd:ee:03 dev phy0-ap0-x vlan 30 master br-lan
         let band = "Wi-Fi 2.4GHz".to_string();
         let (status, connection) = presence(
             Some(&band),
+            None,
             fdb.get("AA:BB:CC:DD:EE:01"),
             &access_points(),
             false,
@@ -4344,14 +4405,47 @@ aa:bb:cc:dd:ee:03 dev phy0-ap0-x vlan 30 master br-lan
     }
 
     #[test]
+    fn device_behind_an_access_point_keeps_its_label_while_it_answers() {
+        let label = "Wi-Fi 2.4GHz (Garage)".to_string();
+        let band = "Wi-Fi 5GHz".to_string();
+        let trunk = parse_bridge_fdb("aa:bb:cc:dd:ee:01 dev eth0 vlan 20 master br-lan\n");
+        let entry = trunk.get("AA:BB:CC:DD:EE:01");
+        let live = arp("192.168.20.9", "br-lan.20", "REACHABLE");
+        let connection = |band, entry, unreachable, neighbors: &[&ArpEntry]| {
+            presence(
+                band,
+                Some(&label),
+                entry,
+                &access_points(),
+                unreachable,
+                neighbors,
+            )
+            .1
+        };
+
+        assert_eq!(
+            connection(None, entry, false, &[&live]),
+            Some(label.clone())
+        );
+        assert_eq!(connection(None, entry, false, &[]), Some(label.clone()));
+        assert_eq!(connection(None, None, false, &[&live]), Some(label.clone()));
+        assert_eq!(
+            connection(Some(&band), entry, false, &[]),
+            Some(band.clone())
+        );
+        assert_eq!(connection(None, entry, true, &[&live]), None);
+        assert_eq!(connection(None, None, false, &[]), None);
+    }
+
+    #[test]
     fn wired_device_is_online_until_it_stops_answering() {
         let fdb = parse_bridge_fdb("aa:bb:cc:dd:ee:01 dev eth0 master br-lan\n");
         let entry = fdb.get("AA:BB:CC:DD:EE:01");
-        let (status, connection) = presence(None, entry, &access_points(), false, &[]);
+        let (status, connection) = presence(None, None, entry, &access_points(), false, &[]);
         assert!(matches!(status, DeviceStatus::Online));
         assert_eq!(connection.as_deref(), Some("Ethernet"));
         let stale = arp("192.168.1.9", "br-lan", "STALE");
-        let (status, _) = presence(None, entry, &access_points(), true, &[&stale]);
+        let (status, _) = presence(None, None, entry, &access_points(), true, &[&stale]);
         assert!(matches!(status, DeviceStatus::Offline));
     }
 

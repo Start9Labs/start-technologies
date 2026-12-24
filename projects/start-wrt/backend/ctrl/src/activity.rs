@@ -3,10 +3,14 @@ use std::sync::{Mutex, MutexGuard};
 
 use clap::Parser;
 use rpc_toolkit::{from_fn_async, HandlerExt as _, ParentHandler};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
+use crate::access_points::{
+    AccessPoint, Interruption, InterruptionCause, InterruptionMark, InterruptionReport,
+    TunnelStatus,
+};
 use crate::prelude::*;
 use crate::utils::HandlerExtSerde;
 use crate::{CliContext, ServerContext};
@@ -24,6 +28,16 @@ const ACTIVITY_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS activity (
     success INTEGER NOT NULL,
     summary TEXT NOT NULL,
     error TEXT
+);
+CREATE TABLE IF NOT EXISTS ap_interruption_cursor (
+    name TEXT PRIMARY KEY,
+    public_key TEXT NOT NULL,
+    instance TEXT NOT NULL,
+    seq INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ap_update_required (
+    name TEXT PRIMARY KEY,
+    public_key TEXT NOT NULL
 );";
 
 static DB: Mutex<Option<Connection>> = Mutex::new(None);
@@ -126,19 +140,19 @@ fn log_inner(
     summary: &str,
     error: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // Emit to syslog via tracing.
-    let status = if success { "OK" } else { "FAIL" };
-    let err_suffix = error.map(|e| format!(": {e}")).unwrap_or_default();
-    tracing::info!(target: "activity", "{SYSLOG_TAG} [{category}.{action}] {status} {summary}{err_suffix}");
-
-    // Insert into SQLite
+    emit(category, action, success, summary, error);
     let conn = db().map_err(|e| e.to_string())?;
     insert_entry(&conn, category, action, success, summary, error)?;
     Ok(())
 }
 
-/// Insert one entry into an open connection and enforce the entry cap. Shared
-/// by the global logger and `log_to` (which targets an arbitrary DB file).
+fn emit(category: &str, action: &str, success: bool, summary: &str, error: Option<&str>) {
+    let status = if success { "OK" } else { "FAIL" };
+    let err_suffix = error.map(|e| format!(": {e}")).unwrap_or_default();
+    tracing::info!(target: "activity", "{SYSLOG_TAG} [{category}.{action}] {status} {summary}{err_suffix}");
+}
+
+/// Caps the database at MAX_ENTRIES.
 fn insert_entry(
     conn: &Connection,
     category: &str,
@@ -154,7 +168,6 @@ fn insert_entry(
         rusqlite::params![timestamp, category, action, success, summary, error],
     )?;
 
-    // Enforce cap
     conn.execute(
         "DELETE FROM activity WHERE id <= (
             SELECT id FROM activity ORDER BY id DESC LIMIT 1 OFFSET ?1
@@ -163,6 +176,157 @@ fn insert_entry(
     )?;
 
     Ok(())
+}
+
+const AP_CATEGORY: &str = "access-point";
+const INTERRUPTION_ACTION: &str = "interrupted";
+
+/// Commits AP entries and their Activity checkpoints together, independently of the registry.
+pub(crate) fn record_ap_activity(
+    ap: &AccessPoint,
+    status: &TunnelStatus,
+) -> Result<Option<InterruptionMark>, Error> {
+    let (mark, summaries) = {
+        let conn = db()?;
+        append_ap_activity(&conn, ap, status).map_err(|e| {
+            Error::new(
+                eyre!("record access point activity: {e}"),
+                ErrorKind::Filesystem,
+            )
+        })?
+    };
+    for summary in summaries {
+        emit(AP_CATEGORY, INTERRUPTION_ACTION, false, &summary, None);
+    }
+    Ok(mark)
+}
+
+fn append_ap_activity(
+    conn: &Connection,
+    ap: &AccessPoint,
+    status: &TunnelStatus,
+) -> rusqlite::Result<(Option<InterruptionMark>, Vec<String>)> {
+    let tx = conn.unchecked_transaction()?;
+    let mut summaries = Vec::new();
+    let mark = append_ap_interruptions(&tx, ap, &status.interruptions, &mut summaries)?;
+    append_ap_update_required(&tx, ap, status.needs_update, &mut summaries)?;
+    tx.commit()?;
+    Ok((mark, summaries))
+}
+
+fn append_ap_interruptions(
+    tx: &Transaction<'_>,
+    ap: &AccessPoint,
+    report: &InterruptionReport,
+    summaries: &mut Vec<String>,
+) -> rusqlite::Result<Option<InterruptionMark>> {
+    let Some(last) = report.items.last().filter(|_| !report.instance.is_empty()) else {
+        return Ok(None);
+    };
+    if ap
+        .interruptions_seen
+        .as_ref()
+        .is_some_and(|mark| mark.instance == report.instance && mark.seq >= last.seq)
+    {
+        return Ok(None);
+    }
+    let recorded: Option<InterruptionMark> = tx
+        .query_row(
+            "SELECT instance, seq FROM ap_interruption_cursor WHERE name = ?1 AND public_key = ?2",
+            rusqlite::params![ap.name, ap.public_key],
+            |row| {
+                Ok(InterruptionMark {
+                    instance: row.get(0)?,
+                    seq: row.get(1)?,
+                })
+            },
+        )
+        .optional()?;
+    let seen = recorded
+        .as_ref()
+        .or(ap.interruptions_seen.as_ref())
+        .filter(|mark| mark.instance == report.instance)
+        .map_or(0, |mark| mark.seq);
+    for item in report.items.iter().filter(|item| item.seq > seen) {
+        let summary = interruption_text(&ap.name, item);
+        insert_entry(tx, AP_CATEGORY, INTERRUPTION_ACTION, false, &summary, None)?;
+        summaries.push(summary);
+    }
+    let mark = InterruptionMark {
+        instance: report.instance.clone(),
+        seq: last.seq.max(seen),
+    };
+    tx.execute(
+        "INSERT INTO ap_interruption_cursor (name, public_key, instance, seq) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(name) DO UPDATE SET public_key = excluded.public_key,
+         instance = excluded.instance, seq = excluded.seq",
+        rusqlite::params![ap.name, ap.public_key, mark.instance, mark.seq],
+    )?;
+    Ok(Some(mark))
+}
+
+fn append_ap_update_required(
+    tx: &Transaction<'_>,
+    ap: &AccessPoint,
+    needs_update: bool,
+    summaries: &mut Vec<String>,
+) -> rusqlite::Result<()> {
+    let logged: Option<String> = tx
+        .query_row(
+            "SELECT public_key FROM ap_update_required WHERE name = ?1",
+            [&ap.name],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if needs_update && logged.as_deref() != Some(ap.public_key.as_str()) {
+        let summary = format!(
+            "Access point '{}' needs a firmware update to read the main router's configuration",
+            ap.name
+        );
+        insert_entry(tx, AP_CATEGORY, INTERRUPTION_ACTION, false, &summary, None)?;
+        tx.execute(
+            "INSERT INTO ap_update_required (name, public_key) VALUES (?1, ?2)
+             ON CONFLICT(name) DO UPDATE SET public_key = excluded.public_key",
+            rusqlite::params![ap.name, ap.public_key],
+        )?;
+        summaries.push(summary);
+    } else if !needs_update && logged.is_some() {
+        tx.execute("DELETE FROM ap_update_required WHERE name = ?1", [&ap.name])?;
+    }
+    Ok(())
+}
+
+pub(crate) fn forget_ap_checkpoints(name: &str) {
+    if let Ok(conn) = db() {
+        let _ = conn.execute("DELETE FROM ap_interruption_cursor WHERE name = ?1", [name]);
+        let _ = conn.execute("DELETE FROM ap_update_required WHERE name = ?1", [name]);
+    }
+}
+
+fn duration_text(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs} s"),
+        60..3600 => format!("{} min {} s", secs / 60, secs % 60),
+        _ => format!("{} h {} min", secs / 3600, secs % 3600 / 60),
+    }
+}
+
+fn interruption_text(name: &str, i: &Interruption) -> String {
+    let cause = match i.cause {
+        InterruptionCause::Restart => "it restarted",
+        InterruptionCause::SoftwareRestart => "its software restarted",
+        InterruptionCause::LostMainRouter => "it lost contact with the main router",
+        InterruptionCause::NotApplied => "it had not applied the main router's configuration",
+        InterruptionCause::NeedsUpdate => "it needed a firmware update",
+    };
+    let mut text = format!(
+        "Access point '{name}' was not serving for {}: {cause}",
+        duration_text(i.duration_secs)
+    );
+    if i.ended_secs_ago >= 60 {
+        text += &format!(" (serving again {} ago)", duration_text(i.ended_secs_ago));
+    }
+    text
 }
 
 /// Records an entry in the database at an arbitrary path, creating it as
@@ -359,6 +523,146 @@ pub fn activity<C: rpc_toolkit::Context>() -> ParentHandler<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn interruption(seq: u64) -> Interruption {
+        Interruption {
+            seq,
+            ended_secs_ago: 5,
+            duration_secs: 37,
+            cause: InterruptionCause::Restart,
+        }
+    }
+
+    fn access_point() -> AccessPoint {
+        AccessPoint {
+            name: "garage".into(),
+            public_key: "peer".into(),
+            ..Default::default()
+        }
+    }
+
+    fn activity_count(conn: &Connection) -> i64 {
+        conn.query_row("SELECT count(*) FROM activity", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn interruption_entries_survive_replays_without_a_registry_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("activity.db");
+        let path = path.to_str().unwrap();
+        let ap = access_point();
+        let mut status = TunnelStatus {
+            interruptions: InterruptionReport {
+                instance: "boot-one".into(),
+                items: vec![interruption(1)],
+            },
+            ..Default::default()
+        };
+        let (mark, first) = append_ap_activity(&open_db(path).unwrap(), &ap, &status).unwrap();
+        assert_eq!(mark.unwrap().seq, 1);
+        assert_eq!(
+            first,
+            ["Access point 'garage' was not serving for 37 s: it restarted"]
+        );
+        let conn = open_db(path).unwrap();
+        assert!(append_ap_activity(&conn, &ap, &status)
+            .unwrap()
+            .1
+            .is_empty());
+        status.interruptions.items.push(interruption(2));
+        append_ap_activity(&conn, &ap, &status).unwrap();
+        assert_eq!(activity_count(&conn), 2);
+        status.interruptions.instance = "boot-two".into();
+        status.interruptions.items.truncate(1);
+        append_ap_activity(&conn, &ap, &status).unwrap();
+        assert_eq!(activity_count(&conn), 3);
+    }
+
+    #[test]
+    fn failed_checkpoint_rolls_back_its_activity_entries() {
+        let conn = open_db(":memory:").unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_checkpoint BEFORE INSERT ON ap_interruption_cursor
+             BEGIN SELECT RAISE(ABORT, 'failed'); END;",
+        )
+        .unwrap();
+        let ap = access_point();
+        let status = TunnelStatus {
+            interruptions: InterruptionReport {
+                instance: "boot".into(),
+                items: vec![interruption(1)],
+            },
+            ..Default::default()
+        };
+        assert!(append_ap_activity(&conn, &ap, &status).is_err());
+        assert_eq!(activity_count(&conn), 0);
+        conn.execute_batch("DROP TRIGGER fail_checkpoint;").unwrap();
+        append_ap_activity(&conn, &ap, &status).unwrap();
+        assert_eq!(activity_count(&conn), 1);
+    }
+
+    #[test]
+    fn an_update_required_episode_is_logged_once_across_registry_lag_and_database_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("activity.db");
+        let path = path.to_str().unwrap();
+        let ap = access_point();
+        let status = TunnelStatus {
+            needs_update: true,
+            ..Default::default()
+        };
+        append_ap_activity(&open_db(path).unwrap(), &ap, &status).unwrap();
+        let conn = open_db(path).unwrap();
+        append_ap_activity(&conn, &ap, &status).unwrap();
+        assert_eq!(activity_count(&conn), 1);
+
+        append_ap_activity(&conn, &ap, &TunnelStatus::default()).unwrap();
+        append_ap_activity(&conn, &ap, &status).unwrap();
+        assert_eq!(activity_count(&conn), 2);
+
+        let replacement = AccessPoint {
+            public_key: "replacement".into(),
+            ..ap
+        };
+        append_ap_activity(&conn, &replacement, &status).unwrap();
+        assert_eq!(activity_count(&conn), 3);
+    }
+
+    #[test]
+    fn a_failed_update_required_write_can_be_retried_after_the_registry_advances() {
+        let conn = open_db(":memory:").unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_checkpoint BEFORE INSERT ON ap_update_required
+             BEGIN SELECT RAISE(ABORT, 'failed'); END;",
+        )
+        .unwrap();
+        let mut ap = access_point();
+        let status = TunnelStatus {
+            needs_update: true,
+            ..Default::default()
+        };
+        assert!(append_ap_activity(&conn, &ap, &status).is_err());
+        assert_eq!(activity_count(&conn), 0);
+        ap.needs_update = true;
+        conn.execute_batch("DROP TRIGGER fail_checkpoint;").unwrap();
+        append_ap_activity(&conn, &ap, &status).unwrap();
+        assert_eq!(activity_count(&conn), 1);
+    }
+
+    #[test]
+    fn an_interruption_reports_its_cause_duration_and_age() {
+        let earlier = Interruption {
+            ended_secs_ago: 3725,
+            duration_secs: 95,
+            cause: InterruptionCause::LostMainRouter,
+            ..interruption(2)
+        };
+        assert_eq!(
+            interruption_text("garage", &earlier),
+            "Access point 'garage' was not serving for 1 min 35 s: it lost contact with the main router (serving again 1 h 2 min ago)"
+        );
+    }
 
     #[test]
     fn a_failed_open_is_retried() {

@@ -58,7 +58,7 @@ endef
 define Build/Compile
 endef
 
-STARTWRT_SERVICES := startwrt startwrt-smartdns startwrt-dnsinject startwrt-migrate
+STARTWRT_SERVICES := startwrt startwrt-smartdns startwrt-dnsinject startwrt-migrate startwrt-access-point
 STARTWRT_NFT_STAGED := usr/share/startwrt/nftables.d
 # Paths under nftables.d; empty while OpenWrt scans package metadata.
 STARTWRT_NFT_INCLUDES = $(if $(STARTWRT_SRC),$(shell cd $(STARTWRT_SRC)/backend/nftables && find . -name '*.nft' | sed 's|^\./||' | sort))
@@ -148,6 +148,8 @@ finish_managed_install() {
 	exit $$?
 }
 if [ -f "$$firmware" ]; then
+	# OpenWrt leaves newly installed init scripts disabled on upgrades.
+	/etc/init.d/startwrt-access-point enable || exit $$?
 	/etc/init.d/startwrt restart || exit $$?
 	finish_managed_install
 fi
