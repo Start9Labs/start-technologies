@@ -5,12 +5,17 @@ inputs:
     description: 'make target (empty for the default)'
     required: false
     default: ''
+  branch:
+    description: 'Branch being built. Passed as STARTOS_BUILD_BRANCH so detached checkouts detect preview branches during s9pk pack.'
+    required: false
+    default: ''
 runs:
   using: 'composite'
   steps:
     - name: Build (make ${{ inputs.target || '(default)' }})
       env:
         TARGET: ${{ inputs.target }}
+        STARTOS_BUILD_BRANCH: ${{ inputs.branch }}
         # Formatting is a local build step; SDKs before 3.1.0 read it as FORMAT_CHECK.
         FORMAT: 'true'
         FORMAT_CHECK: 'true'
