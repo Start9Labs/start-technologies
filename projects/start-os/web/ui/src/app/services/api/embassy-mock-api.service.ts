@@ -2555,20 +2555,11 @@ export class MockApiService extends ApiService implements StartupApiService {
       })
   }
 
-  private installRevision(
-    signal: AbortSignal,
-    patch: Operation<unknown>[],
-  ): void {
-    signal.throwIfAborted()
-    this.mockRevision(patch)
-  }
-
   private async installProgress(
     id: string,
     finalManifest: T.Manifest,
     signal: AbortSignal,
   ): Promise<void> {
-    signal.throwIfAborted()
     const progress: any = JSON.parse(JSON.stringify(PROGRESS))
 
     for (let [i, phase] of progress.phases.entries() as [number, any][]) {
@@ -2583,7 +2574,7 @@ export class MockApiService extends ApiService implements StartupApiService {
           progress.overall.done +=
             progress.overall.total / progress.phases.length
 
-          this.installRevision(signal, [
+          this.mockRevision([
             {
               op: PatchOp.REPLACE,
               path: `/packageData/${id}/stateInfo/installingInfo/progress/overall/done`,
@@ -2622,7 +2613,7 @@ export class MockApiService extends ApiService implements StartupApiService {
           })
         }
 
-        this.installRevision(signal, patches)
+        this.mockRevision(patches)
       } else {
         const step = phase.progress.total / 4
 
@@ -2655,11 +2646,11 @@ export class MockApiService extends ApiService implements StartupApiService {
             })
           }
 
-          this.installRevision(signal, patches)
+          this.mockRevision(patches)
 
           if (phase.progress.done === phase.progress.total) {
             await pauseFor(250, signal)
-            this.installRevision(signal, [
+            this.mockRevision([
               {
                 op: PatchOp.REPLACE,
                 path: `/packageData/${id}/stateInfo/installingInfo/progress/phases/${i}/progress`,
@@ -2672,7 +2663,7 @@ export class MockApiService extends ApiService implements StartupApiService {
     }
 
     await pauseFor(1000, signal)
-    this.installRevision(signal, [
+    this.mockRevision([
       {
         op: PatchOp.REPLACE,
         path: `/packageData/${id}/stateInfo/installingInfo/progress/overall`,
@@ -2691,7 +2682,7 @@ export class MockApiService extends ApiService implements StartupApiService {
         },
       },
     ]
-    this.installRevision(signal, patch2)
+    this.mockRevision(patch2)
   }
 
   private async installInitProgress(
@@ -2699,12 +2690,11 @@ export class MockApiService extends ApiService implements StartupApiService {
     parentIdx: number,
     signal: AbortSignal,
   ): Promise<void> {
-    signal.throwIfAborted()
     const base = `/packageData/${id}/stateInfo/installingInfo/progress/phases/${parentIdx}/progress`
     const init: any = JSON.parse(JSON.stringify(INIT_PROGRESS))
     const overall = init.overall
 
-    this.installRevision(signal, [
+    this.mockRevision([
       {
         op: PatchOp.REPLACE,
         path: base,
@@ -2717,7 +2707,7 @@ export class MockApiService extends ApiService implements StartupApiService {
 
     await Promise.all(
       init.phases.map(async (sub: any, j: number) => {
-        this.installRevision(signal, [
+        this.mockRevision([
           {
             op: PatchOp.REPLACE,
             path: `${base}/phases/${j}/progress`,
@@ -2735,7 +2725,7 @@ export class MockApiService extends ApiService implements StartupApiService {
           while (sub.progress.done < sub.progress.total) {
             await pauseFor(600, signal)
             sub.progress.done += step
-            this.installRevision(signal, [
+            this.mockRevision([
               {
                 op: PatchOp.REPLACE,
                 path: `${base}/phases/${j}/progress/done`,
@@ -2747,7 +2737,7 @@ export class MockApiService extends ApiService implements StartupApiService {
           await pauseFor(3000, signal)
         }
 
-        this.installRevision(signal, [
+        this.mockRevision([
           {
             op: PatchOp.REPLACE,
             path: `${base}/phases/${j}/progress`,
@@ -2757,7 +2747,7 @@ export class MockApiService extends ApiService implements StartupApiService {
 
         if (overall && typeof overall === 'object' && overall.total) {
           overall.done += overall.total / init.phases.length
-          this.installRevision(signal, [
+          this.mockRevision([
             {
               op: PatchOp.REPLACE,
               path: `${base}/overall/done`,
@@ -2768,7 +2758,7 @@ export class MockApiService extends ApiService implements StartupApiService {
       }),
     )
 
-    this.installRevision(signal, [
+    this.mockRevision([
       {
         op: PatchOp.REPLACE,
         path: `${base}/overall`,
