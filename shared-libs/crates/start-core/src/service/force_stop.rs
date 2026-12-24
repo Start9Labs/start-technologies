@@ -122,17 +122,26 @@ pub(super) trait CleanupClaims {
     fn accept(&mut self, claim: &RecoveryClaim) -> impl Future<Output = Result<(), Error>> + Send;
 }
 
+pub(super) enum CleanupOutcome {
+    Finished(Result<(), Error>),
+    /// None when the update was cancelled.
+    Skipped(Option<RecoveryRequest>),
+}
+
 /// A completed cleanup result takes precedence over a confirmed bypass.
 pub(super) async fn wait_update_cleanup(
     exit: impl Future<Output = Result<(), Error>>,
+    cancelled: impl Future<Output = ()>,
     requests: &RecoveryRequests,
     mut claims: impl CleanupClaims,
-) -> Result<Option<RecoveryRequest>, Error> {
+) -> CleanupOutcome {
     tokio::pin!(exit);
+    tokio::pin!(cancelled);
     loop {
         let request = tokio::select! {
             biased;
-            result = &mut exit => return result.map(|_| None),
+            result = &mut exit => return CleanupOutcome::Finished(result),
+            _ = &mut cancelled => return CleanupOutcome::Skipped(None),
             request = requests.next() => request,
         };
         if let Err(error) = claims.accept(&request.claim).await {
@@ -143,9 +152,9 @@ pub(super) async fn wait_update_cleanup(
             let _ = request
                 .result
                 .send(result.as_ref().map(|_| ()).map_err(Error::clone_output));
-            return result.map(|_| None);
+            return CleanupOutcome::Finished(result);
         }
-        return Ok(Some(request));
+        return CleanupOutcome::Skipped(Some(request));
     }
 }
 
@@ -337,11 +346,15 @@ mod tests {
                     Ok(())
                 }
             };
-            let result = wait_update_cleanup(exit, &requests, claims).await;
+            let CleanupOutcome::Finished(result) =
+                wait_update_cleanup(exit, std::future::pending(), &requests, claims).await
+            else {
+                panic!("cleanup skipped");
+            };
             if fails {
-                assert_eq!(result.err().unwrap().kind, ErrorKind::ServiceRuntime);
+                assert_eq!(result.unwrap_err().kind, ErrorKind::ServiceRuntime);
             } else {
-                assert!(result.unwrap().is_none());
+                result.unwrap();
             }
             assert_eq!(attempts.load(Ordering::SeqCst), 0);
             drop(response);
@@ -354,7 +367,12 @@ mod tests {
         let requests = RecoveryRequests::default();
         let validation = cleanup_validation(deadline);
         let stale = requests.request(deadline, false).unwrap();
-        let wait = wait_update_cleanup(std::future::pending(), &requests, validation);
+        let wait = wait_update_cleanup(
+            std::future::pending(),
+            std::future::pending(),
+            &requests,
+            validation,
+        );
         tokio::pin!(wait);
         assert!(futures::poll!(&mut wait).is_pending());
         assert_eq!(
@@ -364,9 +382,29 @@ mod tests {
         tokio::time::advance(Duration::from_secs(3600)).await;
         assert!(futures::poll!(&mut wait).is_pending());
         let response = requests.request(deadline, true).unwrap();
-        let request = wait.await.unwrap().unwrap();
+        let CleanupOutcome::Skipped(Some(request)) = wait.await else {
+            panic!("cleanup not confirmed");
+        };
         request.result.send(Ok(())).unwrap();
         response.wait(async { unavailable() }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelling_the_update_ends_a_stuck_cleanup_without_confirmation() {
+        let requests = RecoveryRequests::default();
+        let (caller, cancelled) = oneshot::channel::<()>();
+        let wait = wait_update_cleanup(
+            std::future::pending(),
+            async move {
+                cancelled.await.ok();
+            },
+            &requests,
+            cleanup_validation(chrono::Utc::now()),
+        );
+        tokio::pin!(wait);
+        assert!(futures::poll!(&mut wait).is_pending());
+        drop(caller);
+        assert!(matches!(wait.await, CleanupOutcome::Skipped(None)));
     }
 
     #[tokio::test]
@@ -377,9 +415,17 @@ mod tests {
         let (complete, completed) = oneshot::channel();
         let mut validation = cleanup_validation(deadline);
         validation.complete = Some(complete);
-        let result =
-            wait_update_cleanup(async { completed.await.unwrap() }, &requests, validation).await;
-        assert_eq!(result.err().unwrap().kind, ErrorKind::ServiceRuntime);
+        let CleanupOutcome::Finished(result) = wait_update_cleanup(
+            async { completed.await.unwrap() },
+            std::future::pending(),
+            &requests,
+            validation,
+        )
+        .await
+        else {
+            panic!("cleanup skipped");
+        };
+        assert_eq!(result.unwrap_err().kind, ErrorKind::ServiceRuntime);
         assert_eq!(
             response
                 .wait(std::future::pending())

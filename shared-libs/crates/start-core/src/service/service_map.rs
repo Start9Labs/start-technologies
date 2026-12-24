@@ -197,7 +197,7 @@ impl ServiceEntry {
         }
     }
 
-    /// Update cleanup retains the slot through confirmation, teardown and caller cancellation.
+    /// Holds the slot until the outgoing runtime is gone. Cancelling the caller skips its uninit.
     async fn uninstall_outgoing(
         self: &Arc<Self>,
         ctx: &RpcContext,
@@ -214,6 +214,7 @@ impl ServiceEntry {
         let entry = self.clone();
         let ctx = ctx.clone();
         let id = id.clone();
+        let (_caller, cancelled) = oneshot::channel::<()>();
         crate::util::future::complete_on_cancel(async move {
             let delay = ctx.force_stop_delay;
             ctx.db
@@ -233,6 +234,9 @@ impl ServiceEntry {
             let outgoing = service.as_ref().or_not_found(&id)?;
             let outcome = super::force_stop::wait_update_cleanup(
                 outgoing.request_exit(Some(uninit.clone())),
+                async move {
+                    cancelled.await.ok();
+                },
                 &entry.recovery,
                 UpdateCleanupClaims {
                     ctx: &ctx,
@@ -242,7 +246,7 @@ impl ServiceEntry {
             )
             .await;
             let (request, result) = match outcome {
-                Ok(Some(request)) => {
+                super::force_stop::CleanupOutcome::Skipped(request) => {
                     let result = async {
                         let outgoing = service.as_ref().or_not_found(&id)?;
                         outgoing.drain_effects().await?;
@@ -250,21 +254,20 @@ impl ServiceEntry {
                         service.take().unwrap().hard_shutdown().await
                     }
                     .await;
-                    (Some(request), result)
+                    (request, result)
                 }
-                outcome => {
+                super::force_stop::CleanupOutcome::Finished(exit) => {
                     let teardown = service
                         .take()
                         .unwrap()
                         .finish_shutdown(Some(uninit.clone()))
                         .await;
-                    let result = match outcome {
-                        Ok(None) => teardown,
+                    let result = match exit {
+                        Ok(()) => teardown,
                         Err(error) => {
                             teardown.log_err();
                             Err(error)
                         }
-                        Ok(Some(_)) => unreachable!(),
                     };
                     (None, result)
                 }
