@@ -1121,4 +1121,5 @@ export default {
   1330: 'Forzar detención',
   1331: 'Forzando detención',
   1332: 'Forzar la detención puede provocar pérdida de datos o dejar el servicio en mal estado. ¿Seguro que deseas forzar la detención?',
+  1333: 'La versión anterior está bloqueada durante la limpieza de esta actualización. Forzar la detención omite la limpieza y continúa instalando la nueva versión. Los datos pueden perderse o ser incompatibles con la nueva versión. ¿Continuar?',
 } satisfies i18n

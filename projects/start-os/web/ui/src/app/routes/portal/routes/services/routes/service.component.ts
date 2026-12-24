@@ -26,7 +26,7 @@ import { ServiceUptimeComponent } from '../components/uptime.component'
   template: `
     @if (pkg(); as pkg) {
       <ng-template #controls>
-        @if (connected() && installed()) {
+        @if (connected()) {
           <service-controls [pkg]="pkg" [status]="status()" />
         }
       </ng-template>
@@ -35,6 +35,11 @@ import { ServiceUptimeComponent } from '../components/uptime.component'
         <ng-container [ngTemplateOutlet]="controls" />
       } @else if (installing()) {
         <service-install-progress [pkg]="pkg" />
+        @if (pkg.stateInfo.state === 'updating') {
+          <service-status [connected]="!!connected()" [pkg]="pkg">
+            <ng-container [ngTemplateOutlet]="controls" />
+          </service-status>
+        }
       } @else if (installed()) {
         <service-status [connected]="!!connected()" [pkg]="pkg">
           <ng-container [ngTemplateOutlet]="controls" />

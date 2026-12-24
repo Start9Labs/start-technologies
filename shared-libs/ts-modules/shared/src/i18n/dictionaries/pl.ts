@@ -1121,4 +1121,5 @@ export default {
   1330: 'Wymuś zatrzymanie',
   1331: 'Wymuszanie zatrzymania',
   1332: 'Wymuszenie zatrzymania może spowodować utratę danych lub pozostawić serwis w nieprawidłowym stanie. Czy na pewno chcesz wymusić zatrzymanie?',
+  1333: 'Poprzednia wersja utknęła podczas porządkowania przed aktualizacją. Wymuszenie zatrzymania pomija ten etap i kontynuuje instalację nowej wersji. Dane mogą zostać utracone lub być niezgodne z nową wersją. Kontynuować?',
 } satisfies i18n

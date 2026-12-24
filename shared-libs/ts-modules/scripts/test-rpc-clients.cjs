@@ -47,6 +47,7 @@ function harness(moduleOverrides = new Map(), globals = {}) {
       'RpcSocketService',
       'ServerIdentityService',
       'i18nPipe',
+      'i18nService',
       'StaleUiService',
       'PATCH_CACHE',
       'RELATIVE_URL',
@@ -1501,6 +1502,14 @@ test('StartOS force-stop mock checks its live episode independently of seed and 
     client.rpc.package.forceStop({ id: 'service', forceStopAt: oldDeadline }),
     /not eligible/,
   )
+  await assert.rejects(
+    client.rpc.package.forceStop({
+      id: 'service',
+      forceStopAt: deadline,
+      skipUninit: true,
+    }),
+    /not eligible/,
+  )
   const revisions = []
   const subscription = client.mockWsSource$.subscribe(revision =>
     revisions.push(revision),
@@ -1527,7 +1536,137 @@ test('StartOS force-stop mock checks its live episode independently of seed and 
     client.rpc.package.forceStop({ id: 'missing', forceStopAt: deadline }),
     /not eligible/,
   )
+  await client.mockRevision([
+    {
+      op: 'replace',
+      path: '/packageData/service/statusInfo',
+      value: { ...status, started: null, forceStopSkipUninit: true },
+    },
+  ])
+  await assert.rejects(
+    client.rpc.package.forceStop({ id: 'service', forceStopAt: deadline }),
+    /not eligible/,
+  )
+  await client.rpc.package.forceStop({
+    id: 'service',
+    forceStopAt: deadline,
+    skipUninit: true,
+  })
+  await assert.rejects(
+    client.rpc.package.forceStop({
+      id: 'service',
+      forceStopAt: deadline,
+      skipUninit: true,
+    }),
+    /not eligible/,
+  )
   subscription.unsubscribe()
+})
+
+test('Force stop controls select cleanup warnings and revalidate live episode after the dialog', async () => {
+  const { Subject } = require('rxjs')
+  const { PatchDB } = require('patch-db-client')
+  const ApiService = Symbol('ApiService')
+  const TimeService = Symbol('TimeService')
+  const ConnectionService = Symbol('ConnectionService')
+  const deadline = new Date(Date.now() - 60000).toISOString()
+  for (const scenario of [
+    'stop',
+    'cleanup',
+    'later',
+    'phase',
+    'finished',
+    'missing',
+    'disconnected',
+  ]) {
+    const { dependencies, tokens, load } = harness(
+      new Map([
+        ['src/app/services/api/embassy-api.service', { ApiService }],
+        ['./time.service', { TimeService }],
+        ['./connection.service', { ConnectionService }],
+      ]),
+    )
+    const status = {
+      desired: { main: 'running' },
+      started: null,
+      health: {},
+      error: null,
+      forceStopAt: deadline,
+    }
+    const cleanup = scenario === 'cleanup'
+    if (cleanup) status.forceStopSkipUninit = true
+    const pkg = new BehaviorSubject({ statusInfo: status })
+    const live = new BehaviorSubject(true)
+    const confirmation = new Subject()
+    const requests = []
+    let warning
+    dependencies.set(ApiService, {
+      rpc: {
+        package: {
+          forceStop: async request => {
+            requests.push(request)
+          },
+        },
+      },
+    })
+    dependencies.set(TimeService, { now$: of({ now: Date.now() }) })
+    dependencies.set(ConnectionService, live)
+    dependencies.set(PatchDB, {
+      watch$: (...path) => {
+        assert.deepEqual(path, ['packageData', 'service'])
+        return pkg
+      },
+    })
+    dependencies.set(tokens.i18nService, {})
+    dependencies.set(tokens.TaskService, {
+      run: async task => {
+        await task()
+        return true
+      },
+    })
+    dependencies.set(tokens.DialogService, {
+      openConfirm: options => {
+        warning = options.data.content
+        return confirmation
+      },
+    })
+    const controls = new (load(
+      'projects/start-os/web/ui/src/app/services/controls.service.ts',
+    ).ControlsService)()
+    const pending = controls.forceStop({
+      id: 'service',
+      forceStopAt: deadline,
+      ...(cleanup ? { skipUninit: true } : {}),
+    })
+    assert.match(
+      warning,
+      cleanup
+        ? /skips its cleanup.*Data may be lost or incompatible/
+        : /data loss.*bad state/,
+    )
+    if (scenario === 'later')
+      pkg.next({
+        statusInfo: { ...status, forceStopAt: new Date().toISOString() },
+      })
+    if (scenario === 'phase')
+      pkg.next({ statusInfo: { ...status, forceStopSkipUninit: true } })
+    if (scenario === 'finished')
+      pkg.next({ statusInfo: { ...status, forceStopAt: null } })
+    if (scenario === 'missing') pkg.next(undefined)
+    if (scenario === 'disconnected') live.next(false)
+    confirmation.next(true)
+    await pending
+    assert.equal(
+      requests.length,
+      ['stop', 'cleanup'].includes(scenario) ? 1 : 0,
+      scenario,
+    )
+    if (requests.length) {
+      assert.equal(requests[0].id, 'service')
+      assert.equal(requests[0].forceStopAt, deadline)
+      assert.equal(requests[0].skipUninit, cleanup ? true : undefined)
+    }
+  }
 })
 
 test('Force stop decoders default legacy deadlines and preserve the issued episode', () => {

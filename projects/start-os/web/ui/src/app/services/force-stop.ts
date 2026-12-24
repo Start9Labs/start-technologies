@@ -9,10 +9,8 @@ import {
 } from 'rxjs'
 
 export function forceStopAt(status: T.StatusInfo, now: number): string | null {
-  return status.desired.main === 'stopped' &&
-    status.started &&
-    status.forceStopAt &&
-    new Date(status.forceStopAt).valueOf() <= now
+  // The server owns shutdown eligibility, including cleanup and runtime retirement.
+  return status.forceStopAt && new Date(status.forceStopAt).valueOf() <= now
     ? status.forceStopAt
     : null
 }
@@ -27,13 +25,29 @@ export function forceStopAt$(
   )
 }
 
+export function matchesForceStop(
+  status: T.StatusInfo | undefined,
+  request: T.ForceStopParams,
+  now: number,
+): boolean {
+  return (
+    !!status &&
+    forceStopAt(status, now) === request.forceStopAt &&
+    !!status.forceStopSkipUninit === !!request.skipUninit
+  )
+}
+
 export async function confirmForceStop(
   params: T.ForceStopParams,
-  confirm: () => Observable<boolean>,
-  stop: (params: T.ForceStopParams) => Promise<unknown>,
+  confirm: (request: T.ForceStopParams) => Observable<boolean>,
+  eligible: (request: T.ForceStopParams) => Promise<boolean>,
+  stop: (request: T.ForceStopParams) => Promise<unknown>,
 ): Promise<void> {
   const request = { ...params }
-  if (await firstValueFrom(confirm().pipe(defaultIfEmpty(false)))) {
+  if (
+    (await firstValueFrom(confirm(request).pipe(defaultIfEmpty(false)))) &&
+    (await eligible(request))
+  ) {
     await stop(request)
   }
 }

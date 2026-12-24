@@ -1121,4 +1121,5 @@ export default {
   1330: 'Forcer l’arrêt',
   1331: 'Arrêt forcé en cours',
   1332: 'Forcer l’arrêt peut entraîner une perte de données ou laisser le service dans un état défectueux. Voulez-vous vraiment forcer l’arrêt ?',
+  1333: 'La version précédente est bloquée pendant le nettoyage de cette mise à jour. Forcer l’arrêt ignore ce nettoyage et poursuit l’installation de la nouvelle version. Des données peuvent être perdues ou incompatibles avec la nouvelle version. Continuer ?',
 } satisfies i18n

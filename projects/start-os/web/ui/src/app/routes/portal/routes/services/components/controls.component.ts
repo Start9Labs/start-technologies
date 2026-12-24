@@ -84,7 +84,13 @@ import { InterfaceService } from '../../../components/interfaces/interface.servi
         appearance="primary-destructive"
         iconStart="@tui.square"
         [attr.aria-label]="'Force stop' | i18n"
-        (click)="controls.forceStop({ id: manifest().id, forceStopAt })"
+        (click)="
+          controls.forceStop({
+            id: manifest().id,
+            forceStopAt,
+            skipUninit: pkg().statusInfo.forceStopSkipUninit,
+          })
+        "
       >
         {{ 'Force stop' | i18n }}
       </button>

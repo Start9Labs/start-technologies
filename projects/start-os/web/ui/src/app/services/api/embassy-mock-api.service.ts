@@ -58,7 +58,7 @@ import { getDriveName } from 'src/app/utils/get-drive-name'
 import { parsePemPublicKey, parsePublicKeys } from 'src/app/utils/public-keys'
 import { sshKeyRows } from 'src/app/utils/ssh-keys'
 import { BackupRun } from 'src/app/routes/portal/routes/system/routes/backups/backup.types'
-import { forceStopAt } from '../force-stop'
+import { matchesForceStop } from '../force-stop'
 import { Mock } from './api.fixures'
 import { BTC_ICON, LND_ICON, PROXY_ICON } from './api-icons'
 import {
@@ -1796,7 +1796,7 @@ export class MockApiService extends ApiService implements StartupApiService {
       const status = (
         this.mockData('/packageData') as DataModel['packageData']
       )[params.id]?.statusInfo
-      if (!status || forceStopAt(status, Date.now()) !== params.forceStopAt) {
+      if (!matchesForceStop(status, params, Date.now())) {
         throw new Error('Service is not eligible for force stop')
       }
       this.mockRevision<T.StatusInfo>([
