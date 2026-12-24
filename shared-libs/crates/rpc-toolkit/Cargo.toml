@@ -79,6 +79,7 @@ tokio-stream = { version = "0.1", features = ["io-util", "net"] }
 tokio-tungstenite = { version = "0.29", optional = true, default-features = false, features = [
   "handshake",
 ] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
 tower-service = { version = "0.3", optional = true }
 url = "2"
 visit-rs = { path = "../visit-rs", optional = true, default-features = false, features = [
