@@ -264,17 +264,19 @@ struct VersionInfo {
 
 Initiate an update to a version `system.newer-versions` lists. A firmware image downloads
 the asset from the registry, verifies BLAKE3 hash + Ed25519 signatures, then runs
-`sysupgrade`. A package install (§ 19) fetches the configured feed indexes into a private apk
-cache. Start9’s confirmed package must be the sole replacement candidate in those indexes. A
-router whose apk world pins StartWRT, as installing it from a file does, is refused and sent to
-the install guide's first step, which `apk upgrade` cannot do for it.
-`apk upgrade startwrt` uses the cached indexes and predownloads uncached remote packages
-before applying changes. It leaves package constraints in apk’s world unchanged and logs to
-`/run/startwrt/upgrade.log`. The package’s pre-install script stops the daemon, and the updater
-keeps its lock until apk finishes and the updater removes the cache. The daemon the upgrade
-starts records the outcome in Activity. An error reaches the caller only when apk exits
-before the daemon stops. A dropped response does not establish the outcome; the web client
-confirms success from the running version.
+`sysupgrade`.
+
+On a package install (§ 19), `system.update` refuses a router with a file-install checksum pin
+in apk’s world before fetching feeds and directs the caller to the install guide’s first step.
+An accepted update fetches the configured feed indexes into a private apk cache. Start9’s
+confirmed package must be the sole replacement candidate in those indexes. `apk upgrade startwrt`
+uses the cached indexes and predownloads uncached remote packages before applying changes. It
+leaves package constraints in apk’s world unchanged and logs to `/run/startwrt/upgrade.log`.
+The package’s pre-install script stops the daemon, and the updater keeps its lock until apk
+finishes and the updater removes the cache. The daemon the upgrade starts records the outcome
+in Activity. If the old daemon is still running when apk exits, it checks the installed version
+to report the outcome. A dropped response does not establish the outcome; the web client confirms
+success from the running version.
 A typed response stream (the web UI) receives `FullProgress` items and a null final
 result, or the update's error; `progress` is then null. Other callers receive a GUID
 for WebSocket progress streaming. Canceling observation does not cancel an accepted
