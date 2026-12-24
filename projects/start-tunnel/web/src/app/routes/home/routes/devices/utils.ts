@@ -16,6 +16,7 @@ export interface MappedDevice {
   readonly allowAutoPortForward: boolean
   readonly wanIp: string | null
   readonly ipv6: string | null
+  readonly allowedPorts: T.Tunnel.WgConfig['allowedPorts']
 }
 
 export interface MappedSubnet {

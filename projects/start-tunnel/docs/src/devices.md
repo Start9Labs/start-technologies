@@ -43,6 +43,18 @@ Only enable these for servers you trust. Clients have neither capability.
 
 Use a device's actions menu to **Change to Server** or **Change to Client**. Changing to Server turns both Server capabilities on; changing to Client turns them off and moves the device to the Clients table.
 
+## Allowed ports
+
+Every device on a subnet can connect to every other device on it. To limit a device, open its actions menu and choose **Allowed ports**, then add each port it may reach: the device, the port, and **TCP** or **UDP**. Click **Save**. From then on the device can open connections to other devices on its subnet only on those ports. Its internet access is unchanged, and other devices can still connect to it. **Remove limit** gives it the whole subnet again.
+
+Let's say a guest laptop at `10.59.0.3` should only reach a media server on your StartOS server at `10.59.0.2`, port `8096`. Add one allowed port, `10.59.0.2`, `8096`, **TCP**, and the laptop can stream from that service but can't reach anything else on the subnet. From the CLI:
+
+```bash
+start-tunnel device set-allowed-ports 10.59.0.1/24 10.59.0.3 --allow 10.59.0.2:8096
+```
+
+Changing a limit does not interrupt any device's WireGuard connection, and connections the device already has open stay open until they close. A limited device can't ping the other devices on its subnet, and it can still reach any port they [publish](/start-tunnel/published-ports.html), as anyone on the internet can. When you remove a device, StartTunnel also removes it from every other device's allowed ports.
+
 ## Outbound IP
 
 By default a device's outbound traffic leaves from its subnet's [outbound IP](/start-tunnel/subnets.html#outbound-ip). On a VPS with more than one public IPv4 address, you can override this per device with the **WAN IP** field in the device's Add/Edit dialog — choose **Subnet default** to inherit the subnet's setting (the address it resolves to is shown in parentheses), or a specific address to pin this device's egress. On a single-IP VPS there is only one choice, so leave it on **Subnet default**. To add another public IPv4 address to your VPS, see [IPv4](/start-tunnel/ipv4.html).

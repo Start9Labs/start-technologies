@@ -213,6 +213,7 @@ export type SubnetParamsInput = z.input<typeof schemas.SubnetParams>
  * JSON Patch 'test' operation representation
  */
 export type TestOperation = z.output<typeof schemas.TestOperation>
+export type TransportProtocol = z.output<typeof schemas.TransportProtocol>
 export type TransportProtocolInput = z.input<typeof schemas.TransportProtocol>
 export type TunnelCertDataInput = z.input<typeof schemas.TunnelCertData>
 export type TunnelUpdateResult = z.output<typeof schemas.TunnelUpdateResult>
@@ -234,6 +235,8 @@ export type WgClientKind = z.output<typeof schemas.WgClientKind>
 export type WgClientKindInput = z.input<typeof schemas.WgClientKind>
 export type AddDeviceParamsInput = z.input<typeof schemas.AddDeviceParams>
 export type AddKeyParamsInput = z.input<typeof schemas.AddKeyParams>
+export type AllowedPort = z.output<typeof schemas.AllowedPort>
+export type AllowedPortInput = z.input<typeof schemas.AllowedPort>
 export type ApplyWithPathParamsInput = z.input<
   typeof schemas.ApplyWithPathParams
 >
@@ -270,7 +273,6 @@ export type TransportWireInput = z.input<typeof schemas.TransportWire>
 export type UpdatePortForwardLabelParamsInput = z.input<
   typeof schemas.UpdatePortForwardLabelParams
 >
-export type WgConfig = z.output<typeof schemas.WgConfig>
 export type DumpParamsInput = z.input<typeof schemas.DumpParams>
 
 /**
@@ -282,6 +284,9 @@ export type KeyList = z.output<typeof schemas.KeyList>
  * Representation of JSON Patch (list of patch operations)
  */
 export type Patch = z.output<typeof schemas.Patch>
+export type SetAllowedPortsParamsInput = z.input<
+  typeof schemas.SetAllowedPortsParams
+>
 export type SubscribeParamsInput = z.input<typeof schemas.SubscribeParams>
 
 /**
@@ -289,7 +294,7 @@ export type SubscribeParamsInput = z.input<typeof schemas.SubscribeParams>
  * A protocol string is accepted as a singleton. Omission selects TCP and UDP.
  */
 export type TransportInput = z.input<typeof schemas.Transport>
-export type WgSubnetClients = z.output<typeof schemas.WgSubnetClients>
+export type WgConfig = z.output<typeof schemas.WgConfig>
 
 /**
  * Database-generated patches contain only add, remove and replace operations.
@@ -304,8 +309,9 @@ export type SetPinholeEnabledParamsInput = z.input<
 export type UpdatePinholeLabelParamsInput = z.input<
   typeof schemas.UpdatePinholeLabelParams
 >
-export type WgSubnetConfig = z.output<typeof schemas.WgSubnetConfig>
+export type WgSubnetClients = z.output<typeof schemas.WgSubnetClients>
 export type Revision = z.output<typeof schemas.Revision>
+export type WgSubnetConfig = z.output<typeof schemas.WgSubnetConfig>
 
 /**
  * A dump when `revisions` is null; otherwise the revisions since the cursor, current as of `id`.

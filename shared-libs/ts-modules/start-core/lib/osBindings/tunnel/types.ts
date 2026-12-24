@@ -192,6 +192,8 @@ export type WgClientKind = z.output<typeof schemas.WgClientKind>
 export type WgClientKindInput = z.input<typeof schemas.WgClientKind>
 export type AddDeviceParams = z.output<typeof schemas.AddDeviceParams>
 export type AddDeviceParamsInput = z.input<typeof schemas.AddDeviceParams>
+export type AllowedPort = z.output<typeof schemas.AllowedPort>
+export type AllowedPortInput = z.input<typeof schemas.AllowedPort>
 
 /**
  * Enrolled sign-ins indexed by canonical DER64 SPKI.
@@ -284,14 +286,18 @@ export type UpdatePortForwardLabelParamsInput = z.input<
 >
 export type WebserverInfo = z.output<typeof schemas.WebserverInfo>
 export type WebserverInfoInput = z.input<typeof schemas.WebserverInfo>
-export type WgConfig = z.output<typeof schemas.WgConfig>
-export type WgConfigInput = z.input<typeof schemas.WgConfig>
 export type NetworkInterfaceInfo = z.output<typeof schemas.NetworkInterfaceInfo>
 export type NetworkInterfaceInfoInput = z.input<
   typeof schemas.NetworkInterfaceInfo
 >
 export type PortForwards = z.output<typeof schemas.PortForwards>
 export type PortForwardsInput = z.input<typeof schemas.PortForwards>
+export type SetAllowedPortsParams = z.output<
+  typeof schemas.SetAllowedPortsParams
+>
+export type SetAllowedPortsParamsInput = z.input<
+  typeof schemas.SetAllowedPortsParams
+>
 
 /**
  * Non-empty selected transports, serialized as a sorted, deduplicated array.
@@ -304,8 +310,8 @@ export type Transport = z.output<typeof schemas.Transport>
  * A protocol string is accepted as a singleton. Omission selects TCP and UDP.
  */
 export type TransportInput = z.input<typeof schemas.Transport>
-export type WgSubnetClients = z.output<typeof schemas.WgSubnetClients>
-export type WgSubnetClientsInput = z.input<typeof schemas.WgSubnetClients>
+export type WgConfig = z.output<typeof schemas.WgConfig>
+export type WgConfigInput = z.input<typeof schemas.WgConfig>
 export type RemovePinholeParams = z.output<typeof schemas.RemovePinholeParams>
 export type RemovePinholeParamsInput = z.input<
   typeof schemas.RemovePinholeParams
@@ -322,6 +328,8 @@ export type UpdatePinholeLabelParams = z.output<
 export type UpdatePinholeLabelParamsInput = z.input<
   typeof schemas.UpdatePinholeLabelParams
 >
+export type WgSubnetClients = z.output<typeof schemas.WgSubnetClients>
+export type WgSubnetClientsInput = z.input<typeof schemas.WgSubnetClients>
 export type WgSubnetConfig = z.output<typeof schemas.WgSubnetConfig>
 export type WgSubnetConfigInput = z.input<typeof schemas.WgSubnetConfig>
 export type WgSubnetMap = z.output<typeof schemas.WgSubnetMap>

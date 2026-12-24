@@ -21,6 +21,7 @@ export const mockTunnelData: TunnelData = {
             allowDnsInjection: true,
             allowAutoPortForward: true,
             wanIp: null,
+            allowedPorts: null,
           },
           '10.59.0.3': {
             name: 'Phone',
@@ -30,6 +31,7 @@ export const mockTunnelData: TunnelData = {
             allowDnsInjection: false,
             allowAutoPortForward: false,
             wanIp: null,
+            allowedPorts: [{ target: '10.59.0.2:443', protocol: 'tcp' }],
           },
           '10.59.0.4': {
             name: 'Laptop',
@@ -39,6 +41,7 @@ export const mockTunnelData: TunnelData = {
             allowDnsInjection: false,
             allowAutoPortForward: false,
             wanIp: null,
+            allowedPorts: null,
           },
           '10.59.0.5': {
             name: 'Tablet',
@@ -48,6 +51,7 @@ export const mockTunnelData: TunnelData = {
             allowDnsInjection: false,
             allowAutoPortForward: false,
             wanIp: null,
+            allowedPorts: null,
           },
         },
         dns: { type: 'default' },
@@ -95,6 +99,7 @@ export const mockTunnelData: TunnelData = {
             allowDnsInjection: false,
             allowAutoPortForward: false,
             wanIp: null,
+            allowedPorts: null,
           },
           '10.59.1.3': {
             name: "Sam's laptop",
@@ -104,6 +109,7 @@ export const mockTunnelData: TunnelData = {
             allowDnsInjection: false,
             allowAutoPortForward: false,
             wanIp: null,
+            allowedPorts: null,
           },
         },
         dns: { type: 'custom', servers: ['9.9.9.9', '149.112.112.112'] },

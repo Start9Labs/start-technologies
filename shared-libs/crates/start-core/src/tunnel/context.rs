@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
 use std::ops::Deref;
 use std::panic::UnwindSafe;
 use std::path::{Path, PathBuf};
@@ -160,27 +160,117 @@ fn intra_subnet_rules(
     let mut v4 = BTreeMap::new();
     let mut v6 = BTreeMap::new();
     let v6_hosts = crate::tunnel::wg6::exclusive_subnet_hosts(subnets);
-    for subnet in subnets.0.keys() {
+    for (subnet, config) in &subnets.0 {
         let net = subnet.trunc();
         let comment = format!("{INTRA_SUBNET_TAG}{net}");
-        if let Some(addresses) = v6_hosts.get(subnet).filter(|a| !a.is_empty()) {
-            let addresses: Vec<_> = addresses.iter().map(ToString::to_string).collect();
-            let hosts = if addresses.len() == 1 {
-                addresses[0].clone()
-            } else {
-                format!("{{ {} }}", addresses.join(", "))
-            };
+        let hosts = v6_hosts.get(subnet).cloned().unwrap_or_default();
+        let v6_of = |ip: Ipv4Addr| {
+            config
+                .ipv6
+                .map(|prefix| crate::tunnel::wg6::host_v6(prefix, ip))
+                .filter(|addr| hosts.contains(addr))
+        };
+        let clients = &config.clients.0;
+        let limited: BTreeMap<Ipv4Addr, _> = clients
+            .iter()
+            .filter_map(|(ip, device)| Some((*ip, device.allowed_ports.as_ref()?)))
+            .collect();
+        let limited_v6: BTreeSet<Ipv6Addr> = limited.keys().filter_map(|ip| v6_of(*ip)).collect();
+
+        let open_v6: Vec<String> = hosts
+            .difference(&limited_v6)
+            .map(ToString::to_string)
+            .collect();
+        if !open_v6.is_empty() {
+            let all_v6: Vec<String> = hosts.iter().map(ToString::to_string).collect();
             v6.insert(
                 comment.clone(),
-                format!("{wg} ip6 saddr {hosts} ip6 daddr {hosts} ct state new accept"),
+                format!(
+                    "{wg} ip6 saddr {} ip6 daddr {} ct state new accept",
+                    nft_set(&open_v6),
+                    nft_set(&all_v6)
+                ),
             );
         }
-        v4.insert(
-            comment,
-            format!("{wg} ip saddr {net} ip daddr {net} ct state new accept"),
-        );
+        if limited.is_empty() {
+            v4.insert(
+                comment,
+                format!("{wg} ip saddr {net} ip daddr {net} ct state new accept"),
+            );
+            continue;
+        }
+        let open_v4: Vec<String> = clients
+            .keys()
+            .filter(|ip| !limited.contains_key(ip))
+            .map(ToString::to_string)
+            .collect();
+        if !open_v4.is_empty() {
+            v4.insert(
+                comment.clone(),
+                format!(
+                    "{wg} ip saddr {} ip daddr {net} ct state new accept",
+                    nft_set(&open_v4)
+                ),
+            );
+        }
+
+        for (ip, ports) in limited {
+            let ports: Vec<_> = ports
+                .iter()
+                .filter(|p| *p.target.ip() != ip && clients.contains_key(p.target.ip()))
+                .collect();
+            let key = format!("{comment}-{ip}");
+            let v4_items: Vec<String> = ports
+                .iter()
+                .map(|p| {
+                    format!(
+                        "{} . {} . {}",
+                        p.target.ip(),
+                        p.protocol.as_str(),
+                        p.target.port()
+                    )
+                })
+                .collect();
+            if !v4_items.is_empty() {
+                v4.insert(
+                    key.clone(),
+                    format!(
+                        "{wg} ip saddr {ip} ip daddr . meta l4proto . th dport {{ {} }} ct state new accept",
+                        v4_items.join(", ")
+                    ),
+                );
+            }
+            let Some(source) = v6_of(ip) else { continue };
+            let v6_items: Vec<String> = ports
+                .iter()
+                .filter_map(|p| {
+                    let target = v6_of(*p.target.ip())?;
+                    Some(format!(
+                        "{target} . {} . {}",
+                        p.protocol.as_str(),
+                        p.target.port()
+                    ))
+                })
+                .collect();
+            if !v6_items.is_empty() {
+                v6.insert(
+                    key,
+                    format!(
+                        "{wg} ip6 saddr {source} ip6 daddr . meta l4proto . th dport {{ {} }} ct state new accept",
+                        v6_items.join(", ")
+                    ),
+                );
+            }
+        }
     }
     (v4, v6)
+}
+
+fn nft_set(items: &[String]) -> String {
+    match items {
+        [one] => one.clone(),
+        _ => format!("{{ {} }}", items.join(", ")),
+    }
 }
 
 /// Also tightens the files an earlier release left world-readable.
@@ -1121,6 +1211,90 @@ mod tests {
                     )
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn limited_devices_reach_only_their_allowed_ports() {
+        let device = |allowed: Option<&[&str]>| {
+            let mut device = WgConfig::generate("device".into(), WgClientKind::Server);
+            device.allowed_ports = allowed.map(|ports| {
+                ports
+                    .iter()
+                    .map(|p| crate::tunnel::api::parse_allowed_port(p).unwrap())
+                    .collect()
+            });
+            device
+        };
+        let mut subnets = WgSubnetMap::default();
+        subnets.0.insert(
+            "10.59.0.1/24".parse().unwrap(),
+            WgSubnetConfig {
+                ipv6: Some("2001:db8:abcd::/64".parse().unwrap()),
+                clients: WgSubnetClients(BTreeMap::from([
+                    ("10.59.0.2".parse().unwrap(), device(None)),
+                    ("10.59.0.3".parse().unwrap(), device(None)),
+                    (
+                        "10.59.0.4".parse().unwrap(),
+                        device(Some(&[
+                            "10.59.0.2:443",
+                            "10.59.0.3:53/udp",
+                            "10.59.0.4:22",
+                            "10.59.0.9:80",
+                        ])),
+                    ),
+                    ("10.59.0.5".parse().unwrap(), device(Some(&[]))),
+                ])),
+                ..Default::default()
+            },
+        );
+        let (v4, v6) = intra_subnet_rules(&subnets);
+        let wg = "iifname \"wg-start-tunnel\" oifname \"wg-start-tunnel\"";
+        let v6_host = |n: u8| format!("2001:db8:abcd::a3b:{n}");
+        assert_eq!(
+            v4,
+            BTreeMap::from([
+                (
+                    "tunnel-intra-10.59.0.0/24".to_owned(),
+                    format!(
+                        "{wg} ip saddr {{ 10.59.0.2, 10.59.0.3 }} ip daddr 10.59.0.0/24 ct state new accept"
+                    )
+                ),
+                (
+                    "tunnel-intra-10.59.0.0/24-10.59.0.4".to_owned(),
+                    format!(
+                        "{wg} ip saddr 10.59.0.4 ip daddr . meta l4proto . th dport {{ 10.59.0.2 . tcp . 443, 10.59.0.3 . udp . 53 }} ct state new accept"
+                    )
+                ),
+            ])
+        );
+        assert_eq!(
+            v6,
+            BTreeMap::from([
+                (
+                    "tunnel-intra-10.59.0.0/24".to_owned(),
+                    format!(
+                        "{wg} ip6 saddr {{ {}, {}, {} }} ip6 daddr {{ {}, {}, {}, {}, {} }} ct state new accept",
+                        v6_host(1),
+                        v6_host(2),
+                        v6_host(3),
+                        v6_host(1),
+                        v6_host(2),
+                        v6_host(3),
+                        v6_host(4),
+                        v6_host(5),
+                    )
+                ),
+                (
+                    "tunnel-intra-10.59.0.0/24-10.59.0.4".to_owned(),
+                    format!(
+                        "{wg} ip6 saddr {} ip6 daddr . meta l4proto . th dport {{ {} . tcp . 443, {} . udp . 53 }} ct state new accept",
+                        v6_host(4),
+                        v6_host(2),
+                        v6_host(3),
+                    )
+                ),
+            ])
         );
     }
 
