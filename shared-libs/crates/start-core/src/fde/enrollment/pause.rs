@@ -80,7 +80,7 @@ pub async fn pause(ctx: RpcContext, password: Zeroizing<String>) -> Result<(), E
         require_pause_mode(super::super::initramfs::BootMode::current().await?)?;
         let current_hash = request_pause(&ctx.db, &password).await?;
         crate::account::password::recover_shadow(&ctx.db).await?;
-        finish_pause(&ctx.db, async { Ok(current_hash) }, MokRequest::acquire()).await?;
+        finish_pause(&ctx.db, async { Ok(current_hash) }).await?;
         crate::util::mok::enroll_mok(Path::new("/")).await.log_err();
         Ok(())
     })
@@ -110,34 +110,43 @@ pub(super) async fn current_console_hash(root: &Path) -> Result<Zeroizing<String
 
 /// The caller holds credential serialization and finishes console recovery first.
 /// Recovery precedes managed MOK submissions that can invalidate introduction provenance.
-/// Without EFI runtime services, local completion needs no console credential.
 async fn finish_pause(
     db: &TypedPatchDb<Database>,
+    current_hash: impl Future<Output = Result<Zeroizing<String>, Error>>,
+) -> Result<bool, Error> {
+    finish_pause_with(
+        db,
+        crate::util::mok::efi_available().await,
+        current_hash,
+        MokRequest::acquire(),
+    )
+    .await
+}
+
+/// Without EFI runtime services, local completion needs no console credential.
+/// With them, a missing credential fails before the request lease.
+async fn finish_pause_with(
+    db: &TypedPatchDb<Database>,
+    efi: bool,
     current_hash: impl Future<Output = Result<Zeroizing<String>, Error>>,
     request: impl Future<Output = Result<MokRequest, Error>>,
 ) -> Result<bool, Error> {
     if !pause_pending(&db.peek().await)? {
         return Ok(false);
     }
-    let current_hash = if crate::util::mok::efi_available().await {
-        Some(current_hash.await?)
-    } else {
-        None
-    };
-    let request = request.await?;
-    match current_hash {
-        Some(current_hash) => recover_pause(db, &request, &current_hash).await,
-        None => {
-            pause_without_firmware(db, &request).await?;
-            Ok(true)
-        }
+    if !efi {
+        pause_without_firmware(db, &request.await?).await?;
+        return Ok(true);
     }
+    let current_hash = current_hash.await?;
+    let request = request.await?;
+    recover_pause(db, &request, &current_hash).await
 }
 
 /// Unattended startup retains failed pause intent without blocking access or submitting MOKs.
 pub(crate) async fn recover_on_access(db: &TypedPatchDb<Database>, root: &Path) -> Option<bool> {
     let shadow = crate::account::password::recover_shadow_on_access(db, root).await?;
-    let paused = finish_pause(db, current_console_hash(root), MokRequest::acquire())
+    let paused = finish_pause(db, current_console_hash(root))
         .await
         .log_err()?;
     Some(shadow || paused)
@@ -146,14 +155,10 @@ pub(crate) async fn recover_on_access(db: &TypedPatchDb<Database>, root: &Path) 
 /// Failed firmware recovery preserves intent without failing the verified login or password change.
 /// The caller holds credential serialization and finishes console recovery first.
 pub(crate) async fn recover_with_password(db: &TypedPatchDb<Database>, password: &str) {
-    if finish_pause(
-        db,
-        crate::auth::shadow_hash(password),
-        MokRequest::acquire(),
-    )
-    .await
-    .log_err()
-    .is_some()
+    if finish_pause(db, crate::auth::shadow_hash(password))
+        .await
+        .log_err()
+        .is_some()
     {
         crate::util::mok::enroll_mok(Path::new("/")).await.log_err();
     }
