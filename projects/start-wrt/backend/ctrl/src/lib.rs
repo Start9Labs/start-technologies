@@ -43,6 +43,7 @@ pub mod published_ports;
 pub mod recent;
 pub mod registry;
 pub mod reservations;
+pub(crate) mod resolvers;
 pub mod rpc;
 pub mod setup;
 pub use startos::sign;

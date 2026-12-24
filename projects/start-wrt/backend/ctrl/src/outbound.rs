@@ -453,8 +453,8 @@ fn release_unsaved_hold(cfgs: &mut Configs, interface: &str) -> Result<(), Error
     Ok(())
 }
 
-/// Lets a moved profile look names up again, once the resolvers it could reach have
-/// restarted with its saved configuration. The caller holds the policy lock.
+/// Lets a moved profile look names up again, once no resolver runs with the
+/// configuration from before the move. The caller holds the policy lock.
 async fn finish_dns_hold(uci_root: &Path) -> Result<(), Error> {
     let held = {
         let arena = Arena::new();
@@ -464,8 +464,7 @@ async fn finish_dns_hold(uci_root: &Path) -> Result<(), Error> {
     if !held {
         return Ok(());
     }
-    dns::apply_smartdns_groups(dns::load_smartdns_groups(uci_root).await?).await?;
-    crate::devices::reload_dnsmasq_checked().await?;
+    crate::resolvers::replace(uci_root).await?;
     update_firewall(uci_root, |cfgs| {
         remove_generated(cfgs, &[DNS_HOLD_PREFIX]);
         reconcile_profile_guards(cfgs)
