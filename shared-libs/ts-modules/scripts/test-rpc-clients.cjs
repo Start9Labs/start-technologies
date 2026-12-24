@@ -1604,9 +1604,26 @@ test('Force stop warns about the phase it confirms and sends that request', () =
     controls.forceStop(request)
     assert.match(warning, expected)
     confirmation.next(false)
+    confirmation.complete()
     assert.deepEqual(requests, [])
-    confirmation.next(true)
-    assert.deepEqual(requests, [request])
+
+    const confirmed = new Subject()
+    dependencies.set(tokens.DialogService, {
+      openConfirm: () => confirmed,
+    })
+    const another = new (load(
+      'projects/start-os/web/ui/src/app/services/controls.service.ts',
+    ).ControlsService)()
+    const params = { ...request }
+    another.forceStop(params)
+    params.forceStopAt = '2026-10-10T12:05:30Z'
+    params.skipUninit = !request.skipUninit
+    confirmed.next(true)
+    confirmed.complete()
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].id, request.id)
+    assert.equal(requests[0].forceStopAt, request.forceStopAt)
+    assert.equal(requests[0].skipUninit, request.skipUninit)
   }
 })
 
@@ -1638,6 +1655,34 @@ test('a service the server is stopping reads as stopping whatever it does next',
       `${main}, started ${started}, deadline ${forceStopAt}`,
     )
   }
+})
+
+test('shutdown status takes precedence over critical tasks without hiding launch failures', () => {
+  const { getInstalledPrimaryStatus } = harness().load(
+    'projects/start-os/web/ui/src/app/services/pkg-status-rendering.service.ts',
+  )
+  const pkg = {
+    stateInfo: { state: 'installed', manifest: { id: 'service' } },
+    statusInfo: {
+      desired: { main: 'running' },
+      started: null,
+      health: {},
+      error: null,
+      forceStopAt: '2026-10-10T12:00:30Z',
+    },
+    currentDependencies: {},
+    tasks: {
+      task: {
+        active: true,
+        task: { packageId: 'service', severity: 'critical' },
+      },
+    },
+  }
+  assert.equal(getInstalledPrimaryStatus(pkg), 'stopping')
+  pkg.statusInfo.forceStopAt = null
+  assert.equal(getInstalledPrimaryStatus(pkg), 'task-required')
+  pkg.statusInfo.error = { details: 'initialization failed' }
+  assert.equal(getInstalledPrimaryStatus(pkg), 'error')
 })
 
 test('Force stop decoders default legacy deadlines and preserve the issued episode', () => {

@@ -41,7 +41,8 @@ export class ControlsService {
   }
 
   /** The server rejects a request whose stop phase has ended or changed. */
-  forceStop(request: T.ForceStopParams) {
+  forceStop(params: T.ForceStopParams) {
+    const request = { ...params }
     this.dialog
       .openConfirm({
         label: 'Warning',

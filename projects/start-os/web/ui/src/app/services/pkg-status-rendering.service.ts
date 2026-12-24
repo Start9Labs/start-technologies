@@ -79,6 +79,7 @@ export function getInstalledPrimaryStatus(
   const base = getInstalledBaseStatus(pkg.statusInfo)
 
   if (
+    base !== 'stopping' &&
     !INACTIVE_STATUSES.includes(base) &&
     getLiveTasks(pkg).some(
       ([_, t]) => t.active && t.task.severity === 'critical',

@@ -15,6 +15,7 @@ use url::Url;
 
 use crate::DATA_DIR;
 use crate::context::RpcContext;
+use crate::db::model::Database;
 use crate::db::model::package::{
     InstalledState, InstallingInfo, InstallingState, PackageDataEntry, PackageState, RemovingState,
     UpdatingState,
@@ -91,7 +92,7 @@ impl super::force_stop::ForceStopTarget for ServiceForceStop<'_> {
                 .map(Some)
         }
         .await;
-        ServiceMap::store_loaded(ctx, id, self.service, result).await
+        ServiceMap::store_loaded(&ctx.db, id, self.service, result).await
     }
 }
 
@@ -378,6 +379,63 @@ mod recovery_tests {
     use super::*;
 
     #[tokio::test]
+    async fn a_lost_runtime_publishes_its_failure_and_revokes_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = patch_db::PatchDb::open(dir.path().join("db"))
+            .await
+            .unwrap();
+        let id: PackageId = "service".parse().unwrap();
+        let deadline = chrono::Utc::now();
+        for (kind, detail) in [
+            (ErrorKind::Filesystem, "teardown failed"),
+            (ErrorKind::Uninitialized, "initialization failed"),
+        ] {
+            for cleanup in [false, true] {
+                let status = StatusInfo {
+                    desired: crate::status::DesiredStatus::Running,
+                    force_stop_at: Some(deadline),
+                    force_stop_skip_uninit: cleanup,
+                    ..Default::default()
+                };
+                raw.put(
+                    &patch_db::json_ptr::ROOT,
+                    &serde_json::json!({
+                        "public": { "packageData": { "service": { "statusInfo": status } } }
+                    }),
+                )
+                .await
+                .unwrap();
+                let db = TypedPatchDb::<Database>::load_unchecked(raw.clone());
+                let mut service = None;
+                let result = ServiceMap::store_loaded(
+                    &db,
+                    &id,
+                    &mut service,
+                    Err(Error::new(eyre!(detail), kind)),
+                )
+                .await;
+                assert_eq!(result.unwrap_err().kind, kind);
+                assert!(service.is_none());
+                let status = db
+                    .peek()
+                    .await
+                    .as_public()
+                    .as_package_data()
+                    .as_idx(&id)
+                    .unwrap()
+                    .as_status_info()
+                    .de()
+                    .unwrap();
+                assert!(status.error.as_ref().unwrap().details.contains(detail));
+                assert!(status.force_stop_at.is_none());
+                assert!(!status.force_stop_skip_uninit);
+                assert_eq!(status.desired, crate::status::DesiredStatus::Running);
+                assert!(!status.can_force_stop(deadline, chrono::Utc::now()));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn recovery_requests_reach_the_owner_holding_the_service_slot() {
         let entry = ServiceEntry::default();
         let slot = entry.service.clone().write_owned().await;
@@ -643,46 +701,44 @@ impl ServiceMap {
         service: &mut Option<ServiceRef>,
     ) -> Result<(), Error> {
         let result = Service::load(ctx, id, disposition).await;
-        Self::store_loaded(ctx, id, service, result).await
+        Self::store_loaded(&ctx.db, id, service, result).await
     }
 
     async fn store_loaded(
-        ctx: &RpcContext,
+        db: &TypedPatchDb<Database>,
         id: &PackageId,
         service: &mut Option<ServiceRef>,
         result: Result<Option<ServiceRef>, Error>,
     ) -> Result<(), Error> {
         match result {
             Ok(s) => {
-                ctx.db
-                    .mutate(|db| {
-                        if let Some(pde) = db.as_public_mut().as_package_data_mut().as_idx_mut(id) {
-                            pde.as_status_info_mut().as_error_mut().ser(&None)?;
-                        }
-                        Ok(())
-                    })
-                    .await
-                    .result?;
+                db.mutate(|db| {
+                    if let Some(pde) = db.as_public_mut().as_package_data_mut().as_idx_mut(id) {
+                        pde.as_status_info_mut().as_error_mut().ser(&None)?;
+                    }
+                    Ok(())
+                })
+                .await
+                .result?;
                 *service = s;
             }
             Err(e) => {
                 tracing::error!("Error loading service: {e}");
                 tracing::debug!("{e:?}");
                 let error_data = ErrorData::from(e.clone_output());
-                ctx.db
-                    .mutate(|db| {
-                        if let Some(pde) = db.as_public_mut().as_package_data_mut().as_idx_mut(id) {
-                            pde.as_status_info_mut().mutate(|status| {
-                                // No runtime is left to serve a confirmation.
-                                status.clear_force_stop();
-                                status.error = Some(error_data);
-                                Ok(())
-                            })?;
-                        }
-                        Ok(())
-                    })
-                    .await
-                    .result?;
+                db.mutate(|db| {
+                    if let Some(pde) = db.as_public_mut().as_package_data_mut().as_idx_mut(id) {
+                        pde.as_status_info_mut().mutate(|status| {
+                            // No runtime is left to serve a confirmation.
+                            status.clear_force_stop();
+                            status.error = Some(error_data);
+                            Ok(())
+                        })?;
+                    }
+                    Ok(())
+                })
+                .await
+                .result?;
                 return Err(e);
             }
         }
