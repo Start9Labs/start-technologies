@@ -266,6 +266,20 @@ impl<'a> Until<'a> {
     }
 }
 
+/// Polls secondary work until the primary completes, retaining any completed secondary result.
+pub(crate) async fn complete_with_progress<P: Future, S: Future>(
+    primary: P,
+    secondary: S,
+) -> (P::Output, Option<S::Output>) {
+    tokio::pin!(primary);
+    tokio::pin!(secondary);
+    tokio::select! {
+        biased;
+        result = &mut primary => (result, None),
+        result = &mut secondary => (primary.await, Some(result)),
+    }
+}
+
 /// Caller cancellation detaches the task rather than aborting it.
 pub(crate) async fn complete_on_cancel<F, T>(fut: F) -> Result<T, Error>
 where

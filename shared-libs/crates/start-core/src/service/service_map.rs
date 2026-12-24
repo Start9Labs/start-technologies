@@ -127,13 +127,9 @@ impl ServiceEntry {
         ),
         Error,
     > {
-        tokio::pin!(recovery);
-        tokio::pin!(operation);
-        tokio::select! {
-            biased;
-            service = &mut recovery => Ok((service?, None)),
-            result = &mut operation => Ok((recovery.await?, Some(result))),
-        }
+        let (service, result) =
+            crate::util::future::complete_with_progress(recovery, operation).await;
+        Ok((service?, result))
     }
 
     async fn while_recoverable<T>(

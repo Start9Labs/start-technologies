@@ -92,6 +92,31 @@ async fn finish_transition(transition: &mut Option<Transition<'_>>) {
     }
 }
 
+/// Reconciliation keeps polling transitions that may hold the database write lock.
+async fn reconcile_transition(
+    reconciliation: impl Future<Output = Result<Option<TransitionKind>, Error>>,
+    transition: &mut Option<Transition<'_>>,
+) -> Result<Option<TransitionKind>, Error> {
+    let (kind, completed) = crate::util::future::complete_with_progress(reconciliation, async {
+        match transition.as_mut() {
+            Some(Transition { future, .. }) => future.await,
+            None => futures::future::pending().await,
+        }
+    })
+    .await;
+    if completed.is_some() {
+        transition.take();
+    }
+    let kind = kind?;
+    match completed {
+        Some(result) => {
+            result?;
+            Ok(None)
+        }
+        None => Ok(kind),
+    }
+}
+
 fn service_watch_path(id: &PackageId) -> JsonPointer {
     format!("/public/packageData/{id}").parse().unwrap()
 }
@@ -107,30 +132,36 @@ async fn service_actor_loop<'a>(
     let current = transition.as_ref().map(|task| task.kind);
     let forcing_stop = &seed.persistent_container.forcing_stop;
     let state = seed.persistent_container.state.borrow().clone();
-    let kind = seed
-        .ctx
-        .db
-        .mutate(|db| {
-            let entry = db
-                .as_public_mut()
-                .as_package_data_mut()
-                .as_idx_mut(id)
-                .or_not_found(id)?;
-            let plan = transition_plan(
-                entry,
-                id,
-                current,
-                forcing_stop.load(std::sync::atomic::Ordering::SeqCst),
-                &state,
-            )?;
-            entry.as_status_info_mut().mutate(|status| {
-                status.sync_force_stop_deadline(plan.recoverable_stop, chrono::Utc::now(), delay);
-                Ok(())
-            })?;
-            Ok(plan.kind)
-        })
-        .await
-        .result?;
+    let reconciliation = async {
+        seed.ctx
+            .db
+            .mutate(|db| {
+                let entry = db
+                    .as_public_mut()
+                    .as_package_data_mut()
+                    .as_idx_mut(id)
+                    .or_not_found(id)?;
+                let plan = transition_plan(
+                    entry,
+                    id,
+                    current,
+                    forcing_stop.load(std::sync::atomic::Ordering::SeqCst),
+                    &state,
+                )?;
+                entry.as_status_info_mut().mutate(|status| {
+                    status.sync_force_stop_deadline(
+                        plan.recoverable_stop,
+                        chrono::Utc::now(),
+                        delay,
+                    );
+                    Ok(())
+                })?;
+                Ok(plan.kind)
+            })
+            .await
+            .result
+    };
+    let kind = reconcile_transition(reconciliation, transition).await?;
     let task = transition.take().filter(|task| Some(task.kind) == kind);
     *transition = task.or_else(|| match kind {
         Some(TransitionKind::Starting) => Some(seed.start()),
@@ -210,11 +241,66 @@ fn required_transition(
 
 #[cfg(test)]
 mod tests {
+    use futures::FutureExt;
     use serde_json::json;
 
     use super::*;
     use crate::db::model::package::{TaskEntry, TaskSeverity};
     use crate::service::action::update_tasks;
+
+    #[tokio::test]
+    async fn reconciliation_drives_a_transition_holding_its_required_lock() {
+        for fails in [false, true] {
+            let gate = tokio::sync::Mutex::new(());
+            let mut transition = Some(Transition {
+                kind: TransitionKind::Stopping,
+                future: async {
+                    let _guard = gate.lock().await;
+                    tokio::task::yield_now().await;
+                    if fails {
+                        Err(Error::new(eyre!("stop failed"), ErrorKind::Filesystem))
+                    } else {
+                        Ok(())
+                    }
+                }
+                .boxed(),
+            });
+            assert!(futures::poll!(&mut transition.as_mut().unwrap().future).is_pending());
+            assert!(gate.try_lock().is_err());
+            let reconciliation = async {
+                let _guard = gate.lock().await;
+                Ok(Some(TransitionKind::Stopping))
+            };
+            let result = tokio::time::timeout(
+                Duration::from_secs(1),
+                reconcile_transition(reconciliation, &mut transition),
+            )
+            .await
+            .expect("reconciliation stopped polling the lock owner");
+            assert!(transition.is_none());
+            if fails {
+                assert!(matches!(result.unwrap_err().kind, ErrorKind::Filesystem));
+            } else {
+                assert_eq!(result.unwrap(), None);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn reconciliation_retains_an_unfinished_transition() {
+        let mut transition = Some(Transition {
+            kind: TransitionKind::Stopping,
+            future: futures::future::pending().boxed(),
+        });
+        let kind = reconcile_transition(
+            async { Ok(Some(TransitionKind::Stopping)) },
+            &mut transition,
+        )
+        .await
+        .unwrap();
+        assert_eq!(kind, Some(TransitionKind::Stopping));
+        assert_eq!(transition.unwrap().kind, TransitionKind::Stopping);
+    }
     use crate::service::start_stop::StartStop;
 
     fn required_transition(
