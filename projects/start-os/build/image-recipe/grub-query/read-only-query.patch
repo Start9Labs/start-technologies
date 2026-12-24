@@ -229,29 +229,33 @@ SPDX-License-Identifier: GPL-3.0-or-later
    longjmp (main_env, 1);
    grub_fatal ("longjmp failed");
  }
-@@ -94,8 +100,11 @@
+@@ -94,8 +100,14 @@
  
  
  #define OPT_MEMDISK 257
 +#define OPT_QUERY_LINUX 258
++#define OPT_QUERY_PERMANENT_LINUX 259
  
  static struct argp_option options[] = {
 +  {"query-linux", OPT_QUERY_LINUX, N_("DIR"), 0,
 +   N_("Export the configured Linux entry into a private tmpfs directory."), 0},
++  {"query-permanent-linux", OPT_QUERY_PERMANENT_LINUX, N_("DIR"), 0,
++   N_("Export the permanent Linux entry without next_entry selection."), 0},
    {"root",      'r', N_("DEVICE_NAME"), 0, N_("Set root device."), 2},
    {"device-map",  'm', N_("FILE"), 0,
     /* TRANSLATORS: There are many devices in device map.  */
-@@ -145,6 +154,9 @@
+@@ -145,6 +157,10 @@
  
    switch (key)
      {
 +    case OPT_QUERY_LINUX:
-+      grub_emu_query_start (arg);
++    case OPT_QUERY_PERMANENT_LINUX:
++      grub_emu_query_start (arg, key == OPT_QUERY_PERMANENT_LINUX);
 +      break;
      case OPT_MEMDISK:
        arguments->mem_disk = arg;
        break;
-@@ -218,6 +230,14 @@
+@@ -218,6 +234,14 @@
        exit(1);
      }
  
@@ -266,7 +270,15 @@ SPDX-License-Identifier: GPL-3.0-or-later
    if (arguments.mem_disk)
      {
        memdisk_size = ALIGN_UP(grub_util_get_image_size (arguments.mem_disk), 512);
-@@ -286,5 +306,7 @@
+@@ -269,6 +293,7 @@
+   grub_init_all ();
+ 
+   grub_hostfs_init ();
++  grub_emu_query_initialize ();
+ 
+   /* Make sure that there is a root device.  */
+   if (! root_dev)
+@@ -286,5 +311,7 @@
  
    grub_machine_fini (GRUB_LOADER_FLAG_NORETURN);
  
@@ -821,7 +833,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
    saved_orig = 0;
 --- a/include/grub/emu/query.h
 +++ b/include/grub/emu/query.h
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,47 @@
 +/*
 + * GRUB -- GRand Unified Bootloader
 + * Copyright (C) 2026 Start9 Labs
@@ -847,7 +859,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 +#include <grub/symbol.h>
 +
 +int EXPORT_FUNC (grub_emu_query_active) (void);
-+void EXPORT_FUNC (grub_emu_query_start) (const char *directory);
++void EXPORT_FUNC (grub_emu_query_start) (const char *directory, int permanent);
++void EXPORT_FUNC (grub_emu_query_initialize) (void);
 +void EXPORT_FUNC (grub_emu_query_check) (void);
 +void EXPORT_FUNC (grub_emu_query_fail) (const char *message)
 +  __attribute__ ((noreturn));
@@ -870,7 +883,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 +#endif
 --- a/grub-core/kern/emu/query.c
 +++ b/grub-core/kern/emu/query.c
-@@ -0,0 +1,281 @@
+@@ -0,0 +1,309 @@
 +/*
 + * GRUB -- GRand Unified Bootloader
 + * Copyright (C) 2026 Start9 Labs
@@ -905,6 +918,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 +#include <unistd.h>
 +
 +static int query_active;
++static int query_permanent;
 +static int result_directory = -1;
 +static FILE *configuration_paths;
 +static unsigned int configuration_count;
@@ -986,7 +1000,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 +}
 +
 +void
-+grub_emu_query_start (const char *directory)
++grub_emu_query_start (const char *directory, int permanent)
 +{
 +  struct stat st;
 +  struct statfs fs;
@@ -994,6 +1008,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 +  if (query_active)
 +    grub_util_error ("Linux query specified more than once");
 +  query_active = 1;
++  query_permanent = permanent;
 +  result_directory = open (directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 +  if (result_directory < 0 || fstat (result_directory, &st) != 0
 +      || fstatfs (result_directory, &fs) != 0)
@@ -1001,6 +1016,26 @@ SPDX-License-Identifier: GPL-3.0-or-later
 +  if (st.st_uid != geteuid () || (st.st_mode & 077) != 0
 +      || fs.f_type != TMPFS_MAGIC)
 +    grub_util_error ("Linux query requires an owner-private tmpfs directory");
++}
++
++static const char *
++permanent_next_entry (struct grub_env_var *var __attribute__ ((unused)),
++                      const char *value __attribute__ ((unused)))
++{
++  return "";
++}
++
++void
++grub_emu_query_initialize (void)
++{
++  if (query_permanent)
++    {
++      /* Exported hooks survive native submenu and configfile contexts. */
++      if (grub_register_variable_hook ("next_entry", permanent_next_entry, NULL)
++          != GRUB_ERR_NONE
++          || grub_env_export ("next_entry") != GRUB_ERR_NONE)
++        grub_emu_query_fail ("cannot exclude one-shot selection");
++    }
 +}
 +
 +void
@@ -1142,6 +1177,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 +    }
 +  file = create_result ("context");
 +  write_result (file, context, sizeof (context) - 1);
++  close_result (file);
++  file = create_result ("selection");
++  if (query_permanent)
++    write_result (file, "permanent\n", 10);
++  else
++    write_result (file, "native\n", 7);
 +  close_result (file);
 +  write_environments ();
 +  if (!configuration_paths)

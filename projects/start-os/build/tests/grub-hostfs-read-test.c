@@ -24,7 +24,7 @@ main (int argc, char **argv)
   assert (source);
   assert (fwrite (bytes, 1, sizeof (bytes), source) == sizeof (bytes));
   assert (fclose (source) == 0);
-  grub_emu_query_start (argv[2]);
+  grub_emu_query_start (argv[2], 0);
   file.name = argv[1];
   assert (grub_hostfs_open (&file, file.name) == GRUB_ERR_NONE);
   assert (file.query_identity.valid);

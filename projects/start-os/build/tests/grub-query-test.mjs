@@ -40,21 +40,22 @@ submenu 'Advanced' --id advanced {
 }
 `
   const config = text => fs.writeFileSync(path.join(root, 'grub.cfg'), text)
-  const run = (extra = [], directory = output) =>
+  const run = (extra = [], directory = output, operation = 'query-linux') =>
     spawnSync(
       binary,
       [
         '--root=host',
         `--directory=${root}`,
         '--device-map=/dev/null',
-        `--query-linux=${directory}`,
+        `--${operation}=${directory}`,
         ...extra,
       ],
       { encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'] },
     )
   const read = name => fs.readFileSync(path.join(output, name))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
-  return { root, output, first, second, entries, config, run, read }
+  const permanent = (extra = []) => run(extra, output, 'query-permanent-linux')
+  return { root, output, first, second, entries, config, run, permanent, read }
 }
 test('native hostfs errors return negative counts without changing destination bytes', t => {
   const f = fixture(t)
@@ -148,12 +149,13 @@ function expectedEnvironment(f, original, assignments, removed = []) {
     execFileSync('/usr/bin/grub-editenv', [file, 'unset', ...removed])
   return fs.readFileSync(file)
 }
-function success(f, result) {
+function success(f, result, selection = 'native') {
   assert.equal(result.error, undefined)
   assert.equal(result.signal, null)
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.stdout, '')
   assert.equal(f.read('version').toString(), '1\n')
+  assert.equal(f.read('selection').toString(), `${selection}\n`)
   assert.ok(fs.existsSync(path.join(f.output, 'environment-paths')))
   assert.ok(fs.existsSync(path.join(f.output, 'configuration-paths')))
   for (const name of fs.readdirSync(f.output)) {
@@ -669,6 +671,113 @@ test('generic native one-shot evaluation exports both states without consuming l
     expectedEnvironment(f, original, ['next_entry=']),
   )
   assert.deepEqual(fs.readFileSync(file), original)
+})
+for (const [label, selector, expected, kernel] of [
+  ['numeric default', '1', 'second', 'second'],
+  ['title default', 'first Linux', 'first', 'first'],
+  ['saved nested default', 'saved', 'advanced>nested', 'first'],
+]) {
+  test(`permanent query preserves ${label} despite pending one-shot intent`, t => {
+    const f = fixture(t)
+    const file = path.join(f.root, 'grubenv')
+    const original = createEnvironment(file, [
+      'saved_entry=advanced>nested',
+      'next_entry=missing-one-shot',
+    ])
+    const mtime = fs.statSync(file, { bigint: true }).mtimeNs
+    f.config(nativeHeader(selector) + f.entries)
+    success(f, f.permanent(), 'permanent')
+    assert.equal(f.read('chosen').toString(), expected)
+    assert.deepEqual(f.read('kernel'), fs.readFileSync(f[kernel]))
+    assert.deepEqual(environments(f)[0].original, original)
+    assert.deepEqual(environments(f)[0].current, original)
+    assert.deepEqual(fs.readFileSync(file), original)
+    assert.equal(fs.statSync(file, { bigint: true }).mtimeNs, mtime)
+  })
+}
+test('permanent query keeps selected arguments and native initrd assembly', t => {
+  const f = fixture(t)
+  const file = path.join(f.root, 'grubenv')
+  const original = createEnvironment(file, ['next_entry=second'])
+  const early = path.join(f.root, 'early')
+  const initrd = path.join(f.root, 'main')
+  fs.writeFileSync(early, 'EARLY')
+  fs.writeFileSync(initrd, 'MAIN')
+  f.config(
+    nativeHeader('first') +
+      `menuentry First --id first { linux '${f.first}' 'value=two words' '' 'slash=\\x'; initrd '${early}' '${initrd}'; }\nmenuentry Second --id second { linux '${f.second}' one-shot; }`,
+  )
+  success(f, f.permanent(), 'permanent')
+  assert.equal(f.read('chosen').toString(), 'first')
+  assert.deepEqual(
+    f.read('arguments'),
+    Buffer.from([f.first, 'value=two words', '', 'slash=\\x', ''].join('\0')),
+  )
+  assert.equal(
+    f.read('command-line').toString(),
+    '"value=two words"  slash=\\\\x',
+  )
+  assert.deepEqual(f.read('initrd'), Buffer.from('EARLY\0\0\0MAIN'))
+  assert.deepEqual(environments(f)[0].current, original)
+  assert.deepEqual(fs.readFileSync(file), original)
+})
+test('permanent one-shot exclusion survives assignment unset and nested configfile contexts', t => {
+  const f = fixture(t)
+  const file = path.join(f.root, 'grubenv')
+  const original = createEnvironment(file, [
+    'saved_entry=first',
+    'next_entry=second',
+  ])
+  fs.writeFileSync(
+    path.join(f.root, 'child.cfg'),
+    `unset next_entry\nload_env next_entry saved_entry\nset next_entry=second\nif [ -n "$next_entry" ]; then set default=$next_entry; else set default=$saved_entry; fi\n${f.entries}`,
+  )
+  f.config(
+    `set next_entry=second\nexport next_entry\nconfigfile "$prefix/child.cfg"`,
+  )
+  success(f, f.permanent(), 'permanent')
+  assert.equal(f.read('chosen').toString(), 'first')
+  assert.equal(configurations(f).length, 2)
+  assert.deepEqual(environments(f)[0].current, original)
+  assert.deepEqual(fs.readFileSync(file), original)
+})
+test('permanent query retains genuine savedefault effects without consuming next_entry', t => {
+  const f = fixture(t)
+  const file = path.join(f.root, 'grubenv')
+  const original = createEnvironment(file, [
+    'saved_entry=first',
+    'next_entry=first',
+  ])
+  f.config(
+    nativeHeader('second') +
+      `menuentry First --id first { linux '${f.first}'; }\nmenuentry Second --id second { savedefault; linux '${f.second}'; }`,
+  )
+  success(f, f.permanent(), 'permanent')
+  assert.equal(f.read('chosen').toString(), 'second')
+  assert.deepEqual(
+    environments(f)[0].current,
+    expectedEnvironment(f, original, ['saved_entry=second']),
+  )
+  assert.deepEqual(fs.readFileSync(file), original)
+})
+test('native and permanent query operations cannot be combined in either order', t => {
+  const f = fixture(t)
+  f.config(f.entries)
+  rejected(
+    f,
+    f.run([`--query-permanent-linux=${f.output}`]),
+    /specified more than once/,
+  )
+  rejected(
+    f,
+    f.permanent([`--query-linux=${f.output}`]),
+    /specified more than once/,
+  )
+})
+test('permanent query keeps native runtime errors fatal', t => {
+  const f = fixture(t)
+  f.config(`missing_permanent_command\n${f.entries}`)
+  rejected(f, f.permanent(), /error|command/i)
 })
 test('unidentified disk-backed environments reject instead of inventing snapshot identity', t => {
   const f = fixture(t)

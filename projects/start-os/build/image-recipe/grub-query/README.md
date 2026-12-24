@@ -1,7 +1,7 @@
 # Native GRUB Linux query
 
 `read-only-query.patch` provides a GNU GRUB query executable requiring
-`--query-linux DIR`; ordinary emulator operation is rejected.
+`--query-linux DIR` or `--query-permanent-linux DIR`; ordinary emulator operation is rejected.
 Its parser, evaluator, menu selection, submenu scopes and file readers remain
 GRUB's. Menu display and query share the native default-entry selector.
 The Linux query loader retains the selected file and expanded arguments until
@@ -18,6 +18,7 @@ must run separately from Rust; it carries GNU GRUB's GPL-3.0-or-later terms.
 Success requires process exit zero and a complete version-1 result:
 
 - `version`: `1\n`, written last.
+- `selection`: `native\n` or `permanent\n`, selected by the operation argument.
 - `configuration-paths`: NUL-terminated native configuration paths, in evaluation
   order, including repeated opens and aliases.
 - `configuration-N`: the complete logical bytes of each configuration input,
@@ -60,11 +61,20 @@ whitelist semantics remain in force. Unidentified disk-backed environment
 sources reject rather than receiving a guessed identity; this is an unfinished
 adapter, not an approved FDE configuration restriction.
 
-The result reports native state transitions, including one-shot evaluation,
-without consuming live intent. FDE's [permanent-selection contract](../../../FDE.md)
-excludes pending one-shot selection from protected signing. The generic query
-does not implement that product policy. The caller must retain source content, identity and alias
-stability through completion; the snapshots confer no reclamation authority.
+`--query-linux` reports native state transitions, including one-shot evaluation,
+without consuming live intent. `--query-permanent-linux` implements FDE's
+[permanent-selection contract](../../../FDE.md) at the native variable owner:
+`next_entry` reads as empty throughout evaluation, including after assignments,
+unsets and environment imports. GRUB's exported read hook survives submenu and
+`configfile` contexts. Native default/saved selection, argument expansion and
+private `savedefault` effects remain authoritative. Original environment bytes
+retain pending one-shot intent; the installed header does not consume it in the
+permanent result. The two operation arguments are mutually exclusive. Callers
+requiring permanent selection must require its explicit operation and result
+value, not infer it from the chosen entry.
+
+The caller must retain source content, identity and alias stability through
+completion; the snapshots confer no reclamation authority.
 The query is not installed or connected to FDE signing by this build fixture.
 Private configuration remains separate from public `BuildSource` admission.
 
