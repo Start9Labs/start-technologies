@@ -24,8 +24,11 @@ const CONFFILES_EXCLUDE: &[&str] = &["/etc/shadow", crate::auth::AUTH_DB_PATH];
 // Boot / device detection
 // ---------------------------------------------------------------------------
 
-/// Check if the system booted from removable media (setup mode).
+/// A K1 firmware image booted from removable media.
 pub async fn is_setup_mode() -> bool {
+    if !crate::adopt::is_image_install() {
+        return false;
+    }
     match flash::boot_device().await {
         Ok(dev) => flash::mmc_device_type(&dev).await.as_deref() != Some("MMC"),
         Err(_) => false,
@@ -660,12 +663,7 @@ pub(crate) fn start_flash(
     params: FlashParams,
 ) -> Result<FlashOperation, Error> {
     let password = crate::auth::decrypt_password(ctx, params.password)?;
-    let guard = ctx.setup_flash.clone().try_lock_owned().map_err(|_| {
-        Error::new(
-            eyre!("flash already in progress"),
-            ErrorKind::InvalidRequest,
-        )
-    })?;
+    let guard = crate::begin_exclusive(&ctx.setup_flash, "flash")?;
     let (tx, events) = mpsc::channel(32);
     let completion = tokio::spawn(async move {
         startos::util::future::make_send(move || async move {
@@ -755,6 +753,12 @@ pub async fn run_setup_flash(
     if admin_password.len() < 12 {
         return Err(Error::new(
             eyre!("password must be at least 12 characters"),
+            ErrorKind::InvalidRequest,
+        ));
+    }
+    if !is_setup_mode().await {
+        return Err(Error::new(
+            eyre!("not in setup mode"),
             ErrorKind::InvalidRequest,
         ));
     }
@@ -887,6 +891,8 @@ pub async fn run_setup_flash(
 pub struct SetupStatusRes {
     pub setup_mode: bool,
     pub disk: DiskState,
+    /// Served before login, which guest routing needs.
+    pub guest: bool,
 }
 rpc_toolkit::reflect_ts!(SetupStatusRes);
 
@@ -896,6 +902,7 @@ async fn setup_status_impl(_ctx: ServerContext) -> Result<SetupStatusRes, Error>
     Ok(SetupStatusRes {
         setup_mode: is_setup_mode().await,
         disk,
+        guest: crate::adopt::is_guest(),
     })
 }
 
@@ -1395,6 +1402,15 @@ Conffiles:
             ),
             timezone: None,
         }
+    }
+
+    #[tokio::test]
+    async fn flashing_requires_setup_mode() {
+        let (tx, _events) = mpsc::channel(32);
+        let error = run_setup_flash(FlashMode::FreshStart, "a long enough password", None, &tx)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("not in setup mode"), "{error}");
     }
 
     #[tokio::test]

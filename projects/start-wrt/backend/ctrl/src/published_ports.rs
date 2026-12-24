@@ -1800,7 +1800,7 @@ async fn resolve_device_info_for_macs(macs: HashSet<String>) -> HashMap<String, 
             mac.clone(),
             entries
                 .iter()
-                .filter(|entry| entry.ip.contains(':'))
+                .filter(|entry| entry.ipv4().is_none())
                 .map(|entry| (entry.ip.clone(), entry.interface.clone()))
                 .collect(),
         );
@@ -1862,8 +1862,7 @@ async fn resolve_device_info_for_macs(macs: HashSet<String>) -> HashMap<String, 
     result
 }
 
-/// `learned_on` breaks a tie between equally ranked entries, as in
-/// [`devices::choose_ipv4_entry`].
+/// The IPv4 lookup includes non-LAN neighbors.
 fn neighbor_ipv4_and_interface(
     entries: &[&devices::ArpEntry],
     live_ipv4s: &HashSet<String>,
@@ -1871,30 +1870,30 @@ fn neighbor_ipv4_and_interface(
 ) -> (Option<String>, Option<String>) {
     let ipv4 =
         devices::choose_ipv4_entry(entries, live_ipv4s, learned_on).map(|entry| entry.ip.clone());
-    let lan_entries: Vec<&devices::ArpEntry> = entries
+    let lan_entries = entries
         .iter()
         .copied()
-        .filter(|entry| entry.interface.starts_with("br-lan"))
-        .collect();
-    let interface = devices::choose_ipv4_entry(&lan_entries, live_ipv4s, learned_on)
-        .or_else(|| lan_entries.first().copied())
+        .filter(|entry| entry.interface.starts_with("br-lan"));
+    let interface = devices::placement_entry(lan_entries, live_ipv4s, learned_on)
         .map(|entry| entry.interface.clone());
     (ipv4, interface)
 }
 
 /// Firewall zone for a device's neighbor-table interface: VLAN tag (e.g.
-/// "br-lan.101" → 101, "br-lan" → 1) → profile → zone. The single resolver for
-/// device-zone lookups — manual published ports and automatic (PCP/UPnP)
-/// forwards must place a device in the same zone. `cfgs` must contain
-/// "startwrt" and "firewall".
+/// "br-lan.101" → 101) or, untagged, the LAN's profile → zone. The single
+/// resolver for device-zone lookups — manual published ports and automatic
+/// (PCP/UPnP) forwards must place a device in the same zone. `cfgs` must
+/// contain "startwrt" and "firewall".
 pub(crate) fn zone_for_arp_iface(cfgs: &uciedit::Configs, arp_iface: &str) -> Option<String> {
     let vlan_tag = arp_iface
         .split('.')
         .nth(1)
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(1);
+        .and_then(|s| s.parse::<u16>().ok());
     let lookup = Lookup::parse(ServerContext::default(), cfgs).ok()?;
-    let profile = lookup.from_vlan(vlan_tag)?;
+    let profile = match vlan_tag {
+        Some(tag) => lookup.from_vlan(tag),
+        None => lookup.from_interface(crate::lan::LAN_INTERFACE),
+    }?;
     let mut zone = None;
     cfgs["firewall"]
         .each::<FirewallZone, Error>(|_, z| {
@@ -2513,6 +2512,39 @@ mod tests {
     use super::*;
     use crate::utils::DeserializeStdin;
     use crate::CtrlContext;
+
+    #[tokio::test]
+    async fn a_neighbor_resolves_to_the_zone_of_its_vlans_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("startwrt"),
+            "config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '10'\n\n\
+             config profile 'guest'\n\toption fullname 'Guest'\n\toption interface 'guest'\n\toption vlan_tag '101'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("firewall"),
+            "config zone\n\toption name 'lan'\n\tlist network 'lan'\n\toption input 'ACCEPT'\n\
+             \toption output 'ACCEPT'\n\toption forward 'ACCEPT'\n\n\
+             config zone\n\toption name 'vlan_guest'\n\tlist network 'guest'\n\toption input 'ACCEPT'\n\
+             \toption output 'ACCEPT'\n\toption forward 'ACCEPT'\n",
+        )
+        .unwrap();
+        let arena = Arena::new();
+        let cfgs = parse_all(dir.path(), &arena, &["startwrt", "firewall"])
+            .await
+            .unwrap();
+        assert_eq!(
+            zone_for_arp_iface(&cfgs, "br-lan.10").as_deref(),
+            Some("lan")
+        );
+        assert_eq!(zone_for_arp_iface(&cfgs, "br-lan").as_deref(), Some("lan"));
+        assert_eq!(
+            zone_for_arp_iface(&cfgs, "br-lan.101").as_deref(),
+            Some("vlan_guest")
+        );
+        assert_eq!(zone_for_arp_iface(&cfgs, "br-lan.1"), None);
+    }
 
     #[derive(Clone)]
     struct TestContext(PathBuf);
@@ -3650,6 +3682,18 @@ config rule 'pp_v6only_v6'
         let (ipv4, interface) =
             neighbor_ipv4_and_interface(&entries, &HashSet::new(), Some("br-lan.101"));
         assert_eq!(ipv4.as_deref(), Some("192.168.101.20"));
+        assert_eq!(interface.as_deref(), Some("br-lan.101"));
+    }
+
+    #[test]
+    fn neighbor_placement_without_ipv4_skips_a_stale_old_profile_entry() {
+        let neighbors = devices::parse_neigh_output(
+            "fe80::1 dev br-lan.1 lladdr aa:bb:cc:dd:ee:ff router STALE\n\
+             fe80::1 dev br-lan.101 lladdr aa:bb:cc:dd:ee:ff router REACHABLE\n",
+        );
+        let entries: Vec<&devices::ArpEntry> = neighbors.iter().collect();
+        let (ipv4, interface) = neighbor_ipv4_and_interface(&entries, &HashSet::new(), None);
+        assert_eq!(ipv4, None);
         assert_eq!(interface.as_deref(), Some("br-lan.101"));
     }
 
