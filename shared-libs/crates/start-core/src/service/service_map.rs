@@ -72,24 +72,26 @@ impl super::force_stop::ForceStopTarget for ServiceForceStop<'_> {
         let backup = outgoing.seed.backup.replace(None);
         let backup_phase = outgoing.seed.backup_phase.clone();
         let quiescing = outgoing.seed.persistent_container.state.borrow().quiescing;
-        outgoing.hard_shutdown().await?;
-        self.ctx
-            .db
-            .mutate(|db| {
-                db.as_public_mut()
-                    .as_package_data_mut()
-                    .as_idx_mut(self.id)
-                    .or_not_found(self.id)?
-                    .as_status_info_mut()
-                    .stopped()
-            })
-            .await
-            .result?;
-        let result =
-            Service::recover_stopped(self.ctx.clone(), s9pk, backup, backup_phase, quiescing)
+        let (ctx, id) = (self.ctx, self.id);
+        let result = async {
+            outgoing.hard_shutdown().await?;
+            ctx.db
+                .mutate(|db| {
+                    db.as_public_mut()
+                        .as_package_data_mut()
+                        .as_idx_mut(id)
+                        .or_not_found(id)?
+                        .as_status_info_mut()
+                        .stopped()
+                })
                 .await
-                .map(Some);
-        ServiceMap::store_loaded(self.ctx, self.id, self.service, result).await
+                .result?;
+            Service::recover_stopped(ctx.clone(), s9pk, backup, backup_phase, quiescing)
+                .await
+                .map(Some)
+        }
+        .await;
+        ServiceMap::store_loaded(ctx, id, self.service, result).await
     }
 }
 
@@ -281,7 +283,7 @@ impl ServiceEntry {
                         .or_not_found(&id)?
                         .as_status_info_mut()
                         .mutate(|status| {
-                            status.end_update_cleanup();
+                            status.clear_force_stop();
                             Ok(())
                         })
                 })
@@ -670,9 +672,12 @@ impl ServiceMap {
                 ctx.db
                     .mutate(|db| {
                         if let Some(pde) = db.as_public_mut().as_package_data_mut().as_idx_mut(id) {
-                            pde.as_status_info_mut()
-                                .as_error_mut()
-                                .ser(&Some(error_data))?;
+                            pde.as_status_info_mut().mutate(|status| {
+                                // No runtime is left to serve a confirmation.
+                                status.clear_force_stop();
+                                status.error = Some(error_data);
+                                Ok(())
+                            })?;
                         }
                         Ok(())
                     })

@@ -52,6 +52,15 @@ export function getInstalledBaseStatus(statusInfo: T.StatusInfo): BaseStatus {
   }
 
   if (
+    (statusInfo.desired.main === 'stopped' && statusInfo.started) ||
+    // The server keeps a deadline for as long as it is stopping the runtime.
+    (statusInfo.forceStopAt &&
+      ['stopped', 'running'].includes(statusInfo.desired.main))
+  ) {
+    return 'stopping'
+  }
+
+  if (
     statusInfo.desired.main === 'running' &&
     (!statusInfo.started ||
       Object.values(statusInfo.health)
@@ -59,10 +68,6 @@ export function getInstalledBaseStatus(statusInfo: T.StatusInfo): BaseStatus {
         .some(h => h.result === 'starting'))
   ) {
     return 'starting'
-  }
-
-  if (statusInfo.desired.main === 'stopped' && statusInfo.started) {
-    return 'stopping'
   }
 
   return statusInfo.desired.main

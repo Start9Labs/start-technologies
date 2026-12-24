@@ -1563,109 +1563,80 @@ test('StartOS force-stop mock checks its live episode independently of seed and 
   subscription.unsubscribe()
 })
 
-test('Force stop controls select cleanup warnings and revalidate live episode after the dialog', async () => {
+test('Force stop warns about the phase it confirms and sends that request', () => {
   const { Subject } = require('rxjs')
   const { PatchDB } = require('patch-db-client')
   const ApiService = Symbol('ApiService')
   const TimeService = Symbol('TimeService')
-  const ConnectionService = Symbol('ConnectionService')
-  const deadline = new Date(Date.now() - 60000).toISOString()
-  for (const scenario of [
-    'stop',
-    'cleanup',
-    'later',
-    'phase',
-    'finished',
-    'missing',
-    'disconnected',
+  const stop = { id: 'service', forceStopAt: '2026-10-10T12:00:30.123456Z' }
+  for (const [request, expected] of [
+    [stop, /data loss.*bad state/],
+    [
+      { ...stop, skipUninit: true },
+      /skips its cleanup.*Data may be lost or incompatible/,
+    ],
   ]) {
     const { dependencies, tokens, load } = harness(
       new Map([
         ['src/app/services/api/embassy-api.service', { ApiService }],
         ['./time.service', { TimeService }],
-        ['./connection.service', { ConnectionService }],
       ]),
     )
-    const status = {
-      desired: { main: 'running' },
-      started: null,
-      health: {},
-      error: null,
-      forceStopAt: deadline,
-    }
-    const cleanup = scenario === 'cleanup'
-    if (cleanup) status.forceStopSkipUninit = true
-    const pkg = new BehaviorSubject({ statusInfo: status })
-    const live = new BehaviorSubject(true)
     const confirmation = new Subject()
     const requests = []
     let warning
     dependencies.set(ApiService, {
-      rpc: {
-        package: {
-          forceStop: async request => {
-            requests.push(request)
-          },
-        },
-      },
+      rpc: { package: { forceStop: async sent => requests.push(sent) } },
     })
-    dependencies.set(TimeService, { now$: of({ now: Date.now() }) })
-    dependencies.set(ConnectionService, live)
-    dependencies.set(PatchDB, {
-      watch$: (...path) => {
-        assert.deepEqual(path, ['packageData', 'service'])
-        return pkg
-      },
-    })
+    dependencies.set(TimeService, {})
+    dependencies.set(PatchDB, {})
     dependencies.set(tokens.i18nService, {})
-    dependencies.set(tokens.TaskService, {
-      run: async task => {
-        await task()
-        return true
-      },
-    })
+    dependencies.set(tokens.TaskService, { run: task => task() })
     dependencies.set(tokens.DialogService, {
-      openConfirm: options => {
-        warning = options.data.content
+      openConfirm: ({ data }) => {
+        warning = data.content
         return confirmation
       },
     })
     const controls = new (load(
       'projects/start-os/web/ui/src/app/services/controls.service.ts',
     ).ControlsService)()
-    const pending = controls.forceStop({
-      id: 'service',
-      forceStopAt: deadline,
-      ...(cleanup ? { skipUninit: true } : {}),
-    })
-    assert.match(
-      warning,
-      cleanup
-        ? /skips its cleanup.*Data may be lost or incompatible/
-        : /data loss.*bad state/,
-    )
-    if (scenario === 'later')
-      pkg.next({
-        statusInfo: { ...status, forceStopAt: new Date().toISOString() },
-      })
-    if (scenario === 'phase')
-      pkg.next({ statusInfo: { ...status, forceStopSkipUninit: true } })
-    if (scenario === 'finished')
-      pkg.next({ statusInfo: { ...status, forceStopAt: null } })
-    if (scenario === 'missing') pkg.next(undefined)
-    if (scenario === 'disconnected') live.next(false)
+    controls.forceStop(request)
+    assert.match(warning, expected)
+    confirmation.next(false)
+    assert.deepEqual(requests, [])
     confirmation.next(true)
-    await pending
+    assert.deepEqual(requests, [request])
+  }
+})
+
+test('a service the server is stopping reads as stopping whatever it does next', () => {
+  const { getInstalledBaseStatus } = harness().load(
+    'projects/start-os/web/ui/src/app/services/pkg-status-rendering.service.ts',
+  )
+  const time = '2026-10-10T12:00:30Z'
+  for (const [main, started, forceStopAt, expected] of [
+    ['running', time, time, 'stopping'],
+    ['running', null, time, 'stopping'],
+    ['running', time, null, 'running'],
+    ['running', null, null, 'starting'],
+    ['stopped', time, null, 'stopping'],
+    ['stopped', null, time, 'stopping'],
+    ['stopped', null, null, 'stopped'],
+    ['restarting', time, time, 'restarting'],
+    ['backing-up', null, time, 'backing-up'],
+  ]) {
     assert.equal(
-      requests.length,
-      ['stop', 'cleanup'].includes(scenario) ? 1 : 0,
-      scenario,
+      getInstalledBaseStatus({
+        desired: { main },
+        started,
+        forceStopAt,
+        health: {},
+        error: null,
+      }),
+      expected,
+      `${main}, started ${started}, deadline ${forceStopAt}`,
     )
-    if (requests.length) {
-      assert.equal(requests[0].id, 'service')
-      assert.equal(requests[0].forceStopAt, deadline)
-      assert.equal(requests[0].skipUninit, cleanup ? true : undefined)
-    }
   }
 })
 

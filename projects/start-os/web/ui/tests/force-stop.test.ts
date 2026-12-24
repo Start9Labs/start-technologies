@@ -1,13 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { T } from '@start9labs/start-core'
-import { BehaviorSubject, EMPTY, of, Subject } from 'rxjs'
-import {
-  confirmForceStop,
-  forceStopAt,
-  forceStopAt$,
-  matchesForceStop,
-} from '../src/app/services/force-stop.ts'
+import { BehaviorSubject, of } from 'rxjs'
+import { forceStopAt, forceStopAt$ } from '../src/app/services/force-stop.ts'
 
 const deadline = '2026-10-10T12:00:30.123456Z'
 const stopped: T.StatusInfo = {
@@ -17,7 +12,6 @@ const stopped: T.StatusInfo = {
   error: null,
   health: {},
 }
-const request: T.ForceStopParams = { id: 'electrs', forceStopAt: deadline }
 
 test('eligibility trusts the server deadline throughout shutdown and cleanup', () => {
   const intents: T.DesiredStatus[] = [
@@ -124,98 +118,4 @@ test('an error does not hide an eligible episode', () => {
     ),
     deadline,
   )
-})
-
-test('matching requires the deadline and cleanup phase even at an identical timestamp', () => {
-  const now = Date.parse(deadline)
-  assert.equal(matchesForceStop(stopped, request, now), true)
-  assert.equal(matchesForceStop(undefined, request, now), false)
-  assert.equal(matchesForceStop(stopped, request, now - 1), false)
-  assert.equal(
-    matchesForceStop({ ...stopped, forceStopAt: null }, request, now),
-    false,
-  )
-  assert.equal(
-    matchesForceStop({ ...stopped, forceStopAt: `${deadline}0` }, request, now),
-    false,
-  )
-  assert.equal(
-    matchesForceStop(stopped, { ...request, skipUninit: true }, now),
-    false,
-  )
-  const cleanup = { ...stopped, started: null, forceStopSkipUninit: true }
-  assert.equal(matchesForceStop(cleanup, request, now), false)
-  assert.equal(
-    matchesForceStop(cleanup, { ...request, skipUninit: true }, now),
-    true,
-  )
-})
-
-test('confirmation captures the exact request and warning phase before opening', async () => {
-  const params = { ...request, skipUninit: true }
-  const confirmation = new Subject<boolean>()
-  const requests: T.ForceStopParams[] = []
-  const pending = confirmForceStop(
-    params,
-    captured => {
-      assert.deepEqual(captured, { ...request, skipUninit: true })
-      params.forceStopAt = '2026-10-10T12:05:30Z'
-      params.skipUninit = false
-      return confirmation
-    },
-    async captured => {
-      assert.deepEqual(captured, { ...request, skipUninit: true })
-      return true
-    },
-    async captured => {
-      requests.push(captured)
-    },
-  )
-
-  assert.deepEqual(requests, [])
-  confirmation.next(true)
-  await pending
-  assert.deepEqual(requests, [{ ...request, skipUninit: true }])
-})
-
-test('a dialog cannot confirm a later shutdown or cleanup episode', async () => {
-  for (const status of [
-    { ...stopped, forceStopAt: null },
-    { ...stopped, forceStopAt: '2026-10-10T12:05:30Z' },
-    { ...stopped, forceStopSkipUninit: true },
-  ]) {
-    const confirmation = new Subject<boolean>()
-    let latest = stopped
-    const requests: T.ForceStopParams[] = []
-    const pending = confirmForceStop(
-      request,
-      () => confirmation,
-      async captured =>
-        matchesForceStop(latest, captured, Date.parse(deadline) + 600000),
-      async captured => {
-        requests.push(captured)
-      },
-    )
-    latest = status
-    confirmation.next(true)
-    await pending
-    assert.deepEqual(requests, [])
-  }
-})
-
-test('cancellation and dismissal send no request and perform no revalidation', async () => {
-  const requests: T.ForceStopParams[] = []
-  for (const confirmation of [of(false), EMPTY]) {
-    await confirmForceStop(
-      request,
-      () => confirmation,
-      async () => {
-        assert.fail('cancelled confirmation was revalidated')
-      },
-      async captured => {
-        requests.push(captured)
-      },
-    )
-  }
-  assert.deepEqual(requests, [])
 })

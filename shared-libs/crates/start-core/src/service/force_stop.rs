@@ -319,7 +319,7 @@ mod tests {
         assert_eq!(status.force_stop_at, Some(deadline));
         assert!(validate_request(&status, deadline, false).is_err());
         validate_request(&status, deadline, true).unwrap();
-        status.end_update_cleanup();
+        status.clear_force_stop();
         assert!(validate_request(&status, deadline, true).is_err());
     }
 

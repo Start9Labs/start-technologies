@@ -40,7 +40,7 @@ impl StatusInfo {
         self.force_stop_skip_uninit = true;
     }
 
-    pub fn end_update_cleanup(&mut self) {
+    pub fn clear_force_stop(&mut self) {
         self.force_stop_at = None;
         self.force_stop_skip_uninit = false;
     }
@@ -111,7 +111,7 @@ impl Model<StatusInfo> {
     }
     pub fn init(&mut self) -> Result<(), Error> {
         self.mutate(|status| {
-            status.end_update_cleanup();
+            status.clear_force_stop();
             Ok(())
         })?;
         self.stopped()?;
@@ -362,7 +362,7 @@ mod tests {
         model.init().unwrap();
         assert!(model.de().unwrap().force_stop_at.is_none());
         assert!(!model.de().unwrap().force_stop_skip_uninit);
-        status.end_update_cleanup();
+        status.clear_force_stop();
         assert!(status.force_stop_at.is_none());
         assert!(!status.force_stop_skip_uninit);
     }
