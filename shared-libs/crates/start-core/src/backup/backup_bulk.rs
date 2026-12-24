@@ -348,53 +348,43 @@ async fn perform_backup(
         let mut phase = phase_handles.remove(id).expect("phase exists");
         phase.start();
         let started = Instant::now();
-        if let Some(service) = &*ctx.services.get(id).await {
-            let backup_result = async {
-                service
-                    .backup(backup_guard.package_backup(id).await?, phase)
-                    .await
-            }
+        let backup_result = match ctx
+            .services
+            .backup(ctx, id, backup_guard.package_backup(id), phase)
             .await
-            .err()
-            .map(|e: Error| e.to_string());
-            let duration_ms = started.elapsed().as_millis() as u64;
-            if backup_result.is_none() {
-                let manifest = db
-                    .as_public()
-                    .as_package_data()
-                    .as_idx(id)
-                    .or_not_found(id)?
-                    .as_state_info()
-                    .expect_installed()?
-                    .as_manifest();
+        {
+            Ok(Some(())) => None,
+            Ok(None) => Some(t!("backup.bulk.service-not-ready").to_string()),
+            Err(error) => Some(error.to_string()),
+        };
+        let duration_ms = started.elapsed().as_millis() as u64;
+        if backup_result.is_none() {
+            let manifest = db
+                .as_public()
+                .as_package_data()
+                .as_idx(id)
+                .or_not_found(id)?
+                .as_state_info()
+                .expect_installed()?
+                .as_manifest();
 
-                package_backups.insert(
-                    id.clone(),
-                    PackageBackupInfo {
-                        os_version: manifest.as_metadata().as_os_version().de()?,
-                        version: manifest.as_version().de()?,
-                        title: manifest.as_metadata().as_title().de()?,
-                        timestamp: Utc::now(),
-                    },
-                );
-            }
-            backup_report.insert(
+            package_backups.insert(
                 id.clone(),
-                PackageBackupReport {
-                    error: backup_result,
-                    duration_ms,
-                },
-            );
-        } else {
-            phase.complete();
-            backup_report.insert(
-                id.clone(),
-                PackageBackupReport {
-                    error: Some(t!("backup.bulk.service-not-ready").to_string()),
-                    duration_ms: started.elapsed().as_millis() as u64,
+                PackageBackupInfo {
+                    os_version: manifest.as_metadata().as_os_version().de()?,
+                    version: manifest.as_version().de()?,
+                    title: manifest.as_metadata().as_title().de()?,
+                    timestamp: Utc::now(),
                 },
             );
         }
+        backup_report.insert(
+            id.clone(),
+            PackageBackupReport {
+                error: backup_result,
+                duration_ms,
+            },
+        );
     }
     for id in shared_volume_ids {
         let (name, mut phase) = volume_phases.remove(id).expect("volume phase exists");

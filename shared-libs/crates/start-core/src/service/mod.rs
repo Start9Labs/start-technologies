@@ -945,11 +945,11 @@ impl Service {
     }
 
     #[instrument(skip_all)]
-    pub async fn backup(
+    async fn prepare_backup(
         &self,
         guard: impl GenericMountGuard,
         progress: crate::progress::PhaseProgressTrackerHandle,
-    ) -> Result<(), Error> {
+    ) -> Result<transition::backup::BackupResponse, Error> {
         let id = &self.seed.id;
         // Publish pending work before the actor observes BackingUp.
         let backup = self
@@ -962,8 +962,6 @@ impl Service {
                 },
             )
             .await??;
-        // Set status early so the UI reflects "backing up" while the s9pk
-        // serialization and service stop happen concurrently.
         self.seed
             .ctx
             .db
@@ -978,30 +976,23 @@ impl Service {
             })
             .await
             .result?;
-        let s9pk_res = async {
-            let mut file =
-                AtomicFile::new(guard.path().join(id).with_extension("s9pk"), None::<&str>).await?;
-            self.seed
-                .persistent_container
-                .s9pk
-                .clone()
-                .serialize(&mut *file, true)
-                .await?;
+        let path = guard.path().join(id).with_extension("s9pk");
+        let mut s9pk = self.seed.persistent_container.s9pk.clone();
+        let archive = async move {
+            let mut file = AtomicFile::new(path, None::<&str>).await?;
+            s9pk.serialize(&mut *file, true).await?;
             file.save().await
-        }
-        .await;
-
-        // Completion includes leaving BackingUp; polling never starts the procedure.
-        let backup_res = backup.await;
-
-        // Complete the phase only now — after the s9pk write — so a package
-        // isn't reported done while its image is still streaming to the target.
-        if let Some(mut handle) = self.seed.backup_phase.replace(None) {
-            handle.complete();
-        }
-
-        backup_res?;
-        s9pk_res
+        };
+        Ok(transition::backup::BackupResponse {
+            started: backup.started,
+            result: transition::backup::finish_backup(
+                guard,
+                archive,
+                backup.result,
+                self.seed.backup_phase.clone(),
+            )
+            .boxed(),
+        })
     }
 
     pub fn container_id(&self) -> Result<ContainerId, Error> {

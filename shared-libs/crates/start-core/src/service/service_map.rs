@@ -142,6 +142,14 @@ impl ServiceEntry {
         }
     }
 
+    async fn finish_backup(
+        service: OwnedRwLockWriteGuard<Option<ServiceRef>>,
+        completion: impl Future<Output = Result<(), Error>>,
+    ) -> Result<(), Error> {
+        let _service = OwnedRwLockWriteGuard::downgrade(service);
+        completion.await
+    }
+
     async fn recover_owned(
         ctx: &RpcContext,
         id: &PackageId,
@@ -223,6 +231,33 @@ mod recovery_tests {
         assert!(entry.service.try_write().is_err());
         assert!(entry.recovery.request(deadline).is_ok());
         drop(active);
+    }
+
+    #[tokio::test]
+    async fn active_backup_keeps_the_runtime_loaded_without_exclusive_ownership() {
+        for fails in [false, true] {
+            let entry = ServiceEntry::default();
+            let slot = entry.service.clone().write_owned().await;
+            let (complete, completed) = oneshot::channel();
+            let active = ServiceEntry::finish_backup(slot, async move { completed.await.unwrap() });
+            tokio::pin!(active);
+            assert!(futures::poll!(&mut active).is_pending());
+            assert!(entry.service.try_read().is_ok());
+            assert!(entry.service.try_write().is_err());
+            let result = if fails {
+                Err(Error::new(eyre!("backup failed"), ErrorKind::Filesystem))
+            } else {
+                Ok(())
+            };
+            complete.send(result).unwrap();
+            let result = active.await;
+            if fails {
+                assert_eq!(result.unwrap_err().kind, ErrorKind::Filesystem);
+            } else {
+                result.unwrap();
+            }
+            assert!(entry.service.try_write().is_ok());
+        }
     }
 
     #[tokio::test]
@@ -803,6 +838,40 @@ impl ServiceMap {
             Ok(())
         }
         .or_else(|e: Error| e.wait().map(Err)))
+    }
+
+    /// Recovery owns shutdown; active backup retains only shared runtime ownership.
+    pub async fn backup<G: GenericMountGuard>(
+        &self,
+        ctx: &RpcContext,
+        id: &PackageId,
+        mount: impl Future<Output = Result<G, Error>>,
+        mut progress: PhaseProgressTrackerHandle,
+    ) -> Result<Option<()>, Error> {
+        let entry = self.entry(id);
+        let service = entry.service.clone().write_owned().await;
+        if service.is_none() {
+            progress.complete();
+            return Ok(None);
+        }
+        let (mut service, mount) = entry.while_recoverable(ctx, id, service, mount).await?;
+        let mut backup = service
+            .as_ref()
+            .or_not_found(id)?
+            .prepare_backup(mount, progress)
+            .await?;
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut backup.result => return result.map(Some),
+                _ = &mut backup.started => break,
+                request = entry.recovery.next() => {
+                    service = ServiceEntry::recover_owned(ctx, id, service, request).await?;
+                }
+            }
+        }
+        ServiceEntry::finish_backup(service, backup.result).await?;
+        Ok(Some(()))
     }
 
     pub async fn shutdown_all(&self) -> Result<(), Error> {
