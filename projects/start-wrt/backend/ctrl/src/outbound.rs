@@ -182,9 +182,9 @@ pub(crate) fn remove_router_policy(cfgs: &mut Configs) -> (bool, bool) {
     (remove("network"), remove("firewall"))
 }
 
-/// Drops the router's marked packets in the WAN zone, and names the gateway that the
-/// ruleset was written for. nftables replaces rules on every load, unlike a set's
-/// comment.
+/// Names the gateway that the ruleset was written for. nftables replaces rules on
+/// every load, unlike a set's comment. Must accept: the output hook sees the WAN on
+/// packets the mark reroutes to the VPN. `DENY_CHAIN` keeps the rest off the WAN.
 #[derive(TypedSection)]
 #[uci(ty = "rule")]
 struct GatewayRule {
@@ -224,7 +224,7 @@ fn append_protection(cfgs: &mut Configs, gateway: &str) -> Result<(), Error> {
             dest: DEFAULT_WAN_ZONE.into(),
             proto: vec!["all".into()],
             mark: ROUTER_MARK.into(),
-            target: "DROP".into(),
+            target: "ACCEPT".into(),
         },
         Some(&format!("{ROUTER_POLICY_PREFIX}_gateway")),
     )?;
@@ -953,6 +953,20 @@ config timeserver 'ntp'
         assert!(firewall.contains(NFT_PATH));
         assert!(firewall.contains("192.168.101.0/24"));
         assert!(text(&ctx.0, "firewall").contains("vpn_wg_test"));
+        let arena = Arena::new();
+        let cfgs = parse_all(ctx.uci_root(), &arena, &["firewall"])
+            .await
+            .unwrap();
+        let gateway_rule = cfgs["firewall"]
+            .sections
+            .iter()
+            .filter_map(|s| s.get::<GatewayRule>().ok())
+            .find(|rule| rule.name.starts_with(GATEWAY_RULE))
+            .unwrap();
+        assert_eq!(
+            gateway_rule.target, "ACCEPT",
+            "the WAN's output chain also sees packets rerouted to the VPN"
+        );
 
         choose(&ctx, system_via("wan")).await;
         for config in ["network", "firewall"] {
@@ -1156,8 +1170,8 @@ config timeserver 'ntp'
     #[test]
     fn the_live_ruleset_names_the_gateway_it_was_written_for() {
         let chain = "\tchain output_wan {\n\
-                     \t\tmeta mark & 0x00000100 == 0x00000100 counter packets 0 bytes 0 drop \
-                     comment \"!fw4: StartWRT-Router-Gateway-wg_test\"\n\
+                     \t\tmeta mark & 0x00000100 == 0x00000100 counter packets 0 bytes 0 \
+                     jump accept_to_wan comment \"!fw4: StartWRT-Router-Gateway-wg_test\"\n\
                      \t\tjump accept_to_wan\n\t}\n";
         assert_eq!(protected_gateway(chain).as_deref(), Some("wg_test"));
         assert_eq!(protected_gateway("\tchain output_wan {\n\t}\n"), None);
