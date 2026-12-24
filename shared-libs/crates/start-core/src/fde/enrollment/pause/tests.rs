@@ -162,9 +162,11 @@ async fn pause_without_enrollment_never_creates_authority() {
     let (db, _) = database(root.path()).await;
     request_pause(&db, OLD).await.unwrap();
     assert!(
-        !finish_pause(&db, async {
-            panic!("no credential is needed without pause intent")
-        })
+        !finish_pause(
+            &db,
+            async { panic!("no credential is needed without pause intent") },
+            async { panic!("no request lease is needed without pause intent") },
+        )
         .await
         .unwrap()
     );
@@ -208,7 +210,24 @@ async fn unavailable_firmware_pause_retires_only_local_request_ownership() {
     std::fs::write(&journal, br#"{"stage":"handoff"}"#).unwrap();
     let firmware = root.path().join("firmware-request");
     std::fs::write(&firmware, b"unrelated firmware state").unwrap();
-    pause_without_firmware(&db, &request).await.unwrap();
+    assert!(!crate::util::mok::efi_available().await);
+    drop(request);
+    drop(db);
+    let db = TypedPatchDb::<Database>::load(
+        PatchDb::open(root.path().join("account.db")).await.unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        finish_pause(
+            &db,
+            async { panic!("local recovery must not request a console credential") },
+            MokRequest::in_fixture(root.path()),
+        )
+        .await
+        .unwrap()
+    );
+    let request = MokRequest::in_fixture(root.path()).await.unwrap();
     let paused = db
         .peek()
         .await
@@ -229,20 +248,39 @@ async fn unavailable_firmware_pause_retires_only_local_request_ownership() {
 }
 
 #[tokio::test]
-async fn failed_credential_recovery_keeps_pause_intent_without_native_work() {
+async fn failed_local_request_recovery_keeps_pause_intent_for_retry() {
     let root = tempfile::tempdir().unwrap();
     let (db, _) = database(root.path()).await;
     enrollment(&db, None).await;
     request_pause(&db, OLD).await.unwrap();
-    let result = finish_pause(&db, async {
-        Err(Error::new(
-            eyre!("fixture credential error"),
-            ErrorKind::IncorrectPassword,
-        ))
-    })
+    assert!(!crate::util::mok::efi_available().await);
+    let request = MokRequest::in_fixture(root.path()).await.unwrap();
+    let directory = root.path().join("reservation");
+    std::fs::create_dir_all(&directory).unwrap();
+    let journal = directory.join("withdrawal.json");
+    std::fs::write(&journal, b"invalid journal").unwrap();
+    drop(request);
+    let result = finish_pause(
+        &db,
+        async { panic!("local recovery must not request a console credential") },
+        MokRequest::in_fixture(root.path()),
+    )
     .await;
-    assert!(matches!(result, Err(error) if error.kind == ErrorKind::IncorrectPassword));
+    assert!(matches!(result, Err(error) if error.kind == ErrorKind::Filesystem));
     assert!(pause_pending(&db.peek().await).unwrap());
+    assert_eq!(std::fs::read(&journal).unwrap(), b"invalid journal");
+    std::fs::write(&journal, br#"{"stage":"handoff"}"#).unwrap();
+    assert!(
+        finish_pause(
+            &db,
+            async { panic!("local recovery must not request a console credential") },
+            MokRequest::in_fixture(root.path()),
+        )
+        .await
+        .unwrap()
+    );
+    assert!(!pause_pending(&db.peek().await).unwrap());
+    assert!(!journal.exists());
 }
 
 #[tokio::test]
@@ -269,12 +307,13 @@ async fn paused_resume_preserves_authorities_and_rotates_only_the_approval_code(
 }
 
 #[tokio::test]
-async fn access_keeps_failed_pause_intent_and_suppresses_console_dependent_work() {
+async fn access_keeps_failed_console_repair_and_suppresses_pause_completion() {
     let root = tempfile::tempdir().unwrap();
-    let (db, _) = database(root.path()).await;
+    let (db, account) = database(root.path()).await;
     enrollment(&db, None).await;
     request_pause(&db, OLD).await.unwrap();
-    std::fs::write(root.path().join("etc/shadow"), "start9:!:0:0:99999:7:::\n").unwrap();
+    commit(&db, &account, CURRENT).await;
+    std::fs::write(root.path().join("etc/shadow"), "malformed start9\n").unwrap();
     let request = MokRequest::in_fixture(root.path()).await.unwrap();
     assert!(current_console_hash(root.path()).await.is_err());
     assert!(!request.setup().withdrawal_pending().await.unwrap());
