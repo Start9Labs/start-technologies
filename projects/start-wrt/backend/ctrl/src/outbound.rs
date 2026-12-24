@@ -1284,6 +1284,15 @@ config timeserver 'ntp'
     }
 
     #[test]
+    fn tcp_resent_for_an_exited_program_is_marked() {
+        let script = include_str!("../../files/usr/share/startwrt/router-outbound.nft");
+        let (marks, _) = script
+            .split_once("meta mark set meta mark or 0x100")
+            .unwrap();
+        assert!(marks.contains("\n\tmeta l4proto tcp ct mark set ct mark or 0x100\n"));
+    }
+
+    #[test]
     fn vpn_protection_closes_the_previous_wan_dns_port_for_both_transports() {
         let script = include_str!("../../files/usr/share/startwrt/router-outbound.nft");
         let block = format!(

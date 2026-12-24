@@ -23,6 +23,9 @@ chain startwrt_router_outbound {
 	ip daddr @router_outbound_local oifname != { $wan_devices, "startwrt-none" } return
 
 	meta skuid >= 0 ct mark set ct mark or 0x100
+	# TCP resends unsent data after its program exits. The socket then has no owner,
+	# and a VPN restart drops the connection's mark.
+	meta l4proto tcp ct mark set ct mark or 0x100
 	ct mark and 0x100 == 0x100 meta mark set meta mark or 0x100
 }
 
