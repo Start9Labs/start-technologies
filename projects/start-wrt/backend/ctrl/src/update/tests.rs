@@ -178,6 +178,53 @@ async fn registry_rpc_uses_shared_envelope_and_preserves_json_charset_support() 
 }
 
 #[tokio::test]
+async fn release_notes_ask_for_every_platform_without_a_device() {
+    let info = |notes: &str| OsVersionInfo {
+        release_notes: serde_json::from_value::<LocaleString>(serde_json::json!({
+            "en_US": notes,
+        }))
+        .unwrap(),
+        ..Default::default()
+    };
+    let versions = serde_json::to_value(BTreeMap::from([
+        ("1.6.1".to_string(), info("Notes for 1.6.1")),
+        ("1.7.0".to_string(), info("Notes for 1.7.0")),
+    ]))
+    .unwrap();
+    let router =
+        Router::new().route(
+            "/rpc/v0",
+            post(
+                move |headers: axum::http::HeaderMap,
+                      axum::Json(request): axum::Json<serde_json::Value>| {
+                    let versions = versions.clone();
+                    async move {
+                        assert!(
+                            !headers.contains_key(crate::registry::device_info::DEVICE_INFO_HEADER)
+                        );
+                        assert_eq!(request["method"], "os.version.get");
+                        assert_eq!(request["params"], serde_json::json!({}));
+                        axum::Json(serde_json::json!({
+                            "jsonrpc": "2.0", "id": 0, "result": versions,
+                        }))
+                    }
+                },
+            ),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let _server = NonDetachingJoinHandle::from(tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    }));
+
+    assert_eq!(
+        release_notes(&url, "1.6.1").await.unwrap().as_deref(),
+        Some("Notes for 1.6.1")
+    );
+    assert_eq!(release_notes(&url, "1.6.2").await.unwrap(), None);
+}
+
+#[tokio::test]
 async fn firmware_download_uses_get_only_mirrors_and_reports_written_bytes() {
     let (url, _server) = mirror().await;
     let missing = url.join("/missing").unwrap();

@@ -49,6 +49,7 @@ import { SystemService } from 'src/app/services/system.service'
 import { UPDATE_PROGRESS_DIALOG } from './update-progress-dialog'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 import { i18nService } from 'src/app/i18n/i18n.service'
+import { fill } from 'src/app/i18n/validation-errors'
 import { Language, LANGUAGES } from 'src/app/utils/languages'
 import { GIT_HASH } from 'src/app/utils/workspace-config'
 import { getTimezoneLabel } from 'src/app/utils/timezones'
@@ -421,7 +422,15 @@ export default class General {
       .open(TUI_CONFIRM, {
         label: this.i18n.transform('Start System Update?'),
         data: {
-          content: `${this.i18n.transform('Updating to')} v${latest.version} ${this.i18n.transform('will restart your router. This may take several minutes and your network will be temporarily unavailable.')}`,
+          content:
+            this.system.info()?.imageInstall === false
+              ? fill(
+                  this.i18n.transform(
+                    'Updating to v{version} restarts StartWRT. This may take a few minutes, and this page is unavailable until StartWRT is back.',
+                  ),
+                  { version: latest.version },
+                )
+              : `${this.i18n.transform('Updating to')} v${latest.version} ${this.i18n.transform('will restart your router. This may take several minutes and your network will be temporarily unavailable.')}`,
           yes: this.i18n.transform('Update Now'),
           no: this.i18n.transform('Cancel'),
         },

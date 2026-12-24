@@ -8,24 +8,18 @@ import { injectContext, PolymorpheusComponent } from '@taiga-ui/polymorpheus'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 import { SystemService } from 'src/app/services/system.service'
 
-/**
- * Blocking progress dialog for a system update. Owns the update lifecycle:
- * kicks off `SystemService.startUpdate` on open, shows a spinner through the
- * update and reboot, and closes itself once the device reconnects (or the
- * update fails to start). The OS-update flow owns its own reconnect handling
- * (see SystemService.pollForReconnect) rather than the global
- * ConnectionService indicator used by other network-disrupting actions.
- */
 @Component({
   template: `
     <tui-loader size="l" />
-    @if (system.rebooting()) {
+    @if (!system.reconnecting()) {
+      {{ 'Updating to' | i18n }} v{{ context.data }}...
+    } @else if (system.info()?.imageInstall === false) {
+      {{ 'Waiting for StartWRT to reconnect...' | i18n }}
+    } @else {
       {{ 'Device is restarting...' | i18n }}
       <small class="g-secondary">
         {{ 'Your network will be briefly unavailable.' | i18n }}
       </small>
-    } @else {
-      {{ 'Updating to' | i18n }} v{{ context.data }}...
     }
   `,
   styles: `
@@ -52,7 +46,7 @@ export class UpdateProgressDialog implements OnInit {
 
   constructor() {
     effect(() => {
-      const busy = this.system.updating() || this.system.rebooting()
+      const busy = this.system.updating() || this.system.reconnecting()
       if (busy) {
         this.active = true
       } else if (this.active) {

@@ -237,8 +237,14 @@ struct SystemInfoResponse {
 
 ### `system.newer-versions`
 
-No auth required. Queries the Start9 registry for OS versions newer than the running firmware.
-A package install (§ 19) gets an empty list.
+No auth required. Lists the versions newer than the running one, oldest first. A firmware
+image queries the Start9 registry for versions with an asset for its platform. A package
+install (§ 19) queries only Start9's feed, the list an operator writes at
+`/etc/apk/repositories.d/startwrt.list`, else the package's default at
+`/lib/apk/repositories.d/startwrt.list`, without refreshing apk's shared cache. It reports the
+candidate without apk's package release (`-r<n>`), with the release notes the registry lists for
+that version on any platform (empty when it lists none). A package install without either list,
+and another build of the running version, get an empty list.
 Registry URL defaults to `https://startwrt-registry.start9.com` (no trailing slash) and can be
 overridden via UCI: `startwrt.system.registry`.
 
@@ -256,24 +262,39 @@ struct VersionInfo {
 
 ### `system.update`
 
-Initiate an OTA firmware update. Downloads the asset from the registry,
-verifies BLAKE3 hash + Ed25519 signatures, then runs `sysupgrade`.
+Initiate an update to a version `system.newer-versions` lists. A firmware image downloads
+the asset from the registry, verifies BLAKE3 hash + Ed25519 signatures, then runs
+`sysupgrade`.
+
+On a package install (§ 19), `system.update` refuses a router with a file-install checksum pin
+in apk’s world before fetching feeds and directs the caller to the install guide’s first step.
+An accepted update fetches the configured feed indexes into a private apk cache. Start9’s
+confirmed package must be the sole replacement candidate in those indexes. `apk upgrade startwrt`
+uses the cached indexes and predownloads uncached remote packages before applying changes. It
+leaves package constraints in apk’s world unchanged and logs to `/run/startwrt/upgrade.log`.
+The package’s pre-install script stops the daemon, and the updater keeps its lock until apk
+finishes and the updater removes the cache. The daemon the upgrade starts records the outcome
+in Activity. If the old daemon is still running when apk exits, it checks the installed version
+to report the outcome. A dropped response does not establish the outcome; the web client confirms
+success from the running version.
 A typed response stream (the web UI) receives `FullProgress` items and a null final
 result, or the update's error; `progress` is then null. Other callers receive a GUID
 for WebSocket progress streaming. Canceling observation does not cancel an accepted
-update, and revoking the requesting key ends observation. Refused on a package
-install (§ 19). While a `system.update` request is checking for, downloading,
-verifying or applying an update, another `system.update` is refused
-(`InvalidRequest`) until the first returns without an update or its update fails.
-A mirror that cannot be reached within 30 seconds, or does not answer within 60, is
-skipped for the asset's next URL; a download that stops sending for 60 seconds fails.
+update, and revoking the requesting key ends observation. `startwrt-cli system update`
+checks the destination router's install mode and directs package installs to Settings
+or `apk update && apk upgrade startwrt` on that router. While a `system.update` request is
+checking, downloading, verifying, applying or cleaning up its update, another
+`system.update` is refused (`InvalidRequest`), including across the package daemon restart.
+A mirror that cannot be reached
+within 30 seconds, or does not answer within 60, is skipped for the asset's next
+URL; a download that stops sending for 60 seconds fails.
 
 ```rust
 // Request:
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateSystemParams {
-    /// Registry URL. Defaults to UCI `startwrt.system.registry`, then
+    /// A firmware image's registry URL. Defaults to UCI `startwrt.system.registry`, then
     /// `https://startwrt-registry.start9.com`.
     registry: Option<String>,
     target_version: Option<String>, // wire: `targetVersion` (default: latest)
