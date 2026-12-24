@@ -497,9 +497,23 @@ async fn containing_disk(sys: &Path) -> Option<PathBuf> {
     disk.file_name().map(|d| Path::new("/dev").join(d))
 }
 
-/// Lists attached drives without activating closed pools.
-#[instrument(skip_all)]
+/// Lists attached drives and the partitions holding data, without activating closed pools.
 pub async fn list(os: &OsPartitionInfo, server_id: Option<&str>) -> Result<Vec<DiskInfo>, Error> {
+    inventory(os, server_id, false).await
+}
+
+/// Lists attached drives and every partition that can become a data drive,
+/// blank ones included, without activating closed pools.
+pub async fn list_provisionable(os: &OsPartitionInfo) -> Result<Vec<DiskInfo>, Error> {
+    inventory(os, None, true).await
+}
+
+#[instrument(skip_all)]
+async fn inventory(
+    os: &OsPartitionInfo,
+    server_id: Option<&str>,
+    include_unmountable: bool,
+) -> Result<Vec<DiskInfo>, Error> {
     struct DiskIndex {
         stable_path: PathBuf,
         parts: BTreeMap<PathBuf, PathBuf>,
@@ -597,7 +611,9 @@ pub async fn list(os: &OsPartitionInfo, server_id: Option<&str>) -> Result<Vec<D
                     disk_info.capacity = pi.capacity;
                     disk_info.guid = pi.guid;
                 } else {
-                    let Some(part_info) = part_info(part, stable_part_path, server_id).await else {
+                    let Some(part_info) =
+                        part_info(part, stable_part_path, server_id, include_unmountable).await
+                    else {
                         continue;
                     };
                     disk_info.logicalname = part_info.logicalname.clone();
@@ -617,7 +633,9 @@ pub async fn list(os: &OsPartitionInfo, server_id: Option<&str>) -> Result<Vec<D
                     let part_info = if let Some(g) = disk_guids.get(&part) {
                         lvm_pv_part_info(part, stable_part_path, g.clone()).await
                     } else {
-                        let Some(pi) = part_info(part, stable_part_path, server_id).await else {
+                        let Some(pi) =
+                            part_info(part, stable_part_path, server_id, include_unmountable).await
+                        else {
                             continue;
                         };
                         pi
@@ -736,6 +754,7 @@ async fn part_info(
     part: PathBuf,
     stable_path: PathBuf,
     server_id: Option<&str>,
+    include_unmountable: bool,
 ) -> Option<PartitionInfo> {
     let part_type = get_part_type(&part)
         .await
@@ -789,6 +808,20 @@ async fn part_info(
         .unwrap_or_default();
 
     let mount_guard = match TmpMountGuard::mount(&BlockDev::new(&part), ReadOnly).await {
+        Err(_) if include_unmountable => {
+            return Some(PartitionInfo {
+                logicalname: part,
+                stable_path,
+                label,
+                capacity,
+                used: None,
+                available: None,
+                start_os: BTreeMap::new(),
+                legacy_backup: false,
+                guid: None,
+                filesystem: None,
+            });
+        }
         Err(e) => {
             tracing::warn!(
                 "{}",

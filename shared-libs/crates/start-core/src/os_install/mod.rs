@@ -151,7 +151,7 @@ enum DataDrivePlan {
 
 /// Every disk StartOS may be installed to or provision as a data drive.
 pub async fn installable_disks(os: &OsPartitionInfo) -> Result<Vec<DiskInfo>, Error> {
-    let mut disks = crate::disk::util::list(os, None).await?;
+    let mut disks = crate::disk::util::list_provisionable(os).await?;
     if let Some(live) = get_mount_disk(LIVE_MEDIUM_PATH).await? {
         disks.retain(|disk| disk.logicalname != live);
     }

@@ -109,3 +109,24 @@ async fn containing_disk_resolves_partitions_to_their_disk() {
         Some(disk)
     );
 }
+
+#[tokio::test]
+async fn blank_partition_is_listed_only_as_provisionable() {
+    let directory = tempfile::tempdir().unwrap();
+    let blank = directory.path().join("blank");
+    std::fs::File::create(&blank)
+        .unwrap()
+        .set_len(1 << 20)
+        .unwrap();
+    let stable = PathBuf::from("/dev/disk/by-path/fixture-part4");
+
+    let listed = part_info(blank.clone(), stable.clone(), None, true)
+        .await
+        .unwrap();
+    assert_eq!(listed.logicalname, blank);
+    assert_eq!(listed.stable_path, stable);
+    assert_eq!(listed.used, None);
+    assert_eq!(listed.guid, None);
+
+    assert!(part_info(blank, stable, None, false).await.is_none());
+}
