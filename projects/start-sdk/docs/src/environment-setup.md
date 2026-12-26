@@ -72,7 +72,7 @@ xcode-select --install
 
 {{#endtabs}}
 
-## Node.js v22 (Latest LTS)
+## Node.js v26 (Latest LTS)
 
 [Node.js](https://nodejs.org/en/) is required for compiling TypeScript code used in StartOS package configurations.
 
@@ -82,14 +82,14 @@ The recommended installation method is [nvm](https://github.com/nvm-sh/nvm). If 
 curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
 ```
 
-Then install and select Node.js v22:
+Then install and select Node.js v26:
 
 ```sh
-nvm install 22
-nvm use 22
+nvm install 26
+nvm use 26
 ```
 
-Alternatively, download Node.js v22 (or newer) directly from [nodejs.org](https://nodejs.org/) — make sure `node --version` reports v22+ afterward.
+Alternatively, download Node.js v26 (or newer) directly from [nodejs.org](https://nodejs.org/) — make sure `node --version` reports v26 or newer afterward.
 
 ## cURL
 
