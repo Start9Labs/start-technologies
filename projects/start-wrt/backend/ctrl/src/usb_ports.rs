@@ -453,7 +453,7 @@ async fn command(program: &str, args: &[&str]) -> Result<(), Error> {
 }
 
 async fn ip(args: &[&str]) -> Result<(), Error> {
-    command("ip", args).await
+    command(crate::IP_FULL, args).await
 }
 
 /// Bridge members and bridges carry no addresses of their own.
@@ -658,7 +658,7 @@ pub async fn run() {
     let uci_root = Path::new("/etc/config");
     let mut backoff = 5u64;
     loop {
-        let mut child = match tokio::process::Command::new("ip")
+        let mut child = match tokio::process::Command::new(crate::IP_FULL)
             .args(["-o", "monitor", "link"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

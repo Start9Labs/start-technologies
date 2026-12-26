@@ -31,7 +31,7 @@ async fn network_of(ip: IpAddr) -> Option<String> {
 
 /// The interface the router answers the address through.
 async fn route_device(ip: IpAddr) -> Option<String> {
-    let output = tokio::process::Command::new("ip")
+    let output = tokio::process::Command::new(crate::IP_FULL)
         .args(["-j", "route", "get", &ip.to_string()])
         .output()
         .await

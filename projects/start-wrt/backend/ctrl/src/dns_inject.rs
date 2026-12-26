@@ -553,7 +553,7 @@ async fn refresh(di: &Arc<DnsInject>) -> Result<Option<PathBuf>, Error> {
     } else {
         Dhcpv6Leases::default()
     };
-    let neigh = tokio::process::Command::new("ip")
+    let neigh = tokio::process::Command::new(crate::IP_FULL)
         .args(["neigh", "show"])
         .invoke(ErrorKind::Network.into())
         .await

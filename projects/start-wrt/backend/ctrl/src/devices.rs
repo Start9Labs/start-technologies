@@ -1011,10 +1011,10 @@ async fn flush_device_from_network(mac: &str) {
     let mac = mac.to_uppercase();
 
     // Delete ARP neighbor entries for this MAC
-    let arp_output = run_cmd("ip", &["neigh", "show"]).await;
+    let arp_output = run_cmd(crate::IP_FULL, &["neigh", "show"]).await;
     for entry in parse_arp_output(&arp_output) {
         if entry.mac == mac {
-            let _ = tokio::process::Command::new("ip")
+            let _ = tokio::process::Command::new(crate::IP_FULL)
                 .args(["neigh", "del", &entry.ip, "dev", &entry.interface])
                 .invoke(ErrorKind::Network.into())
                 .await;
@@ -1263,7 +1263,7 @@ async fn verify_ipv6_neighbors(
     targets: Vec<(String, String)>,
 ) -> Option<std::collections::HashSet<String>> {
     futures::future::join_all(targets.iter().map(|(ip, iface)| {
-        tokio::process::Command::new("ip")
+        tokio::process::Command::new(crate::IP_FULL)
             .args([
                 "-6",
                 "neigh",
@@ -1283,7 +1283,7 @@ async fn verify_ipv6_neighbors(
 
     let deadline = Instant::now() + IPV6_PROBE_WAIT;
     loop {
-        let output = tokio::process::Command::new("ip")
+        let output = tokio::process::Command::new(crate::IP_FULL)
             .args(["-6", "neigh", "show"])
             .output()
             .await
@@ -1400,7 +1400,7 @@ pub(crate) fn learned_bridge<'a>(
 /// bridge, and its lease, never its reservation.
 pub(crate) async fn live_device_vlan(mac: &str, networks: &[ProfileNetwork]) -> Option<u16> {
     let (arp_output, fdb, leases) = tokio::join!(
-        run_cmd("ip", &["neigh", "show"]),
+        run_cmd(crate::IP_FULL, &["neigh", "show"]),
         get_bridge_fdb(),
         current_lease_ips(),
     );
@@ -1518,7 +1518,7 @@ pub(crate) async fn heard_vlans(
     };
     let (fdb, neighbors, leases) = tokio::join!(
         get_bridge_fdb(),
-        run_cmd("ip", &["-4", "neigh", "show"]),
+        run_cmd(crate::IP_FULL, &["-4", "neigh", "show"]),
         current_leases(),
     );
     let mut vlans = held(fdb);
@@ -1538,7 +1538,7 @@ pub(crate) async fn heard_vlans(
         let args = [
             "-4", "neigh", "change", &ip, "dev", &t.device, "nud", "probe",
         ];
-        let mut command = tokio::process::Command::new("ip");
+        let mut command = tokio::process::Command::new(crate::IP_FULL);
         command
             .args(args)
             .stdout(std::process::Stdio::null())
@@ -1748,7 +1748,7 @@ pub(crate) async fn prod_ipv6_neighbors() {
         let _ = child.wait().await;
     }
 
-    let known = parse_arp_output(&run_cmd("ip", &["-6", "neigh", "show"]).await);
+    let known = parse_arp_output(&run_cmd(crate::IP_FULL, &["-6", "neigh", "show"]).await);
     let contacts: Vec<_> = unknown_echo_repliers(&replies, &own_addrs, &known)
         .iter()
         .filter_map(|(addr, iface)| {
@@ -1774,7 +1774,7 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<Device>, Error> {
     // probing. UCI parsing has no dependency on any of these, so it runs in
     // parallel too.
     let (arp_output, wifi_result, uci_result, fdb_result) = tokio::join!(
-        run_cmd("ip", &["neigh", "show"]),
+        run_cmd(crate::IP_FULL, &["neigh", "show"]),
         get_wifi_clients(),
         async {
             let arena = Arena::new();

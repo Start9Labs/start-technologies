@@ -226,7 +226,7 @@ pub async fn run() {
 
     let mut backoff = 5u64;
     loop {
-        let mut child = match tokio::process::Command::new("ip")
+        let mut child = match tokio::process::Command::new(crate::IP_FULL)
             .args(["-6", "monitor", "neigh"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -332,7 +332,7 @@ async fn record_line(line: &str) -> bool {
 /// Scan `ip -6 neigh show` once, recording every entry. Returns true when any
 /// rule-relevant live set or election changed.
 async fn record_neigh_dump() -> bool {
-    let output = tokio::process::Command::new("ip")
+    let output = tokio::process::Command::new(crate::IP_FULL)
         .args(["-6", "neigh", "show"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())

@@ -829,7 +829,7 @@ pub async fn restart_network_services(interfaces: Vec<String>) {
     for (device, address) in targets {
         let expected = address.to_string();
         for _ in 0..30 {
-            if let Ok(out) = tokio::process::Command::new("ip")
+            if let Ok(out) = tokio::process::Command::new(crate::IP_FULL)
                 .args(["-4", "-o", "addr", "show", "dev", &device])
                 .invoke(ErrorKind::Network.into())
                 .await

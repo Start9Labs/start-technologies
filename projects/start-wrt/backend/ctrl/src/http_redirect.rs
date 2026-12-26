@@ -73,7 +73,7 @@ async fn refresh_stale_addrs() -> bool {
 
 async fn read_addrs() {
     // Must precede the WAN read.
-    let connected = tokio::process::Command::new("ip")
+    let connected = tokio::process::Command::new(crate::IP_FULL)
         .args(["-j", "-4", "addr", "show"])
         .invoke(ErrorKind::Network.into())
         .await

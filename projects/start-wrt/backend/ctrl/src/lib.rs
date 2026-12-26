@@ -80,6 +80,9 @@ use startos::middleware::auth::signature::SigningContext;
 use startos::sign::{AnySigningKey, Signer};
 use tokio::runtime::Runtime;
 
+/// iproute2's `ip`, which a BusyBox upgrade cannot repoint at its own applet.
+pub const IP_FULL: &str = "/usr/libexec/ip-full";
+
 /// Non-ambiguous character set for generated passwords.
 ///
 /// 68 chars: A-Z minus I,O (24) + a-z minus l (25) + 2-9 (8) + !@#$%^&*=+? (11)

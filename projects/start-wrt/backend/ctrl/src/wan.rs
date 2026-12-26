@@ -316,7 +316,7 @@ async fn get_wan_carrier(device: &str) -> bool {
 
 async fn get_default_mac(dev_name: &str) -> String {
     // Read the hardware MAC from the WAN device via ip link
-    let output = tokio::process::Command::new("ip")
+    let output = tokio::process::Command::new(crate::IP_FULL)
         .args(["link", "show", dev_name])
         .invoke(ErrorKind::Network.into())
         .await

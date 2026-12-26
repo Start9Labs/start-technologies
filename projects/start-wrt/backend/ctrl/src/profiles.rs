@@ -3222,7 +3222,7 @@ fn random_interface_name() -> String {
 async fn netdev_exists(name: &str) -> bool {
     // `ip link show <name>` exits non-zero with a "device not found" message
     // when no such device exists.
-    match tokio::process::Command::new("ip")
+    match tokio::process::Command::new(crate::IP_FULL)
         .arg("link")
         .arg("show")
         .arg(name)

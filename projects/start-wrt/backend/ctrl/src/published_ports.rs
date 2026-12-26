@@ -1757,7 +1757,7 @@ async fn resolve_device_info_for_macs(macs: HashSet<String>) -> HashMap<String, 
     }
 
     // Read ARP/neighbor table for dynamic IPs and interface names
-    let neigh_output = tokio::process::Command::new("ip")
+    let neigh_output = tokio::process::Command::new(crate::IP_FULL)
         .args(["neigh", "show"])
         .invoke(ErrorKind::Network.into())
         .await

@@ -419,7 +419,7 @@ impl PortControl {
     }
 
     async fn resolve_client(&self, peer: Ipv4Addr) -> Option<(Client, Standing)> {
-        let neigh = tokio::process::Command::new("ip")
+        let neigh = tokio::process::Command::new(crate::IP_FULL)
             .args(["neigh", "show"])
             .invoke(ErrorKind::Network.into())
             .await
@@ -461,7 +461,7 @@ impl PortControl {
                 return;
             }
         };
-        let neighbors = tokio::process::Command::new("ip")
+        let neighbors = tokio::process::Command::new(crate::IP_FULL)
             .args(["neigh", "show"])
             .invoke(ErrorKind::Network.into())
             .await
@@ -532,7 +532,7 @@ impl PortControl {
                 }
             }
         }
-        let out = tokio::process::Command::new("ip")
+        let out = tokio::process::Command::new(crate::IP_FULL)
             .args(["-j", "addr", "show"])
             .invoke(ErrorKind::Network.into())
             .await
