@@ -44,6 +44,8 @@ One SSID, multiple passwords. One router, multiple isolated networks. The profil
 1. On the **WAN / Internet** tab, configure Internet access:
    - **Outbound Routing** — Choose how traffic from this profile reaches the Internet. Select **Direct** for direct Internet access, or **VPN** to route all traffic through an outbound VPN. The VPN option cannot be selected if you have no enabled [Outbound VPN](outbound-vpn.md) clients; choosing VPN reveals a picker listing your enabled VPNs (a disabled VPN's tunnel is down, so routing a profile through it would cut that profile off).
 
+   - **Exempt the following subnets from being routed through the VPN** — Shown with VPN selected. When checked, each listed network is reached through the WAN instead of the tunnel, so devices on the profile can reach an upstream router, modem or server. When the WAN is on a private IPv4 network, that network is listed first. **Add subnet** adds another network, such as one behind the upstream router, and a listed network can be narrowed, for example to `192.168.8.1/32`. Only private IPv4 networks (`10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16`) qualify, and IPv6 unique local networks (`fc00::/7`) when the profile has IPv6. Traffic to an exempted network leaves outside the tunnel, so the [kill switch](outbound-vpn.md#ipv6-and-kill-switch) doesn't cover it.
+
    - **Access** — Controls Internet access for devices on this profile:
      - **All** — Unrestricted Internet access.
      - **None** — No Internet access. Devices can only reach LAN resources permitted by the LAN access setting.

@@ -2082,9 +2082,23 @@ struct Profile<ProfileId> {
     /// "system", "custom", "vpn", or "fallback" (a VPN-routed profile
     /// resolving through the tunnel with 1.1.1.1 and its IPv6 address)
     dns_source: String,
+    /// Private networks that a VPN-routed profile reaches through the WAN,
+    /// e.g. "192.168.8.0/24". Always present in responses.
+    #[serde(default)]
+    upstream_exemptions: Vec<String>,
 }
 // Response: Profile<ProfileId>
 ```
+
+`upstream_exemptions` accepts RFC 1918 IPv4 networks and IPv6 unique local
+networks (`fc00::/7`); a bare address is a single host. `profiles.create` and
+`profiles.set` store them normalized and deduplicated, and refuse any other
+network with `InvalidRequest`. While the profile routes through a VPN, each
+network gets an `ip rule` to the main table at priority 190, ahead of the
+profile's VPN table at 200, and a firewall rule accepting the profile's traffic
+to it in the `wan` zone. An IPv6 network is also masqueraded out the `wan` zone,
+because the upstream network can't route back to the profile's ULA. A profile
+routed directly keeps its exemptions without applying them.
 
 `lan_access` returns the stored mode (`startwrt.<profile>.lan_access` and
 `lan_access_list`); the profile-to-profile forwardings in `firewall` are derived

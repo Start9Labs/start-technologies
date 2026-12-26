@@ -270,6 +270,8 @@ Cuando el acceso LAN está configurado como «Lista blanca», activar esta opci�
 
 Elige cómo alcanza internet el tráfico de este perfil. Selecciona «Directo» para acceso normal a internet, o «VPN» para enrutar todo el tráfico del perfil a través de uno de tus clientes VPN.
 
+Con «VPN» seleccionado, **Excluir las siguientes subredes del enrutamiento a través de la VPN** permite que los dispositivos de este perfil alcancen redes privadas a través de la WAN en lugar del túnel, como el router de origen, un módem o un servidor de la red de origen. Cuando la WAN está en una red IPv4 privada, esa red aparece primero en la lista. **Añadir subred** añade otra red, como una detrás del router de origen, y puedes reducir una red de la lista, por ejemplo a la dirección única 192.168.8.1/32. Solo se pueden excluir redes IPv4 privadas (10.0.0.0/8, 172.16.0.0/12 y 192.168.0.0/16) y, cuando el perfil tiene IPv6, redes IPv6 locales únicas (fc00::/7). El tráfico hacia una red excluida sale fuera del túnel, así que el kill switch de la VPN no lo cubre.
+
 ### Acceso WAN
 
 Si los dispositivos de este perfil tienen acceso a internet. Usa «Lista blanca» o «Lista negra» para restringir el acceso a direcciones IP o rangos CIDR específicos, o «Ninguno» para bloquear internet por completo.

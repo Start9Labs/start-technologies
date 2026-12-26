@@ -629,4 +629,8 @@ export default {
   679: 'Der Router hat die Änderungen nicht vollständig angewendet. Prüfen Sie sie erneut und bestätigen Sie dann.',
   680: 'Kein WLAN-Funkmodul erkannt',
   716: 'Dieses Subnetz wird bereits vom vorgelagerten WAN-Netz verwendet',
+  717: 'Folgende Subnetze nicht über das VPN leiten',
+  718: 'Subnetz hinzufügen',
+  719: 'Geben Sie ein privates IPv4-Netz ein, etwa 192.168.8.0/24',
+  720: 'Geben Sie ein privates IPv4-Netz oder ein lokal eindeutiges IPv6-Netz ein, etwa fd00::/64',
 } satisfies i18n

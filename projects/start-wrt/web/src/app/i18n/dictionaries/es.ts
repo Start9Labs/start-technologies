@@ -629,4 +629,8 @@ export default {
   679: 'El router no terminó de aplicar los cambios. Revíselos de nuevo y luego confirme.',
   680: 'No se detectó ninguna radio Wi-Fi',
   716: 'Esta subred ya está en uso por la red WAN de origen',
+  717: 'Excluir las siguientes subredes del enrutamiento a través de la VPN',
+  718: 'Añadir subred',
+  719: 'Introduce una red IPv4 privada, como 192.168.8.0/24',
+  720: 'Introduce una red IPv4 privada o una red IPv6 local única, como fd00::/64',
 } satisfies i18n

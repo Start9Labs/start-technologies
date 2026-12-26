@@ -634,4 +634,8 @@ export const ENGLISH: Record<string, number> = {
   'The router did not finish applying the changes. Review them again, then confirm.': 679,
   'No Wi-Fi radio detected': 680,
   'This subnet is already in use by the upstream WAN network': 716,
+  'Exempt the following subnets from being routed through the VPN': 717,
+  'Add subnet': 718,
+  'Enter a private IPv4 network, such as 192.168.8.0/24': 719,
+  'Enter a private IPv4 network or an IPv6 unique local network, such as fd00::/64': 720,
 }
