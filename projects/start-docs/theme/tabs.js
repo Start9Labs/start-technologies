@@ -1,8 +1,6 @@
 /**
- * Whether `container` directly owns a tab with the given name.
- *
- * Scoped to `:scope > .mdbook-tabs > .mdbook-tab` so a *nested* tabs container
- * (e.g. `{{#tabs}}` inside a tab's content) doesn't count toward its parent.
+ * Whether `container` directly owns a tab with the given name, ignoring tabs
+ * of nested containers.
  *
  * @param {Element} container
  * @param {string} name
@@ -20,12 +18,8 @@ const containerOwnsTab = (container, name) => {
 }
 
 /**
- * Switch `container` to the tab named `name`.
- *
- * No-op (returns false) if the container has no such tab. This is important for
- * `global` tab groups: a selection made on another page where the group has a
- * different set of tabs must NOT blank this block or activate the wrong tab —
- * instead we leave the pre-rendered first tab (or current selection) intact.
+ * Switch `container` to the tab named `name`. A container without that tab
+ * keeps its current tab.
  *
  * @param {Element} container
  * @param {string} name
@@ -56,33 +50,55 @@ const changeTab = (container, name) => {
 }
 
 /**
- * Update URL query params to reflect current tab selections.
- * Only includes params for tab globals present on the page.
+ * The `platform` tab label of the reader's operating system, or null.
+ *
+ * @returns {string | null}
  */
-const updateTabUrlParams = () => {
+const detectPlatform = () => {
+  const ua = navigator.userAgent
+  const hint = navigator.userAgentData?.platform ?? ''
+  if (/iPhone|iPad|iPod/.test(ua)) return 'iOS'
+  if (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) return 'iOS'
+  if (/Android/.test(ua) || hint === 'Android') return 'Android'
+  if (/CrOS/.test(ua) || hint === 'Chrome OS') return 'ChromeOS'
+  if (/Windows/.test(ua) || hint === 'Windows') return 'Windows'
+  if (/Macintosh|Mac OS X/.test(ua) || hint === 'macOS') return 'Mac'
+  if (/Linux|X11/.test(ua) || hint === 'Linux') return 'Linux'
+  return null
+}
+
+/**
+ * Switch `container` to the tab whose label names `platform`, alone or as one
+ * part of a combined label such as `Android / Graphene`.
+ *
+ * @param {Element} container
+ * @param {string} platform
+ */
+const changeToPlatform = (container, platform) => {
+  for (const tab of container.querySelectorAll(
+    ':scope > .mdbook-tabs > .mdbook-tab',
+  )) {
+    const name = tab instanceof HTMLElement ? tab.dataset.tabname : undefined
+    if (name && name.split(' / ').includes(platform)) {
+      changeTab(container, name)
+      return
+    }
+  }
+}
+
+/**
+ * Set the URL query param of the tab group `global` to the tab `name`.
+ *
+ * @param {string} global
+ * @param {string} name
+ */
+const setTabUrlParam = (global, name) => {
   const params = new URLSearchParams(window.location.search)
-  const seen = new Set()
-
-  document
-    .querySelectorAll('.mdbook-tabs-container[data-tabglobal]')
-    .forEach(container => {
-      const global = container.dataset.tabglobal
-      if (!global || seen.has(global)) return
-      seen.add(global)
-
-      const active = container.querySelector(
-        ':scope > .mdbook-tabs > .mdbook-tab.active',
-      )
-      if (active && active.dataset.tabname) {
-        params.set(global, active.dataset.tabname)
-      }
-    })
-
-  const search = params.toString() ? '?' + params.toString() : ''
+  params.set(global, name)
   history.replaceState(
     null,
     '',
-    window.location.pathname + search + window.location.hash,
+    window.location.pathname + '?' + params.toString() + window.location.hash,
   )
 }
 
@@ -111,50 +127,27 @@ document.addEventListener('DOMContentLoaded', () => {
         )) {
           changeTab(globalContainer, name)
         }
-      }
 
-      updateTabUrlParams()
+        setTabUrlParam(global, name)
+      }
     })
   }
 
-  const containers = document.querySelectorAll(
+  const params = new URLSearchParams(window.location.search)
+  const platform = detectPlatform()
+
+  for (const container of document.querySelectorAll(
     '.mdbook-tabs-container[data-tabglobal]',
-  )
-
-  // Phase 1: restore from localStorage. changeTab() ignores containers that
-  // don't own the stored tab, so a selection made on another page (where the
-  // group has different tabs) won't blank or mis-select this one.
-  for (const container of containers) {
-    const name = localStorage.getItem(
-      `mdbook-tabs-${container.dataset.tabglobal}`,
-    )
-    if (name) {
-      changeTab(container, name)
-    }
-  }
-
-  // Phase 2: URL params override localStorage (used by deep links such as
-  // `/start-os/trust-ca.html?platform=Mac`). Only persist a param that
-  // actually applied to at least one container on this page.
-  for (const [key, value] of new URLSearchParams(window.location.search)) {
-    if (!/^[\w-]+$/.test(key)) {
+  )) {
+    const global = container.dataset.tabglobal
+    const key = `mdbook-tabs-${global}`
+    const linked = params.get(global)
+    if (linked && changeTab(container, linked)) {
+      localStorage.setItem(key, linked)
       continue
     }
-    let applied = false
-    for (const container of document.querySelectorAll(
-      `.mdbook-tabs-container[data-tabglobal="${key}"]`,
-    )) {
-      if (changeTab(container, value)) {
-        applied = true
-      }
-    }
-    if (applied) {
-      localStorage.setItem(`mdbook-tabs-${key}`, value)
-    }
-  }
-
-  // Phase 3: reflect the resolved state back into the URL.
-  if (document.querySelector('.mdbook-tabs-container[data-tabglobal]')) {
-    updateTabUrlParams()
+    const stored = localStorage.getItem(key)
+    if (stored && changeTab(container, stored)) continue
+    if (global === 'platform' && platform) changeToPlatform(container, platform)
   }
 })
