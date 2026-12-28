@@ -456,7 +456,7 @@ async fn retire_gateway(interface: &str, withdrawn: bool) -> Result<(), Error> {
 }
 
 /// Explicitly brings up an enabled tunnel, overriding an earlier `ifdown`.
-pub(crate) async fn restart_wireguard_interface(interface_name: &str) -> Result<(), Error> {
+async fn restart_wireguard_interface(interface_name: &str) -> Result<(), Error> {
     // ifdown may fail if interface isn't up yet — that's fine
     let _ =
         crate::run_quiet_async(tokio::process::Command::new("ifdown").arg(interface_name)).await;
@@ -478,7 +478,21 @@ pub(crate) async fn restart_wireguard_interface(interface_name: &str) -> Result<
     Ok(())
 }
 
-// === Input Validation ===
+/// Restores enabled VPNs only when the renumbered gateways are guarded.
+pub(crate) async fn resume_renumbered(interfaces: Vec<String>) {
+    if interfaces.is_empty() {
+        return;
+    }
+    if let Err(e) = crate::gateway_guard::require_live().await {
+        tracing::error!("Renumbered VPNs left down: {e}");
+        return;
+    }
+    for vpn in interfaces {
+        if let Err(e) = restart_wireguard_interface(&vpn).await {
+            tracing::error!("Could not restore renumbered VPN {vpn}: {e}");
+        }
+    }
+}
 
 /// Validate that an endpoint string is safe for use in UCI config and WireGuard client configs.
 /// Rejects empty strings, newlines, and whitespace to prevent config injection.

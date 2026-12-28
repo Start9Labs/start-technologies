@@ -2458,11 +2458,10 @@ pub(crate) fn reload_firewall() {
     tokio::spawn(reload_firewall_logged());
 }
 
-pub(crate) async fn reload_firewall_logged() -> bool {
-    reload_firewall_wait()
-        .await
-        .inspect_err(|e| tracing::error!("Failed to activate firewall changes: {e}"))
-        .is_ok()
+pub(crate) async fn reload_firewall_logged() {
+    if let Err(e) = reload_firewall_wait().await {
+        tracing::error!("Failed to activate firewall changes: {e}");
+    }
 }
 
 /// Preserves live rules through a rejected nft transaction.
