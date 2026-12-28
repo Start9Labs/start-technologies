@@ -189,9 +189,8 @@ impl Migration {
             | Migration::StoreVpnClientMtus
             | Migration::RouteVpnChainsByParent
             | Migration::ScopeIpv6Names
-            | Migration::RemoveOrphanedProfileRouting
-            | Migration::RestrictProfileRouterAccess => false,
-            Migration::AdminProfileOnLanVlan => true,
+            | Migration::RemoveOrphanedProfileRouting => false,
+            Migration::AdminProfileOnLanVlan | Migration::RestrictProfileRouterAccess => true,
         }
     }
 
@@ -783,6 +782,14 @@ async fn remove_orphaned_profile_routing(root: &Path) -> Result<(), Error> {
 
 async fn restrict_profile_router_access(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
+    // The daemon restricts a live router once Admin has a working way in.
+    if crate::adopt::package_install_under(root) {
+        let mut cfgs = parse_all(uci_root(root), &arena, &["startwrt"]).await?;
+        if crate::admin_access::await_cutover(&mut cfgs["startwrt"])? {
+            dump_all(uci_root(root), cfgs).await?;
+        }
+        return Ok(());
+    }
     let mut cfgs = parse_all(uci_root(root), &arena, crate::admin_access::CONFIGS).await?;
     if crate::admin_access::restrict_or_await(&mut cfgs)? {
         cfgs.remove("network");
@@ -1311,6 +1318,45 @@ config interface 'lan'
         assert_eq!(record(&dir), current());
         assert_eq!(wan_ipv6(&dir), None);
         assert!(!Migration::PppoeWanIpv6.on_package_installs());
+    }
+
+    #[tokio::test]
+    async fn a_live_package_install_awaits_the_cutover_to_admin_only_management() {
+        for (image, zones_accepting) in [(false, 2), (true, 1)] {
+            let dir = router(Some(&pending(Migration::RestrictProfileRouterAccess)), true);
+            crate::adopt::stage_package(dir.path());
+            if image {
+                crate::adopt::stage_image(dir.path());
+            }
+            write(&dir, "etc/config/network", ADMIN_PORT_NETWORK);
+            write(&dir, "etc/config/firewall", LEGACY_PROFILE_ZONES);
+            write(
+                &dir,
+                "etc/config/startwrt",
+                "config install 'install'\n\toption mode 'apk'\n\toption adopted '1'\n\n\
+                 config profile 'lan'\n\toption fullname 'Admin'\n\toption interface 'lan'\n\toption vlan_tag '1'\n\n\
+                 config profile 'guest'\n\toption fullname 'Guest'\n\toption interface 'guest'\n\toption vlan_tag '101'\n",
+            );
+            run(dir.path()).await.unwrap();
+            assert_eq!(record(&dir), current());
+            let firewall = read(&dir, "etc/config/firewall");
+            assert_eq!(
+                firewall.matches("option input 'ACCEPT'").count(),
+                zones_accepting
+            );
+            let awaits = || {
+                let arena = Arena::new();
+                let startwrt = read(&dir, "etc/config/startwrt");
+                let startwrt = uciedit::Config::parse_str(&arena, &startwrt).unwrap();
+                crate::admin_access::awaits_admin(&startwrt)
+            };
+            assert_eq!(awaits(), !image);
+
+            crate::admin_access::settle(&uci_root(dir.path()), false).await;
+            let firewall = read(&dir, "etc/config/firewall");
+            assert_eq!(firewall.matches("option input 'ACCEPT'").count(), 1);
+            assert!(!awaits());
+        }
     }
 
     #[tokio::test]

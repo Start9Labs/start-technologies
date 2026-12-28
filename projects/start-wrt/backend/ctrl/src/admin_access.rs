@@ -72,14 +72,18 @@ pub(crate) fn restrict_or_await(cfgs: &mut Configs) -> Result<bool, Error> {
 
 /// Whether anything changed. Reads every config in [`CONFIGS`] but `firewall`.
 pub(crate) fn await_unless_assigned(cfgs: &mut Configs) -> Result<bool, Error> {
-    if has_direct_admin(cfgs)? || awaits_admin(&cfgs["startwrt"]) {
+    if has_direct_admin(cfgs)? {
         return Ok(false);
     }
-    upsert_named(
-        &mut cfgs["startwrt"],
-        SECTION,
-        &UciRouterAccess { awaits_admin: true },
-    )?;
+    await_cutover(&mut cfgs["startwrt"])
+}
+
+/// Leaves the restriction to [`settle`]. Whether anything changed.
+pub(crate) fn await_cutover(startwrt: &mut Config<'_>) -> Result<bool, Error> {
+    if awaits_admin(startwrt) {
+        return Ok(false);
+    }
+    upsert_named(startwrt, SECTION, &UciRouterAccess { awaits_admin: true })?;
     Ok(true)
 }
 
