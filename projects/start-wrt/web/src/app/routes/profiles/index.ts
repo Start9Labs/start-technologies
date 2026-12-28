@@ -304,9 +304,7 @@ class Profiles {
     const vpnSubnets = vpnServers.flatMap(s =>
       s.peer_subnet ? [thirdOctet(s.peer_subnet)] : [],
     )
-    const vpnServer = vpnServers.find(
-      s => s.profile === profile?.interface,
-    )
+    const vpnServer = vpnServers.find(s => s.profile === profile?.interface)
     const vpns = this.outboundService.data() || []
     // A disabled VPN's tunnel never comes up, so routing a profile through it
     // would blackhole the profile — only offer the enabled ones (the backend
