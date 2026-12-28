@@ -8,9 +8,11 @@ When you use a Bitcoin wallet without your own node, you are trusting someone el
 
 Running your own Bitcoin node means your wallet talks directly to the Bitcoin network through your own verified copy of the blockchain. No one can see your addresses, censor your transactions, or lie to you about your balance. It is the difference between trusting and verifying.
 
-StartOS makes this practical. Install a Bitcoin node from the StartOS Marketplace and it handles the configuration, networking, and storage — no command line required. Add an Electrum server (such as Fulcrum) and most wallets can connect to your node with a single address. Add LND or Core Lightning and you have a full Lightning node for instant, low-fee payments.
+StartOS makes this practical. Install a Bitcoin node from the StartOS Marketplace and it handles the configuration, networking, and storage — no command line required. Add an Electrum server (such as Fulcrum) and most wallets can connect to your node with a single address. Add LND or Core Lightning and you have a full Lightning node for instant, low-fee payments. Add Bitcoin Observatory and you can watch your node work.
 
 ## What's in This Guide
+
+- **[Bitcoin Observatory](bitcoin-observatory.md)** — A live dashboard and 3D picture of your own node: its peers, its mempool, the network it knows and the whole chain it holds.
 
 - **[Archival vs Pruned Nodes](archival-vs-pruned.md)** — The trade-offs between archival and pruned nodes, and how StartOS makes pruned nodes work seamlessly with multiple downstream services.
 
