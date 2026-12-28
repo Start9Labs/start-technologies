@@ -19,9 +19,3 @@ A binding gated with `proxy.auth` challenges every client on every address, the 
 4. Raise the dependency's `versionRange` to its first release that publishes the key, and guard the mount against an older one (see [Reaching a Dependency](dependencies.md#reaching-a-dependency)).
 
 **Reference:** [Authenticating at the Proxy](interfaces.md#authenticating-at-the-proxy) · [Admitting dependent services](interfaces.md#admitting-dependent-services) · [Reaching a gated dependency](service-to-service.md#reaching-a-gated-dependency) · [Mount Volumes from Another Service](recipe-mount-dependency.md)
-
-## Examples
-
-The gated service: [llama-cpp](https://github.com/Start9Labs/llama-cpp-startos) — `startos/interfaces.ts` (Basic-gated Web UI host, Bearer-gated API host on the same port), `startos/init/initializeService.ts`, `startos/fileModels/credentials.json.ts`, `startos/actions/apiKey.ts`. [vllm](https://github.com/Start9Labs/vllm-startos) publishes its key the same way.
-
-A dependent: [DeepSeek Harness](https://github.com/Start9-Community/DeepseekHarnessStart9) — `startos/backends.ts` (`resolveBaseUrl`, `readPublicApiKey`).
