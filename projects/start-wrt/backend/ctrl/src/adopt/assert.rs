@@ -289,11 +289,7 @@ fn on_bridge(device: &str, bridges: &[String]) -> bool {
 }
 
 fn is_bridge_device(device: &str, bridge: &str) -> bool {
-    device == bridge
-        || device
-            .strip_prefix(bridge)
-            .and_then(|rest| rest.strip_prefix('.'))
-            .is_some_and(|vid| vid.parse::<u16>().is_ok())
+    device == bridge || crate::ethernet::bridge_vlan(device, bridge).is_some()
 }
 
 /// The interface meant as the LAN; `None` when ambiguous.

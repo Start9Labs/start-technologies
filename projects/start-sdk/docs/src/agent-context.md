@@ -45,15 +45,14 @@ If `start-technologies/` is a **symlink** to a checkout maintained outside this 
 
 The guide has two layers:
 
-- **Recipes** — intent-driven pages: _what_ to do and _which_ constructs to combine. **Start here.** Each recipe names the SDK APIs and files involved and links to the reference pages and to real packages.
+- **Recipes** — intent-driven pages: _what_ to do and _which_ constructs to combine. **Start here.** Each recipe names the SDK APIs and files involved and links to the reference pages.
 - **Reference** — concept pages documenting each SDK construct in depth with code examples.
 
 Workflow for any objective:
 
 1. **Find the recipe.** Open the intent index: `start-technologies/projects/start-sdk/docs/src/recipes.md`.
 2. **Follow its reference links** for API details and code examples.
-3. **Follow its package links** — read the specific files it names in a real package (`startos/main.ts`, `startos/actions/`, …) for working production code.
-4. **Read only what the objective needs.**
+3. **Read only what the objective needs.**
 
 Read pages from your local checkout (`start-technologies/projects/start-sdk/docs/src/<page>.md`). Only if `start-technologies/` is missing, fall back to the web (`https://docs.start9.com/packaging/<page>.html`).
 
@@ -95,7 +94,7 @@ Read pages from your local checkout (`start-technologies/projects/start-sdk/docs
 
 `start-technologies/` is a checkout of the whole Start9 monorepo, so beyond the guide you already have the **SDK source** (`start-technologies/projects/start-sdk/lib`) and the **StartOS source** (`start-technologies/projects/start-os`, plus the shared core in `start-technologies/shared-libs/`) on disk. Nothing to fetch.
 
-Reach for them **only when the recipes, reference pages, real packages, and the installed SDK types (`node_modules/@start9labs/start-sdk`) don't answer the question** — e.g. to confirm exactly what an SDK call does, or how an OS effect behaves. Open one file to settle one question; don't browse the monorepo to "understand the system."
+Reach for them **only when the recipes, reference pages, and the installed SDK types (`node_modules/@start9labs/start-sdk`) don't answer the question** — e.g. to confirm exactly what an SDK call does, or how an OS effect behaves. Open one file to settle one question; don't browse the monorepo to "understand the system."
 
 If what you find there is a bug, say so. You are standing in a git repo you can open a pull request against — branch from `origin/master`, not from the `live-docs` checkout, and switch back to `live-docs` when you're done.
 
@@ -115,8 +114,8 @@ Understand these before writing any code (full detail on the pages above):
 ## Golden rules
 
 - **Start from intent, not from API.** Find the recipe before diving into reference pages.
-- **Code lives in reference pages and packages, not recipes.** Recipes describe the pattern; reference pages have the API; real packages have production implementations.
-- **Match existing patterns — but a neighbouring package is not the authority.** Read a package's code before introducing a new pattern. Then check it against the recipe: the fleet is mid-migration, so the package you happened to grep may itself be non-conformant. "It matches the package next door" is not a quality bar. A recipe and its named reference implementation outrank a package you found by searching.
+- **Recipes describe the pattern; reference pages have the API and the code.** A recipe carries code only where no reference page covers it.
+- **Build from the guide, not from another package.** The guide names no package to copy, on purpose: packages change without the guide knowing, and the fleet is mid-migration, so one you happen to grep may be non-conformant. "It matches the package next door" is not a quality bar. In a package that already exists, follow its own structure, and check any pattern you extend against the recipe.
 - **The package repo is not a fork of the application.** Take the application from a published image, a git submodule, or a Start9-built image — never by copying upstream's source in and merging releases into it. Carrying a patch upstream hasn't taken uses the submodule plus `patches/`, not a fork. (`project-structure.md`)
 - **The root `LICENSE` is the wrapped application's license and nothing else.** Replace whatever notice the template or an earlier release carried with upstream's; don't keep or append a separate notice for the packaging code. (`project-structure.md` § LICENSE)
 
@@ -129,11 +128,12 @@ The full rules are in `start-technologies/projects/start-sdk/docs/src/workflow.m
 - **Compiling is not working.** A green `tsc` and a clean `s9pk pack` prove the code builds, not that the service runs. Before reporting a feature done, exercise it against a running service (install, log in, write data, restart). To look inside one, `start-cli package attach <id> -n <subcontainer-name> -- <cmd>` — `-n` takes the subcontainer's name, while `-s` takes its internal Guid and fails on a name (`workflow.md`). State what you verified and what you didn't — never imply a feature works when you only compiled it.
 - **Don't fabricate; verify or flag.** Never ship an invented icon/logo, a config format you didn't confirm, or placeholder facts in the README. Fetch the real thing, or leave it and say plainly that the gap is still there.
 - **Fix what you find; file only what needs deciding.** A defect you spot with the package already open is a fix in the branch you are on, related to your task or not — you have the context to be sure and the next person won't. File **a GitHub issue on the package repo** when the call isn't yours: cause unpinned, two defensible fixes, or too large to ride along. Never both — the issue or the PR body, not the finding written out twice. Going the other way, an open issue is a report, not a queue: implement one when asked or when it is labelled `Approved`, then `Closes #<n>`. Don't create a `TODO.md`/`NOTES.md`/`PLAN.md` in place of any of this — a notes file is invisible to whoever can act on it and stale the moment the session ends. (`workflow.md`)
-- **Search before declaring impossible.** Before working around a limitation, grep the SDK types (`node_modules/@start9labs/start-sdk/**/*.d.ts`) and existing packages. "The SDK can't do X" is a claim to verify in the types, not a conclusion from the docs (this is how `runAsInit` is found).
+- **Search before declaring impossible.** Before working around a limitation, grep the SDK types (`node_modules/@start9labs/start-sdk/**/*.d.ts`). "The SDK can't do X" is a claim to verify in the types, not a conclusion from the docs (this is how `runAsInit` is found).
 - **Refer to a multi-flavor dependency generically.** In user-facing text `bitcoind` is **Bitcoin** — never Bitcoin Core or Bitcoin Knots. (`dependencies.md`)
 - **Keep `README.md` and `instructions.md` in sync.** `README.md` is the package's technical reference — how it works, what its actions do, how to diagnose it — and the only technical file an AI support or administering agent reads; `instructions.md` is the user's guide to the service as it is now — never a record of what changed, which belongs in `releaseNotes`. Update each in the same change as the code that makes it wrong. Content rules: `writing-readmes.md`, `writing-instructions.md`.
 - **A package's `AGENTS.md` restates nothing `README.md` or `instructions.md` says.** Its one reader has both, so it carries only what has no home in them: repo mechanics, a change that looks right and is not (the imperative plus the one clause that says why), extension points, naming traps, and build or test invocations particular to the repo. A fact the README already states does not become a rule by being repeated here. Most packages need one to four bullets; a simple one needs none. (`project-structure.md` § AGENTS.md and CLAUDE.md)
 - **Iterate with a dirty tree; commit once.** The `-modified` pack-hash suffix is informational — don't commit between test attempts. One clean commit when the package works, after `make format`: PR CI rejects unformatted `startos/`. `git reset --soft HEAD~N` collapses accumulated fixups.
+- **Open a package PR against the base branch, never `next`.** Start9's update bot owns `next` and resets it, so work merged there can be lost. Only `syncNext.yml`'s own `sync-next/<base>` PR targets it. (`maintaining-a-package.md` § `next`, the long-lived iteration branch)
 - **Squash a feature branch's PR; give a long-lived branch's PR a merge commit.** `next`, a release line and a `sync-next/<base>` branch take `gh pr merge --merge`, or the next sync conflicts with commits the base already holds in squashed form. (`maintaining-a-package.md` § Merge a long-lived branch with a merge commit, never a squash)
 - **Bump to the latest SDK before opening a PR.** Check `npm view @start9labs/start-sdk version` against the pin; if newer, bump and re-verify before you push. (`publishing.md` § Pre-Publish Checklist, `maintaining-a-package.md` § Bumping the SDK)
 - **Give every PR body agent metadata for each agent that wrote part of the change: three lines of their own, `harness: <harness>`, `model: <model id>`, `effort: <level>`** (`harness: claude-code`, `model: claude-opus-5-5`, `effort: high`). `model` is the exact ID your harness reports and `effort` the reasoning effort it ran at, as the harness names it. Repeat the three lines for each further agent, and update them when a later push comes from a different one. Start9 picks the AI reviewer from them. (`publishing.md` § The Pipeline)

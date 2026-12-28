@@ -396,6 +396,11 @@ pub struct Configs<'a> {
 }
 
 impl<'a> Configs<'a> {
+    /// Adds parsed configs, replacing entries with the same name.
+    pub fn extend(&mut self, configs: Self) {
+        self.map.extend(configs.map);
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Config<'a>)> {
         self.map.iter().map(|(k, v)| (k.as_str(), v))
     }
