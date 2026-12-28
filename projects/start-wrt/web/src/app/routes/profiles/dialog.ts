@@ -452,10 +452,12 @@ class AddProfile {
         Validators.min(0),
         Validators.max(254),
         (control: AbstractControl): ValidationErrors | null => {
+          if (control.value === this.existingSubnet) return null
+          if (this.context.data.hasStaticIpsInSubnet) {
+            return { subnetLocked: true }
+          }
           const conflict = this.takenSubnets.get(control.value)
-          return conflict && control.value !== this.existingSubnet
-            ? { [conflict]: true }
-            : null
+          return conflict ? { [conflict]: true } : null
         },
       ],
     ],
@@ -508,16 +510,6 @@ class AddProfile {
   )
 
   constructor() {
-    // Lock the subnet if devices in it have static IP reservations
-    if (this.context.data.hasStaticIpsInSubnet) {
-      this.form.controls.subnet.addValidators(control =>
-        control.value === this.nextAvailableSubnet()
-          ? null
-          : { subnetLocked: true },
-      )
-      this.form.controls.subnet.updateValueAndValidity()
-    }
-
     // Update dns field validators when DNS mode changes
     effect(() => {
       const useCustom = this.dnsMode() === 'custom'
