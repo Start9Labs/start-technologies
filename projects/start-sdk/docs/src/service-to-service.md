@@ -31,31 +31,31 @@ const rpcAddr = await sdk.host
     packageId: 'bitcoind',
     hostId: rpcHostId,
     internalPort: rpcInternalPort,
-    ssl: false, // bitcoind's RPC publishes a plaintext *and* a TLS address
+    ssl: false, // for a binding that publishes a plaintext *and* a TLS address
   })
   .const()
 ```
 
 Three things make this correct, and each matters:
 
-1. **Read the binding's bridge address, keyed by the dependency's internal port — never `net.assignedPort` or `net.assignedSslPort`.** Those two fields are raw metadata, and _which_ of them is populated depends on how the dependency bound the port. `assignedSslPort` carries a port that speaks TLS — whether StartOS terminates it or the container serves its own certificate — and `assignedPort` a plaintext one, so a binding with `addSsl` and `secure.ssl` carries only `assignedSslPort` while an `http`/`ws` binding carries both. So a caller reading either field directly is asserting whether its dependency's port speaks TLS — and silently resolves `null` the day that changes. This is not hypothetical: it is exactly what broke every LND dependent when LND moved REST behind the OS proxy.
+1. **Read the binding's bridge address, keyed by the dependency's internal port — never `net.assignedPort` or `net.assignedSslPort`.** Those two fields are raw metadata, and _which_ of them is populated depends on how the dependency bound the port. `assignedSslPort` carries a port that speaks TLS — whether StartOS terminates it or the container serves its own certificate — and `assignedPort` a plaintext one, so a binding with `addSsl` and `secure.ssl` carries only `assignedSslPort` while an `http`/`ws` binding carries both. So a caller reading either field directly is asserting whether its dependency's port speaks TLS — and silently resolves `null` the day that changes. A dependency that moves a port behind the OS proxy changes it without touching anything else.
 
-   `getBridgeAddress` keys off the binding rather than an exported interface, so it also resolves **bridge-only bindings** — tor's SOCKS proxy resolves through it — and it narrows reactivity to that one address, so `.const()` is unaffected by the box's LAN IP changing or a Tor/clearnet address being added. Don't hand-roll it by matching `metadata.gateway === 'lxcbr0'`.
+   `getBridgeAddress` keys off the binding rather than an exported interface, so it also resolves **bridge-only bindings**, and it narrows reactivity to that one address, so `.const()` is unaffected by the box's LAN IP changing or a Tor/clearnet address being added. Don't hand-roll it by matching `metadata.gateway === 'lxcbr0'`.
 
-   `rpcHostId` and `rpcInternalPort` are imported from the dependency's package (`bitcoin-core-startos/startos/utils`), not hardcoded — the internal port and host id are the stable contract.
+   `rpcHostId` and `rpcInternalPort` are imported from the dependency's package (`<dependency>-startos/startos/utils`), not hardcoded — the internal port and host id are the stable contract.
 
-   **On `ssl`:** most bindings publish one bridge address and need no discriminator. A binding that uses `protocol: 'http'`/`'ws'`, or `secure: null` with `addSsl`, publishes **two** — bitcoind's RPC is reachable at both `startos.internal:8332` (plaintext) and `startos.internal:54404` (TLS-terminated). Only there does filtering on `ssl` matter; adding it elsewhere selects nothing and re-introduces the very assumption this rule removes.
+   **On `ssl`:** most bindings publish one bridge address and need no discriminator. A binding that uses `protocol: 'http'`/`'ws'`, or `secure: null` with `addSsl`, publishes **two**: a plaintext one and a TLS-terminated one, on different ports. Only there does filtering on `ssl` matter; adding it elsewhere selects nothing and re-introduces the very assumption this rule removes.
 
 2. **`.const()` on a minimal mapped value.** `.const()` re-runs `main` only when the **mapped** value changes, not on every churn of the dependency's host record. Because the mapped value is just the address string, the restart behavior is exactly what you want:
 
-   | Event                                         | Restarts your service?                        |
-   | --------------------------------------------- | --------------------------------------------- |
-   | Dependency updated                            | **No** — its assigned port survives an update |
-   | Dependency installed _after_ yours            | Once, to heal onto the now-resolvable address |
-   | Dependency uninstalled                        | Once, to reconfigure to the absent state      |
-   | Dependency reinstalled, same port             | Once, from the absent state                   |
-   | Dependency reinstalled, new port              | Once, to heal                                 |
-   | Conditional binding appears (e.g. LND unlock) | Once, then stable across lock/unlock          |
+   | Event                                            | Restarts your service?                        |
+   | ------------------------------------------------ | --------------------------------------------- |
+   | Dependency updated                               | **No** — its assigned port survives an update |
+   | Dependency installed _after_ yours               | Once, to heal onto the now-resolvable address |
+   | Dependency uninstalled                           | Once, to reconfigure to the absent state      |
+   | Dependency reinstalled, same port                | Once, from the absent state                   |
+   | Dependency reinstalled, new port                 | Once, to heal                                 |
+   | Conditional binding appears (e.g. wallet unlock) | Once, then stable across lock/unlock          |
 
    Do **not** use `.once()` (it snapshots `null` forever if the dependency isn't installed yet — your service never heals when the user installs the dependency second) or `.waitFor()` (it blocks `main` before any daemon or health check exists, leaving the service stuck "starting" with no signal). `.const()` on the minimal value is the only option that both avoids needless restarts and self-heals.
 
@@ -72,11 +72,11 @@ When a dependency [retires](interfaces.md#retiring-a-host-or-binding) the host o
 A binding with [`proxy.auth`](interfaces.md#authenticating-at-the-proxy) challenges its bridge address like any other, so dialing it without a credential gets `401`. A dependency that [admits dependents](interfaces.md#admitting-dependent-services) publishes a key at `credentials.json` → `apiKey` on its `public` volume and exports the id of the host that accepts it. Resolve **that** host, not the browser one:
 
 ```typescript
-import { apiKeyHostId, apiPort } from 'llama-cpp-startos/startos/utils'
+import { apiKeyHostId, apiPort } from 'my-dependency-startos/startos/utils'
 
 const addr = await sdk.host
   .getBridgeAddress(effects, {
-    packageId: 'llama-cpp',
+    packageId: 'my-dependency',
     hostId: apiKeyHostId,
     internalPort: apiPort,
     ssl: false,
@@ -87,12 +87,12 @@ const addr = await sdk.host
 When only your daemon needs the key and the app can read it from a file, [mount the volume into the subcontainer](recipe-mount-dependency.md) and point the app at it. When your package code needs the value — for an env var or an `Authorization` header — mount it into your own JS container and read it with a file model. Track the bridge address across `main` runs: an uninstall invalidates the mounted volume even if its old file remains readable, and a reinstall must remount the replacement volume.
 
 ```typescript
-const location = sdk.volumes.startos.subpath('llama-cpp-public')
+const location = sdk.volumes.startos.subpath('my-dependency-public')
 const credentials = FileHelper.json(`${location}/credentials.json`, z.looseObject({ apiKey: z.string().optional().catch(undefined) }))
 let mountedFor: string | null = null
 
 async function readApiKey(effects: T.Effects, bridgeAddress: string | null): Promise<string | null> {
-  const hasPublicVolume = await sdk.getServiceManifest(effects, 'llama-cpp', m => m?.volumes.includes('public') ?? false).const()
+  const hasPublicVolume = await sdk.getServiceManifest(effects, 'my-dependency', m => m?.volumes.includes('public') ?? false).const()
   if (!bridgeAddress || !hasPublicVolume) {
     mountedFor = null
     return null
@@ -102,7 +102,7 @@ async function readApiKey(effects: T.Effects, bridgeAddress: string | null): Pro
       await fs.mkdir(location, { recursive: true })
       await sdk.mount(effects, {
         location,
-        target: { packageId: 'llama-cpp', volumeId: 'public', subpath: null, readonly: true, idmap: [] },
+        target: { packageId: 'my-dependency', volumeId: 'public', subpath: null, readonly: true, idmap: [] },
       })
       mountedFor = bridgeAddress
     }
@@ -161,10 +161,10 @@ Declare the volume in the manifest (`volumes: [..., 'startos']`) and add it to t
 
 ## Exposing a bridge-only port
 
-If you are on the _provider_ side — you want other services to reach a port but you do **not** want it on the LAN — bind the port and simply don't export an interface on it. A binding with no exported interface is reachable on `lo`/`lxcbr0` only, never the LAN. That means every service on this server, not only your dependents: bridge-only is not an access control, so a port that grants anything still needs its own authentication. It is the right shape for a port only dependents consume (ZeroMQ, a SOCKS proxy, an internal RPC) — don't export an interface on one "so dependents can find it", which puts it on the LAN; `getBridgeAddress` resolves the binding without one. This is how the Tor service publishes its SOCKS proxy:
+If you are on the _provider_ side — you want other services to reach a port but you do **not** want it on the LAN — bind the port and simply don't export an interface on it. A binding with no exported interface is reachable on `lo`/`lxcbr0` only, never the LAN. That means every service on this server, not only your dependents: bridge-only is not an access control, so a port that grants anything still needs its own authentication. It is the right shape for a port only dependents consume (ZeroMQ, a SOCKS proxy, an internal RPC) — don't export an interface on one "so dependents can find it", which puts it on the LAN; `getBridgeAddress` resolves the binding without one. A SOCKS proxy, for example:
 
 ```typescript
-// tor-startos/startos/interfaces.ts
+// interfaces.ts
 await sdk.MultiHost.of(effects, socksHostId).bindPort(socksPort, {
   protocol: null,
   preferredExternalPort: socksPort,
@@ -201,10 +201,3 @@ Three patterns that older packages used are being removed. Do not introduce them
 - **`<package-id>.startos` DNS names** (`http://bitcoind.startos:8332`). The overlay DNS that resolved these is deprecated and will be removed. Resolve the bridge address instead.
 - **Cross-package container IPs** (`sdk.getContainerIp(effects, { packageId })`). A dependency's container IP is not stable across its restarts/updates and reading it reactively restarts your service on every dependency churn. Use the bridge. (`getContainerIp` with **no** `packageId` — your _own_ container IP — remains fine.)
 - **Reading `net.assignedPort` / `net.assignedSslPort` directly, or matching `metadata.gateway === 'lxcbr0'` by hand.** Which of the two is populated is a property of how the dependency bound the port — not something a caller may assume. Read the binding's bridge address, which is correct either way.
-
-## Reference implementations
-
-- **`bitcoin-core`** — `startos/main.ts` (`torSocks` with the `fallbackPort` case).
-- **`lnd`** — `startos/utils.ts` resolves bitcoind's RPC and ZMQ hosts; a conditional (unlock-gated) binding handled by the same `.const()` pattern.
-- **`mempool`** — `startos/utils.ts` + `startos/file-models/store.json.ts`: the backend-selection choice in `store.json`, the resolved address written to the upstream config's real keys.
-- **`llama-cpp`** and **`deepseek-harness`** — a gated dependency and its dependent: llama-cpp's `startos/interfaces.ts` + `startos/init/initializeService.ts` publish the key and bind the Bearer host; DeepSeek Harness's `startos/backends.ts` resolves that host and reads the key.
