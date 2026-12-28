@@ -290,9 +290,11 @@ pub(super) async fn update(
     let version = target_ver.clone();
     let update = async move {
         phase.start();
-        apk.upgrade(&version, &lock).await?;
-        phase.complete();
-        Ok(())
+        let result = apk.upgrade(&version, &lock).await;
+        if result.is_ok() {
+            phase.complete();
+        }
+        (lock, result)
     };
     begin(ctx, signer, rpc_stream, target_ver, tracker, update).await
 }

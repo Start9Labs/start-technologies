@@ -294,9 +294,9 @@ result, or the update's error; `progress` is then null. Other callers receive a 
 for WebSocket progress streaming. Canceling observation does not cancel an accepted
 update, and revoking the requesting key ends observation. `startwrt-cli system update`
 checks the destination router's install mode and directs package installs to Settings
-or `apk update && apk upgrade startwrt` on that router. While a `system.update` request is
-checking, downloading, verifying, applying or cleaning up its update, another
-`system.update` is refused (`InvalidRequest`), including across the package daemon restart.
+or `apk update && apk upgrade startwrt` on that router. Admission stays exclusive through
+cleanup and outcome recording, including across the package daemon restart. Another
+`system.update` during that interval is refused (`InvalidRequest`).
 A mirror that cannot be reached
 within 30 seconds, or does not answer within 60, is skipped for the asset's next
 URL; a download that stops sending for 60 seconds fails.

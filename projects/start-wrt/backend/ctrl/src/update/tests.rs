@@ -185,13 +185,44 @@ fn a_restart_on_another_version_records_the_failed_target() {
     std::fs::write(&pending, "999.0.0").unwrap();
     settle_pending_update(&pending, &failed);
     assert!(!pending.exists());
-    assert_eq!(read_marker(&failed).as_deref(), Some("999.0.0"));
+    assert_eq!(read_failed_update(&failed).as_deref(), Some("999.0.0"));
 
     std::fs::remove_file(&failed).unwrap();
     std::fs::write(&pending, env!("CARGO_PKG_VERSION")).unwrap();
     settle_pending_update(&pending, &failed);
     assert!(!pending.exists());
     assert!(!failed.exists());
+}
+
+#[tokio::test]
+async fn the_failed_version_is_recorded_before_admission_is_released() {
+    struct Admission<'a>(&'a Path);
+
+    impl Drop for Admission<'_> {
+        fn drop(&mut self) {
+            assert_eq!(read_failed_update(self.0).as_deref(), Some("999.0.0"));
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let failed = dir.path().join("update-failed");
+    let target = "999.0.0".to_owned();
+    let result = run_update(
+        target,
+        FullProgressTracker::new(),
+        &failed,
+        std::future::ready((Admission(&failed), Err(Error::other("update failed")))),
+    )
+    .await;
+    assert!(result.is_err());
+}
+
+#[test]
+fn public_failure_status_omits_unrecognized_version_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let failed = dir.path().join("update-failed");
+    std::fs::write(&failed, "cannot extract package").unwrap();
+    assert_eq!(read_failed_update(&failed), None);
 }
 
 #[tokio::test]

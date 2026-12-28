@@ -212,7 +212,7 @@ fn package_versions(
 
 /// Parse a version string as semver, tolerating an optional leading `v`.
 /// Returns `None` for strings that are not valid semver.
-fn parse_version(v: &str) -> Option<semver::Version> {
+pub(crate) fn parse_version(v: &str) -> Option<semver::Version> {
     semver::Version::parse(v.strip_prefix('v').unwrap_or(v)).ok()
 }
 

@@ -184,8 +184,7 @@ async fn start_image_update(
     let client = firmware_client(DOWNLOAD_IDLE_TIMEOUT)?;
     let version = target_ver.clone();
     let update = async move {
-        let _in_flight = in_flight;
-        do_update(
+        let result = do_update(
             &client,
             asset,
             &version,
@@ -193,7 +192,8 @@ async fn start_image_update(
             &mut verify_phase,
             &mut apply_phase,
         )
-        .await
+        .await;
+        (in_flight, result)
     };
     begin(&ctx, signer, rpc_stream, target_ver, tracker, update).await
 }
@@ -209,44 +209,24 @@ fn no_update(rpc_stream: Option<RpcStream<FullProgress>>) -> UpdateSystemRes {
     }
 }
 
-/// Runs an accepted update in the background and reports its progress through its end.
-async fn begin(
+/// Runs an accepted update with its admission held through outcome recording.
+async fn begin<Admission: Send + 'static>(
     ctx: &ServerContext,
     signer: Option<InternedString>,
     rpc_stream: Option<RpcStream<FullProgress>>,
     target_ver: String,
     tracker: FullProgressTracker,
-    update: impl Future<Output = Result<(), Error>> + Send + 'static,
+    update: impl Future<Output = (Admission, Result<(), Error>)> + Send + 'static,
 ) -> Result<UpdateSystemRes, Error> {
     let subscription = startos::auth::continuation_subscription(ctx, signer).await?;
-    clear_marker(Path::new(FAILED_UPDATE_MARKER));
-    let target_ver_for_task = target_ver.clone();
-    let tracker_for_task = tracker.clone();
-    let done = tokio::spawn(async move {
-        let tracker = tracker_for_task;
-        let target_ver = target_ver_for_task;
-        let result = update.await;
-
-        match &result {
-            Ok(()) => {
-                tracing::info!("Update to {target_ver} initiated successfully");
-                tracker.complete();
-            }
-            Err(e) => {
-                tracing::error!("Update to {target_ver} failed: {e}");
-                crate::activity::log(
-                    "system",
-                    "update",
-                    false,
-                    &format!("Update to v{target_ver} failed"),
-                    Some(&e.to_string()),
-                );
-                write_marker(Path::new(FAILED_UPDATE_MARKER), &target_ver);
-                tracker.fail();
-            }
-        }
-        result
-    });
+    let failed = Path::new(FAILED_UPDATE_MARKER);
+    clear_marker(failed);
+    let done = tokio::spawn(run_update(
+        target_ver.clone(),
+        tracker.clone(),
+        failed,
+        update,
+    ));
 
     let progress = if let Some(stream) = rpc_stream {
         subscription.forward_stream(
@@ -269,6 +249,34 @@ async fn begin(
         target: Some(target_ver),
         progress,
     })
+}
+
+async fn run_update<Admission>(
+    target_ver: String,
+    tracker: FullProgressTracker,
+    failed: &Path,
+    update: impl Future<Output = (Admission, Result<(), Error>)>,
+) -> Result<(), Error> {
+    let (_admission, result) = update.await;
+    match &result {
+        Ok(()) => {
+            tracing::info!("Update to {target_ver} initiated successfully");
+            tracker.complete();
+        }
+        Err(e) => {
+            tracing::error!("Update to {target_ver} failed: {e}");
+            crate::activity::log(
+                "system",
+                "update",
+                false,
+                &format!("Update to v{target_ver} failed"),
+                Some(&e.to_string()),
+            );
+            write_marker(failed, &target_ver);
+            tracker.fail();
+        }
+    }
+    result
 }
 
 /// Starts an update over the encrypted session and renders its progress stream.
@@ -405,7 +413,11 @@ fn read_marker(marker: &Path) -> Option<String> {
 
 /// The version the last failed update targeted, until another update starts.
 pub fn failed_update() -> Option<String> {
-    read_marker(Path::new(FAILED_UPDATE_MARKER)).filter(|target| !target.is_empty())
+    read_failed_update(Path::new(FAILED_UPDATE_MARKER))
+}
+
+fn read_failed_update(marker: &Path) -> Option<String> {
+    read_marker(marker).filter(|target| crate::system::parse_version(target).is_some())
 }
 
 fn log_applying(target_ver: &str) {
