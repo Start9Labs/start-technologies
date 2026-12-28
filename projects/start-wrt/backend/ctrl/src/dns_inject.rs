@@ -201,10 +201,17 @@ struct HostName {
     name: String,
     ip: Ipv4Addr,
     profile: String,
-    serve_on_source: bool,
+    audience: HostNameAudience,
     /// Orders devices claiming one name: a name set on the device, then the
     /// later lease expiry.
     rank: (bool, u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HostNameAudience {
+    Reachable,
+    SourceOnly,
+    OtherProfiles,
 }
 
 /// Profile → lowercase name → the addresses DHCPv6 leased under it there.
@@ -1060,6 +1067,7 @@ fn dhcpv4_name_observations(
 type Bridges = HashMap<String, String>;
 
 /// An unleased name cannot use an address held by a live lease.
+/// An assigned reservation can answer locally without a neighbor at its address.
 /// A remembered DHCP hostname stays on its lease profile. A device that never
 /// leased keeps every reservation unless its learned profile has one.
 fn unleased_addrs(
@@ -1070,7 +1078,7 @@ fn unleased_addrs(
     mac: &str,
     assigned: bool,
     last: Option<&LeaseName>,
-) -> Vec<Ipv4Addr> {
+) -> Vec<(Ipv4Addr, HostNameAudience)> {
     let reserved = snapshot.reservations(mac);
     let on_last = |p: &ProfileNet| last.is_some_and(|l| l.profile == p.interface);
     let bridge = bridges.get(mac).map(String::as_str).filter(|_| assigned);
@@ -1098,22 +1106,29 @@ fn unleased_addrs(
             } else {
                 on_last(p)
             };
-            on_profile.then_some((ip, e))
+            on_profile.then_some((ip, e, p))
         })
         .collect();
-    let best = seen.iter().min_by_key(|(ip, e)| {
+    let best = seen.iter().min_by_key(|(ip, e, _)| {
         (
             e.placement_key(&confirmed, learned_on),
             !reserved.contains(ip),
         )
     });
-    if let Some(&(ip, placed)) = best {
-        // The device's own profile answers only at a reserved address.
-        let fixed = seen
-            .iter()
-            .filter(|_| assigned)
-            .find(|(ip, e)| e.interface == placed.interface && reserved.contains(ip));
-        return vec![fixed.map_or(ip, |&(fixed, _)| fixed)];
+    if let Some(&(ip, _, placed)) = best {
+        let fixed = reserved.iter().copied().find(|ip| {
+            assigned && available_profile(*ip).is_some_and(|p| p.interface == placed.interface)
+        });
+        return match fixed {
+            Some(fixed) if seen.iter().any(|(ip, _, _)| *ip == fixed) => {
+                vec![(fixed, HostNameAudience::Reachable)]
+            }
+            Some(fixed) => vec![
+                (ip, HostNameAudience::OtherProfiles),
+                (fixed, HostNameAudience::SourceOnly),
+            ],
+            None => vec![(ip, HostNameAudience::OtherProfiles)],
+        };
     }
     let (expected, other): (Vec<_>, Vec<_>) = reserved
         .iter()
@@ -1127,7 +1142,12 @@ fn unleased_addrs(
     } else {
         expected
     };
-    ips.into_iter().map(|(ip, _)| ip).collect()
+    let audience = if assigned {
+        HostNameAudience::Reachable
+    } else {
+        HostNameAudience::OtherProfiles
+    };
+    ips.into_iter().map(|(ip, _)| (ip, audience)).collect()
 }
 
 /// An addressless name still claims its remembered lease profile.
@@ -1185,7 +1205,7 @@ fn host_names(
             continue;
         };
         let ips = match lease {
-            Some(l) => vec![l.ip],
+            Some(l) => vec![(l.ip, HostNameAudience::Reachable)],
             None => unleased_addrs(
                 snapshot,
                 &leases.addresses,
@@ -1196,7 +1216,7 @@ fn host_names(
                 last,
             ),
         };
-        for ip in ips {
+        for (ip, audience) in ips {
             let Some(p) = profile_for(&snapshot.profiles, ip) else {
                 continue;
             };
@@ -1204,8 +1224,7 @@ fn host_names(
                 name: name.to_ascii_lowercase(),
                 ip,
                 profile: p.interface.clone(),
-                serve_on_source: lease.is_some()
-                    || (assigned && snapshot.reservations(mac).contains(&ip)),
+                audience,
                 rank: (assigned, lease.map_or(0, |l| lease_rank(l.lease))),
             });
         }
@@ -1867,9 +1886,17 @@ fn profile_host_names<'a>(
             .get(profile)
             .is_some_and(|names| names.contains_key(name))
     };
-    let can_answer = |h: &HostName| h.profile != own || h.serve_on_source;
+    let can_answer = |h: &HostName| match h.audience {
+        HostNameAudience::Reachable => true,
+        HostNameAudience::SourceOnly => h.profile == own,
+        HostNameAudience::OtherProfiles => h.profile != own,
+    };
     let mut best: BTreeMap<&str, &HostName> = BTreeMap::new();
-    for h in hosts.entries.iter().filter(|h| reaches(&h.profile)) {
+    for h in hosts
+        .entries
+        .iter()
+        .filter(|h| reaches(&h.profile) && (h.profile == own || can_answer(h)))
+    {
         let key = |h: &HostName| (h.profile == own, can_answer(h), h.rank, h.ip);
         best.entry(&h.name)
             .and_modify(|b| {
@@ -4421,6 +4448,37 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad
             .reserved
             .insert(REBOOTED.into(), vec![own, on_learned]);
         assert_eq!(served(&snapshot), "192.168.1.60 switch.lan\n");
+    }
+
+    #[test]
+    fn seeing_an_alias_does_not_drop_the_local_reservation() {
+        let (mut snapshot, reach, _) = reboot_fixture();
+        snapshot.named.insert(REBOOTED.into(), "nas".into());
+        let fixed = [192, 168, 1, 50].into();
+        snapshot.reserved.insert(REBOOTED.into(), vec![fixed]);
+        let remembered = HashMap::new();
+        let seen = [neighbor(REBOOTED, [192, 168, 1, 60].into(), "br-lan.1")];
+        assert_eq!(
+            rendered_after_reboot(&snapshot, &reach, &remembered, &[]),
+            ["192.168.1.50 nas.lan\n", "", "192.168.1.50 nas.lan\n"]
+        );
+        assert_eq!(
+            rendered_after_reboot(&snapshot, &reach, &remembered, &seen),
+            ["192.168.1.50 nas.lan\n", "", "192.168.1.60 nas.lan\n"]
+        );
+
+        let reused = [lease("dns_lan", "CE:00:00:00:00:02", fixed, "camera", 0)];
+        let hosts = host_names(
+            &snapshot,
+            &profile_leases(&snapshot, &reused),
+            &remembered,
+            &seen,
+            &Bridges::new(),
+        );
+        assert_eq!(
+            render_hosts(&snapshot, &reach, &hosts),
+            ["", "", "192.168.1.50 camera.lan\n192.168.1.60 nas.lan\n"]
+        );
     }
 
     #[test]
