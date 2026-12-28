@@ -55,6 +55,9 @@ struct SystemInfoResponse {
     timezone: String,
     /// A StartWRT firmware image, which firmware updates and factory reset act on.
     image_install: bool,
+    /// The version the last failed update targeted, until another update starts. Never the
+    /// reason, which Activity records: `system.info` needs no login.
+    failed_update: Option<String>,
 }
 rpc_toolkit::reflect_ts!(SystemInfoResponse);
 
@@ -115,6 +118,7 @@ async fn info<C: CtrlContext>(ctx: C) -> Result<SystemInfoResponse, Error> {
         remote_access: prefs.remote_access,
         timezone,
         image_install: crate::adopt::is_image_install(),
+        failed_update: crate::update::failed_update(),
     })
 }
 

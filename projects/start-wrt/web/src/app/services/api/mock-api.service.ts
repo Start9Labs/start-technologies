@@ -302,6 +302,7 @@ export class MockApiService extends ApiService {
     remoteAccess: 'never',
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     imageInstall: !this.adoptScenario,
+    failedUpdate: null,
   }
 
   async systemInfo(_timeout?: number): Promise<SystemInfoRes> {

@@ -177,6 +177,23 @@ async fn registry_rpc_uses_shared_envelope_and_preserves_json_charset_support() 
     assert_eq!(result, serde_json::json!({ "ok": true }));
 }
 
+#[test]
+fn a_restart_on_another_version_records_the_failed_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let pending = dir.path().join("pending-update");
+    let failed = dir.path().join("update-failed");
+    std::fs::write(&pending, "999.0.0").unwrap();
+    settle_pending_update(&pending, &failed);
+    assert!(!pending.exists());
+    assert_eq!(read_marker(&failed).as_deref(), Some("999.0.0"));
+
+    std::fs::remove_file(&failed).unwrap();
+    std::fs::write(&pending, env!("CARGO_PKG_VERSION")).unwrap();
+    settle_pending_update(&pending, &failed);
+    assert!(!pending.exists());
+    assert!(!failed.exists());
+}
+
 #[tokio::test]
 async fn release_notes_ask_for_every_platform_without_a_device() {
     let info = |notes: &str| OsVersionInfo {

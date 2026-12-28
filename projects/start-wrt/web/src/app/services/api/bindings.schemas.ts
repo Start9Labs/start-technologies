@@ -1465,6 +1465,11 @@ export const SystemInfoResponse: z.ZodObject<{
    * A StartWRT firmware image, which firmware updates and factory reset act on.
    */
   imageInstall: z.ZodBoolean
+  /**
+   * The version the last failed update targeted, until another update starts. Never the
+   * reason, which Activity records: `system.info` needs no login.
+   */
+  failedUpdate: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   version: z.string(),
   gitHash: z.string(),
@@ -1480,6 +1485,18 @@ export const SystemInfoResponse: z.ZodObject<{
     description:
       'A StartWRT firmware image, which firmware updates and factory reset act on.',
   }),
+  /**
+   * The version the last failed update targeted, until another update starts. Never the
+   * reason, which Activity records: `system.info` needs no login.
+   */
+  failedUpdate: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'The version the last failed update targeted, until another update starts. Never the\nreason, which Activity records: `system.info` needs no login.',
+    }),
 }).meta({
   id: 'SystemInfoResponse',
 })

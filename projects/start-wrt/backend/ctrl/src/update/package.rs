@@ -11,7 +11,7 @@ use serde::Deserialize;
 use tokio::process::Command;
 
 use super::{
-    begin, clear_pending_marker, log_applying, no_update, write_pending_marker, UpdateSystemRes,
+    begin, clear_marker, log_applying, no_update, write_marker, UpdateSystemRes,
     PENDING_UPDATE_MARKER,
 };
 use crate::error::{Error, ErrorKind};
@@ -148,7 +148,7 @@ impl Apk {
             return Err(e);
         }
         log_applying(target_ver);
-        write_pending_marker(&self.marker, target_ver);
+        write_marker(&self.marker, target_ver);
         let status = match self.upgrade_command(lock) {
             Ok(mut command) => command.status().await,
             Err(e) => Err(e),
@@ -162,7 +162,7 @@ impl Apk {
         if installed_version == Some(target_ver) {
             return Ok(());
         }
-        clear_pending_marker(&self.marker);
+        clear_marker(&self.marker);
         Err(Error::other(match status {
             Ok(status) if status.success() => {
                 format!(

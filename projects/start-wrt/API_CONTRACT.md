@@ -232,6 +232,9 @@ struct SystemInfoResponse {
     remote_access: String,  // wire: `remoteAccess`; "never" (default) | "behind-nat" | "always"
     timezone: String,  // IANA timezone name (e.g. "America/New_York")
     image_install: bool,  // wire: `imageInstall`; true only on a StartWRT firmware image
+    failed_update: Option<String>,  // wire: `failedUpdate`; the version the last failed update
+                                    // targeted, until another update starts; never the reason
+                                    // (`system.info` needs no login), which Activity records
 }
 ```
 
@@ -278,9 +281,14 @@ leaves package constraints in apk’s world unchanged and logs to `/run/startwrt
 The package’s pre-install script stops the daemon, and the updater keeps its lock until apk
 finishes and the updater removes the cache. The daemon the upgrade starts records the outcome
 in Activity; when apk failed after stopping the old daemon, the entry carries the end of apk's
-output. If the old daemon is still running when apk exits, it checks the installed version
-to report the outcome. A dropped response does not establish the outcome; the web client confirms
+output. If the old daemon is still running when apk exits, it checks the installed version to
+report the outcome. A dropped response does not establish the outcome; the web client confirms
 success from the running version.
+
+On either install, a daemon that settles a failed update, in its task or after restarting on
+another version, records the target version, which `system.info` reports as `failedUpdate`
+until the next update starts.
+
 A typed response stream (the web UI) receives `FullProgress` items and a null final
 result, or the update's error; `progress` is then null. Other callers receive a GUID
 for WebSocket progress streaming. Canceling observation does not cancel an accepted

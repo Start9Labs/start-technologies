@@ -219,6 +219,7 @@ async fn begin(
     update: impl Future<Output = Result<(), Error>> + Send + 'static,
 ) -> Result<UpdateSystemRes, Error> {
     let subscription = startos::auth::continuation_subscription(ctx, signer).await?;
+    clear_marker(Path::new(FAILED_UPDATE_MARKER));
     let target_ver_for_task = target_ver.clone();
     let tracker_for_task = tracker.clone();
     let done = tokio::spawn(async move {
@@ -240,6 +241,7 @@ async fn begin(
                     &format!("Update to v{target_ver} failed"),
                     Some(&e.to_string()),
                 );
+                write_marker(Path::new(FAILED_UPDATE_MARKER), &target_ver);
                 tracker.fail();
             }
         }
@@ -379,17 +381,31 @@ fn progress_until_done(
 // Must match `backend/files/lib/upgrade/keep.d/startwrt`.
 const PENDING_UPDATE_MARKER: &str = "/etc/startwrt/pending-update";
 
-fn write_pending_marker(marker: &Path, target_ver: &str) {
+/// Names the version the last failed update targeted, until another update starts.
+const FAILED_UPDATE_MARKER: &str = "/run/startwrt/update-failed";
+
+fn write_marker(marker: &Path, target_ver: &str) {
     if let Some(dir) = marker.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Err(e) = std::fs::write(marker, target_ver) {
-        tracing::warn!("failed to write pending-update marker: {e}");
+        tracing::warn!("failed to write {}: {e}", marker.display());
     }
 }
 
-fn clear_pending_marker(marker: &Path) {
+fn clear_marker(marker: &Path) {
     let _ = std::fs::remove_file(marker);
+}
+
+fn read_marker(marker: &Path) -> Option<String> {
+    std::fs::read_to_string(marker)
+        .ok()
+        .map(|target| target.trim().to_owned())
+}
+
+/// The version the last failed update targeted, until another update starts.
+pub fn failed_update() -> Option<String> {
+    read_marker(Path::new(FAILED_UPDATE_MARKER)).filter(|target| !target.is_empty())
 }
 
 fn log_applying(target_ver: &str) {
@@ -409,9 +425,15 @@ pub fn firmware_update_pending() -> bool {
 
 /// Logs a pending update's outcome in Activity during daemon startup.
 pub fn check_pending_update_marker() {
-    let target = match std::fs::read_to_string(PENDING_UPDATE_MARKER) {
-        Ok(s) => s.trim().to_string(),
-        Err(_) => return,
+    settle_pending_update(
+        Path::new(PENDING_UPDATE_MARKER),
+        Path::new(FAILED_UPDATE_MARKER),
+    );
+}
+
+fn settle_pending_update(pending: &Path, failed: &Path) {
+    let Some(target) = read_marker(pending) else {
+        return;
     };
     let current = env!("CARGO_PKG_VERSION");
     if target == current {
@@ -438,8 +460,9 @@ pub fn check_pending_update_marker() {
                     .unwrap_or("version mismatch after the update"),
             ),
         );
+        write_marker(failed, &target);
     }
-    clear_pending_marker(Path::new(PENDING_UPDATE_MARKER));
+    clear_marker(pending);
 }
 
 async fn download_firmware(
@@ -504,10 +527,10 @@ async fn do_update(
     apply_phase.start();
     log_applying(target_ver);
     let marker = Path::new(PENDING_UPDATE_MARKER);
-    write_pending_marker(marker, target_ver);
+    write_marker(marker, target_ver);
     // `sysupgrade` must survive cancellation of the daemon's update task.
     let status = Command::new("sysupgrade").arg(firmware_path).status().await;
-    clear_pending_marker(marker);
+    clear_marker(marker);
     let status = status.map_err(|e| Error::other(format!("spawning sysupgrade: {e}")))?;
     if !status.success() {
         return Err(Error::other(format!(
