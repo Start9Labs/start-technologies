@@ -35,7 +35,7 @@ endef
 define Package/startwrt/description
  Start9's router management layer for OpenWrt: a single daemon+CLI binary
  with an embedded web UI (DHCP/DNS/devices, WiFi, WireGuard VPN, remote
- access, port control) for 64-bit ARM routers. Installing it moves LuCI
+ access, port control) for 64-bit ARM and x86 routers. Installing it moves LuCI
  behind StartWRT's web server and announces http://router.lan/, where a
  setup screen lists every change StartWRT would make before you confirm.
 endef
