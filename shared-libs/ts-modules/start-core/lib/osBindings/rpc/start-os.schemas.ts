@@ -1222,18 +1222,18 @@ export const SharedVolumeBackupInfo: z.ZodObject<{
   name: z.ZodString
   timestamp: z.ZodString
   /**
-   * Identifies the completed copy beneath the volume's encrypted `data` directory.
+   * Names the folder holding the copy beneath the volume's encrypted `data` directory.
    */
   generation: z.ZodString
 }> = /* @__PURE__ */ object({
   name: z.string(),
   timestamp: z.string(),
   /**
-   * Identifies the completed copy beneath the volume's encrypted `data` directory.
+   * Names the folder holding the copy beneath the volume's encrypted `data` directory.
    */
   generation: z.string().meta({
     description:
-      "Identifies the completed copy beneath the volume's encrypted `data` directory.",
+      "Names the folder holding the copy beneath the volume's encrypted `data` directory.",
   }),
 }).meta({
   id: 'SharedVolumeBackupInfo',
