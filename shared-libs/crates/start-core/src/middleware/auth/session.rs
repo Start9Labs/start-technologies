@@ -2,13 +2,12 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{FromRequestParts, Request};
 use axum::response::{IntoResponse, Response};
+use futures::FutureExt;
 use futures::future::BoxFuture;
-use futures::{FutureExt, StreamExt};
 use http::StatusCode;
-use rpc_toolkit::{UpgradedWebSocket, WebSocketOptions, WebSocketUpgrader};
+use rpc_toolkit::{RpcWebSocketUpgrade, UpgradedWebSocket, WebSocketOptions, WebSocketUpgrader};
 use url::Url;
 
 use super::signature::{SignatureAuthContext, request_identities};
@@ -90,7 +89,7 @@ pub async fn redeem_encrypted_continuation<C: SignatureAuthContext + Sync>(
         Err(_) => return StatusCode::NOT_FOUND.into_response(),
     };
     let (mut parts, _) = request.into_parts();
-    let ws = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+    let ws = match RpcWebSocketUpgrade::from_request_parts(&mut parts, &()).await {
         Ok(ws) => ws,
         Err(rejection) => return rejection.into_response(),
     };
@@ -104,7 +103,7 @@ pub async fn redeem_encrypted_continuation<C: SignatureAuthContext + Sync>(
 pub async fn redeem_plaintext_continuation(
     continuations: &RpcContinuations,
     guid: Guid,
-    ws: WebSocketUpgrade,
+    ws: RpcWebSocketUpgrade,
 ) -> Response {
     match continuations.get_ws_handler(&guid).await {
         Some(handler) => handler.on_upgrade(ws, guid, None),
@@ -181,23 +180,22 @@ impl<C: SignatureAuthContext + Clone> WebSocketUpgrader<C> for RpcSessionUpgrade
     fn request_context(&self, context: &C) -> C {
         context.clone()
     }
+    fn cancellation(&self, parts: &http::request::Parts) -> Option<BoxFuture<'static, ()>> {
+        parts
+            .extensions
+            .get::<crate::net::web_server::RouterEpoch>()
+            .cloned()
+            .map(|epoch| epoch.changed().boxed())
+    }
     fn upgrade(
         &self,
         context: Arc<C>,
         parts: http::request::Parts,
-        socket: axum::extract::ws::WebSocket,
+        socket: rpc_toolkit::BoxWebSocket,
         options: WebSocketOptions,
     ) -> BoxFuture<'static, Result<UpgradedWebSocket<C>, axum::Error>> {
         async move {
             let request = Request::from_parts(parts, Body::empty());
-            let socket: rpc_toolkit::BoxWebSocket = match request
-                .extensions()
-                .get::<crate::net::web_server::RouterEpoch>()
-                .cloned()
-            {
-                Some(epoch) => Box::new(socket.take_until(Box::pin(epoch.changed()))),
-                None => Box::new(socket),
-            };
             let allowed = request_identities(&*context, &request)
                 .await
                 .map_err(|error| axum::Error::new(error.source))?;

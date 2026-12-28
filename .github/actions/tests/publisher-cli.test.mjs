@@ -688,21 +688,25 @@ test('publishing runs serialize per channel; builds per event and ref', () => {
   })
 })
 
-// Each product's first deploy job, and for a gated one the job whose success it waits for.
-for (const [file, product, job, gate] of [
+// Each product's first deploy job, and for a gated one the job whose success it waits for,
+// and the job it waits for whenever that one runs.
+for (const [file, product, job, gate, optional] of [
   ['startos-iso.yaml', 'start-os', 'deploy-prepare'],
-  ['start-wrt.yaml', 'start-wrt', 'deploy', 'image'],
+  ['start-wrt.yaml', 'start-wrt', 'deploy', 'image', 'apk'],
 ]) {
   const source = workflow(file)
   const deploy = source.jobs[job]
-  const gated = (ctx, result = 'success') => ({
+  const gated = (ctx, result = 'success', optionalResult = 'success') => ({
     ...ctx,
-    needs: { [gate]: { result } },
+    needs: {
+      [gate]: { result },
+      ...(optional ? { [optional]: { result: optionalResult } } : {}),
+    },
   })
   if (gate)
     test(`${product} deploys only for eligible channels after a successful ${gate}`, () => {
       assert.equal(source.jobs['publisher-cli'], undefined)
-      assert.deepEqual(deploy.needs, [gate])
+      assert.deepEqual(deploy.needs, optional ? [gate, optional] : [gate])
       const allowedChannel = product === 'start-os' ? 'beta' : 'release'
       const cases = [
         [context('pull_request'), false],
@@ -742,6 +746,17 @@ for (const [file, product, job, gate] of [
         )
         for (const result of ['failure', 'cancelled', 'skipped'])
           assert.equal(evaluate(deploy.if, gated(ctx, result)), false)
+        if (optional) {
+          assert.equal(
+            evaluate(deploy.if, gated(ctx, 'success', 'skipped')),
+            expected,
+          )
+          for (const result of ['failure', 'cancelled'])
+            assert.equal(
+              evaluate(deploy.if, gated(ctx, 'success', result)),
+              false,
+            )
+        }
         assert.equal(
           evaluate(deploy.if, { ...gated(ctx), cancelled: () => true }),
           false,
@@ -822,13 +837,103 @@ test('StartOS upload tooling follows the workflow commit when publishing an olde
   assert.equal(deploy.with['sparse-checkout'], 'scripts/s3-put-once.sh')
 })
 
+test('the OpenWrt packages build on release and image dispatches, packaging pull requests and integration merges', () => {
+  const { apk } = workflow('start-wrt.yaml').jobs
+  const run = (
+    event,
+    {
+      inputs = {},
+      wrtApk = 'false',
+      startWrt = 'true',
+      draft = false,
+      head = 'wrt/example',
+      base = 'master',
+      fork = false,
+    } = {},
+  ) => ({
+    github: {
+      event_name: event,
+      repository: 'Start9Labs/start-technologies',
+      head_ref: head,
+      base_ref: base,
+      event: {
+        inputs,
+        pull_request: {
+          draft,
+          head: {
+            repo: {
+              full_name: `${fork ? 'someone' : 'Start9Labs'}/start-technologies`,
+            },
+          },
+        },
+      },
+    },
+    needs: {
+      changes: { outputs: { 'start-wrt': startWrt, 'wrt-apk': wrtApk } },
+    },
+    startsWith: (value, prefix) => value.startsWith(prefix),
+  })
+  for (const [name, ctx, expected] of [
+    [
+      'a release dispatch',
+      run('workflow_dispatch', { inputs: { deploy: 'release' } }),
+      true,
+    ],
+    [
+      'an image dispatch',
+      run('workflow_dispatch', { inputs: { 'build-image': 'true' } }),
+      true,
+    ],
+    [
+      'a plain dispatch',
+      run('workflow_dispatch', { inputs: { deploy: 'NONE' } }),
+      false,
+    ],
+    ['a packaging pull request', run('pull_request', { wrtApk: 'true' }), true],
+    ['another pull request', run('pull_request'), false],
+    [
+      'a draft packaging pull request',
+      run('pull_request', { wrtApk: 'true', draft: true }),
+      false,
+    ],
+    [
+      'an integration merge',
+      run('pull_request', { head: 'integration/example' }),
+      true,
+    ],
+    [
+      'a fork integration branch',
+      run('pull_request', { head: 'integration/example', fork: true }),
+      false,
+    ],
+    [
+      'an integration branch into another base',
+      run('pull_request', {
+        head: 'integration/example',
+        base: 'integration/other',
+      }),
+      false,
+    ],
+    ['a master push', run('push', { wrtApk: 'true' }), false],
+    [
+      'a dispatch while StartWRT is unchanged',
+      run('workflow_dispatch', {
+        inputs: { deploy: 'release' },
+        startWrt: 'false',
+      }),
+      false,
+    ],
+  ])
+    assert.equal(evaluate(apk.if, ctx), expected, name)
+})
+
 test('product builds trigger on every push and pull request and classify in the changes job', () => {
   const wrt = workflow('start-wrt.yaml')
   for (const event of ['push', 'pull_request']) {
     assert.equal(products.on[event].paths, undefined)
     assert.equal(wrt.on[event].paths, undefined)
   }
-  for (const job of ['compile', 'image']) {
+  for (const job of ['compile', 'apk', 'image']) {
     assert.equal(wrt.jobs[job].needs, 'changes', job)
     assert.match(
       wrt.jobs[job].if,
@@ -836,7 +941,7 @@ test('product builds trigger on every push and pull request and classify in the 
       job,
     )
   }
-  assert.deepEqual(wrt.jobs.deploy.needs, ['image'])
+  assert.deepEqual(wrt.jobs.deploy.needs, ['image', 'apk'])
 })
 
 test('the rootfs builds once per architecture for every image this run or its publish builds', () => {

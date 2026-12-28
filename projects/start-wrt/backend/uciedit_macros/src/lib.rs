@@ -53,10 +53,28 @@ struct UciField {
 
 impl UciField {
     fn read_decl(&self) -> TokenStream {
-        let UciField { placehold, .. } = self;
-        match self.agg {
-            Optional | Single => quote! { let mut #placehold = None; },
-            List => quote! { let mut #placehold = Vec::new(); },
+        let UciField {
+            placehold, name, ..
+        } = self;
+        let parse = self.parse(format_ident!("value"));
+        if self.agg == List {
+            let crat = &self.crat;
+            return quote! {
+                let #placehold = section.word_tokens(#name)
+                    .map(|value| Ok(#parse))
+                    .collect::<Result<Vec<_>, #crat::Error>>()?;
+            };
+        }
+        let value = if self.accept_list {
+            quote! { section.first_value(#name) }
+        } else {
+            quote! { section.last_option(#name).map(|(_, value)| value) }
+        };
+        quote! {
+            let #placehold = match #value {
+                Some(value) => Some(#parse),
+                None => None,
+            };
         }
     }
 
@@ -66,49 +84,6 @@ impl UciField {
             FromStr => quote! { #token.parse_fromstr(#name)? },
             Inpt => quote! { #token.parse_inpt(#name, arena)? },
             Bool => quote! { #token.parse_bool(#name)? },
-        }
-    }
-
-    /// An `option` replaces what `list` lines of its name gave, the way libuci reads it.
-    fn read_option_arm(&self) -> TokenStream {
-        let UciField {
-            placehold, name, ..
-        } = self;
-        if self.agg == List {
-            let parse = self.parse(format_ident!("item"));
-            return quote! {
-                #name => {
-                    #placehold.clear();
-                    for item in value.words(arena) {
-                        #placehold.push(#parse);
-                    }
-                }
-            };
-        }
-        let parse = self.parse(format_ident!("value"));
-        if self.accept_list {
-            return quote! {
-                #name => #placehold = Some(#parse),
-            };
-        }
-        quote! {
-            #name if #placehold.is_none() => #placehold = Some(#parse),
-        }
-    }
-
-    fn read_list_arm(&self) -> TokenStream {
-        let UciField {
-            placehold, name, ..
-        } = self;
-        let parse = self.parse(format_ident!("item"));
-        match (self.agg, self.accept_list) {
-            (List, _) => quote! {
-                #name => #placehold.push(#parse),
-            },
-            (_, true) => quote! {
-                #name if #placehold.is_none() => #placehold = Some(#parse),
-            },
-            (_, false) => TokenStream::new(),
         }
     }
 
@@ -228,8 +203,6 @@ fn chained_write_iters(fields: &[UciField]) -> Option<TokenStream> {
 
 fn read_body(fields: &[UciField], struc: Ident, ty: String, crat: Path) -> TokenStream {
     let decl = fields.iter().map(UciField::read_decl);
-    let option_arm = fields.iter().map(UciField::read_option_arm);
-    let list_arm = fields.iter().map(UciField::read_list_arm);
     let init = fields.iter().map(UciField::read_init);
     quote! {
         while matches!(lines.get(index), Some(#crat::Line::Comment { .. } | #crat::Line::Empty)) {
@@ -242,23 +215,6 @@ fn read_body(fields: &[UciField], struc: Ident, ty: String, crat: Path) -> Token
             return Err(#crat::Error::ExpectedSectionType { src: ty.src(), expected: (#ty).into(), found: ty.as_str().into(), })
         }
         #(#decl)*
-
-        loop {
-            index += 1;
-            match lines.get(index) {
-                Some(#crat::Line::Option { option, value, .. }) => match &*option.as_str() {
-                    #(#option_arm)*
-                    _ => continue,
-                },
-                Some(#crat::Line::List { list, item, .. }) => match &*list.as_str() {
-                    #(#list_arm)*
-                    _ => continue,
-                },
-                None | Some(#crat::Line::Section { .. }) => break,
-                _ => continue,
-            }
-        }
-
         Ok(#struc {
             #(#init)*
         })
@@ -266,30 +222,13 @@ fn read_body(fields: &[UciField], struc: Ident, ty: String, crat: Path) -> Token
 }
 
 fn write_body(fields: &[UciField], _struc: Ident, ty: String, crat: Path) -> TokenStream {
-    let discard_overridden = fields.iter().filter(|field| field.accept_list).map(|field| {
-        let name = &field.name;
-        quote! {
-            {
-                let last_option = lines.iter().enumerate().skip(index + 1)
-                    .take_while(|(_, line)| !matches!(line, #crat::Line::Section { .. }))
-                    .filter_map(|(index, line)| match line {
-                        #crat::Line::Option { option, .. } if option.as_str() == #name => Some(index),
-                        _ => None,
-                    })
-                    .last();
-                if let Some(last_option) = last_option {
-                    for line in &mut lines[index + 1..last_option] {
-                        if matches!(line,
-                            #crat::Line::Option { option, .. } | #crat::Line::List { list: option, .. }
-                                if option.as_str() == #name)
-                        {
-                            *line = #crat::Line::Skip;
-                        }
-                    }
-                }
-            }
-        }
-    });
+    let discard_ineffective = fields
+        .iter()
+        .filter(|field| field.accept_list)
+        .map(|field| {
+            let name = &field.name;
+            quote! { section.discard_ineffective_values(#name); }
+        });
     let decl = fields.iter().map(UciField::write_decl);
     let option_arm = fields.iter().map(UciField::write_option_arm);
     let list_arm = fields.iter().map(UciField::write_list_arm);
@@ -306,7 +245,8 @@ fn write_body(fields: &[UciField], _struc: Ident, ty: String, crat: Path) -> Tok
             return Err(#crat::Error::ExpectedSectionType { src: index.into(), expected: (#ty).into(), found: ty.as_str().into(), })
         }
 
-        #(#discard_overridden)*
+        #(#discard_ineffective)*
+        let lines = &mut section.lines;
         #(#decl)*
 
         let mut insert_after = index;
@@ -474,7 +414,7 @@ pub fn derive(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
             ) -> Result<(), #crat::Error> {
                 let mut index = 0;
                 let arena = section.arena;
-                let lines = &mut section.lines;
+                let lines = &section.lines;
                 #write_body
             }
 

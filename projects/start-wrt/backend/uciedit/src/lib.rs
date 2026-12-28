@@ -396,8 +396,26 @@ pub struct Configs<'a> {
 }
 
 impl<'a> Configs<'a> {
+    /// Adds parsed configs, replacing entries with the same name.
+    pub fn extend(&mut self, configs: Self) {
+        self.map.extend(configs.map);
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Config<'a>)> {
         self.map.iter().map(|(k, v)| (k.as_str(), v))
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Config<'a>> {
+        self.map.get(name)
+    }
+
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut Config<'a>> {
+        self.map.get_mut(name)
+    }
+
+    /// [`write_all`] creates or touches every file left in the set.
+    pub fn remove(&mut self, name: &str) -> Option<Config<'a>> {
+        self.map.remove(name)
     }
 }
 
@@ -431,6 +449,13 @@ pub struct ConfigBytes {
 }
 
 impl ConfigBytes {
+    /// Raw contents in read order. Missing files have empty contents.
+    pub fn contents(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.entries
+            .iter()
+            .map(|(name, _, text)| (name.as_str(), text.as_str()))
+    }
+
     /// Parse the raw bytes into typed `Configs` using the given arena.
     /// This step is purely in-memory (no I/O) and thus sync.
     pub fn parse<'a>(self, arena: &'a Arena) -> Result<Configs<'a>, Error> {

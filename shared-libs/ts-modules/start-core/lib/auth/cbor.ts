@@ -1,3 +1,4 @@
+// CommonJS only; allowed in angular.json's allowedCommonJsDependencies
 import * as CBOR from 'cbor-web'
 import { SESSION_PROFILE } from '../osBindings/session-profile'
 
