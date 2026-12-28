@@ -125,7 +125,7 @@ export default class LanIpv4 {
     if (
       first !== data.ip.firstOctet ||
       second !== data.ip.secondOctet ||
-      current.ip?.routerOctet !== data.ip.routerOctet
+      current.ip?.subnetOctet !== data.ip.subnetOctet
     ) {
       return this.i18n.transform(
         'Cannot change subnet while devices have static IP reservations',

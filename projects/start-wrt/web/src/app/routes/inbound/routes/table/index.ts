@@ -84,11 +84,7 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
             </td>
             <td tuiTd>{{ item.endpoint }}</td>
             <td tuiTd>{{ item.listen_port }}</td>
-            <td tuiTd>
-              {{
-                item.peer_subnet ?? ('Assigned with the first client' | i18n)
-              }}
-            </td>
+            <td tuiTd>{{ item.peer_subnet ?? ('Not set' | i18n) }}</td>
             <td tuiTd>
               <a tuiLink routerLink="/profiles">
                 {{ profileNameMap[item.profile] }}
@@ -148,7 +144,7 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
           </tr>
         } @empty {
           <tr>
-            <td tuiTd colspan="6">
+            <td tuiTd colspan="7">
               <app-placeholder icon="@tui.hard-drive-download">
                 {{ 'No Inbound VPN Servers configured' | i18n }}
               </app-placeholder>

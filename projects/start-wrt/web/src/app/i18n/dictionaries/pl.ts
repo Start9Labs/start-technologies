@@ -640,7 +640,6 @@ export default {
   691: 'Podsieć przychodzącego VPN',
   692: 'Ta podsieć jest zarezerwowana dla klientów przychodzącego VPN',
   693: 'Podsieć {subnet} przychodzącego VPN profilu {profile} nakłada się na sieć nadrzędną {network}',
-  694: 'Router może stracić dostęp do sieci nadrzędnej lub Internetu, a klienci VPN mogą nie docierać do sieci. Usuń przychodzący VPN i utwórz go ponownie, aby otrzymał podsieć poza tą siecią. Każdy z jego klientów potrzebuje wtedy nowej konfiguracji.',
-  695: 'Przydzielana z pierwszym klientem',
+  694: 'Nakładanie się sieci może uniemożliwić routerowi lub klientom VPN dostęp do sieci. Jeśli to możliwe, zmień sieć nadrzędną. Utwórz VPN ponownie tylko wtedy, gdy blok sieci LAN ma wolną podsieć /24, która nie nakłada się na żadną podłączoną sieć. Usunięcie VPN unieważnia wszystkie konfiguracje jego klientów.',
   696: 'Adres z przychodzącego VPN',
 } satisfies i18n

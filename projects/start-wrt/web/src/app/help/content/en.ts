@@ -173,7 +173,7 @@ The /16 private IP block for your network. Each security profile receives its ow
 
 ### Router IP
 
-The router's LAN IP is the gateway (.1) of the Admin security profile's subnet. The first two octets come from the Network Block above; the third octet is set by the Admin profile's Subnet field, not on this page.`,
+The router's LAN IP is the gateway of the Admin security profile's subnet. The Network Block sets the first two octets and the Admin profile's Subnet field sets the third. The last octet stays as configured.`,
   '/lan/ipv6': `## LAN – IPv6
 
 ### IPv6

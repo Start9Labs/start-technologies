@@ -173,7 +173,7 @@ El bloque de IP privadas /16 para tu red. Cada perfil de seguridad recibe su pro
 
 ### IP del router
 
-La IP LAN del router es la puerta de enlace (.1) de la subred del perfil de seguridad Admin. Los dos primeros octetos provienen del bloque de red anterior; el tercer octeto se establece en el campo Subred del perfil Admin, no en esta página.`,
+La IP LAN del router es la puerta de enlace de la subred del perfil de seguridad Admin. El bloque de red determina los dos primeros octetos y el campo Subred del perfil Admin determina el tercero. El último octeto conserva su valor.`,
   '/lan/ipv6': `## LAN – IPv6
 
 ### IPv6

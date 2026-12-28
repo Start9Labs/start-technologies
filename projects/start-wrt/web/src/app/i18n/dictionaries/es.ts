@@ -640,7 +640,6 @@ export default {
   691: 'Subred de la VPN entrante',
   692: 'Esta subred está reservada para los clientes de una VPN entrante',
   693: 'La subred {subnet} de la VPN entrante de {profile} se superpone con la red ascendente {network}',
-  694: 'El router puede perder el acceso ascendente o a Internet, y es posible que los clientes de la VPN no lleguen a la red. Elimine la VPN entrante y vuelva a crearla para darle una subred fuera de esa red. Después, cada uno de sus clientes necesita una configuración nueva.',
-  695: 'Se asigna con el primer cliente',
+  694: 'La superposición puede impedir que el router o los clientes de la VPN accedan a la red. Cambie la red ascendente si es posible. Solo vuelva a crear la VPN si el bloque de red LAN tiene una subred /24 libre que no se superpone con ninguna red conectada. Eliminar la VPN invalida todas las configuraciones de sus clientes.',
   696: 'Dirección de la VPN entrante',
 } satisfies i18n

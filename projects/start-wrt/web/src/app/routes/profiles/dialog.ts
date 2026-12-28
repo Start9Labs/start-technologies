@@ -63,7 +63,7 @@ export interface ProfileDialogData {
   outboundVpns: Array<{ interface: string; label: string }>
   usedSubnets: number[]
   vpnSubnets: number[]
-  /** The inbound VPN's client subnet of the profile being edited. */
+  /** Null until assigned. Absent without an inbound VPN. */
   vpnSubnet?: string | null
   subnetBase: { firstOctet: number; secondOctet: number }
   hasStaticIpsInSubnet?: boolean
@@ -142,15 +142,19 @@ function nonEmptyList(control: AbstractControl): ValidationErrors | null {
                 />
               </tui-textfield>
               <tui-textfield>
-                <input tuiInput value="1" disabled />
+                <input tuiInput [value]="hostOctet" disabled />
               </tui-textfield>
             </div>
           </fieldset>
           <tui-error formControlName="subnet" />
-          @if (context.data.vpnSubnet; as vpnSubnet) {
+          @if (context.data.vpnSubnet !== undefined) {
             <tui-textfield>
               <label tuiLabel>{{ 'Inbound VPN subnet' | i18n }}</label>
-              <input tuiInput [readonly]="true" [value]="vpnSubnet" />
+              <input
+                tuiInput
+                [value]="context.data.vpnSubnet ?? ('Not set' | i18n)"
+                [readonly]="true"
+              />
             </tui-textfield>
           }
           <fieldset>
@@ -408,13 +412,25 @@ class AddProfile {
   private readonly i18n = inject(i18nPipe)
   private readonly builder = inject(NonNullableFormBuilder)
   private readonly existing = this.context.data.existing
-  private readonly usedSubnets = this.context.data.usedSubnets
+  private readonly existingOctets = this.existing?.gateway_ip.split('.')
+  private readonly existingSubnet = this.existingOctets
+    ? Number(this.existingOctets[2])
+    : undefined
+  private readonly takenSubnets = new Map<number, string>([
+    ...this.context.data.vpnSubnets.map(
+      subnet => [subnet, 'vpnSubnet'] as const,
+    ),
+    ...this.context.data.usedSubnets.map(
+      subnet => [subnet, 'duplicateSubnet'] as const,
+    ),
+  ])
   private readonly dnsConfig = this.parseDnsOverride()
   private readonly dialogs = inject(TuiResponsiveDialogService)
 
   protected readonly tab = signal(0)
   protected readonly outboundVpns = this.context.data.outboundVpns
   protected readonly subnetBase = computed(() => this.context.data.subnetBase)
+  protected readonly hostOctet = this.existingOctets?.[3] ?? '1'
   protected readonly scheduleWindows = signal<ScheduleWindow[]>(
     this.context.data.scheduleWindows ?? [],
   )
@@ -430,13 +446,17 @@ class AddProfile {
       ],
     ],
     subnet: [
-      this.nextAvailableSubnet(),
+      this.existingSubnet ?? this.nextAvailableSubnet(),
       [
         Validators.required,
         Validators.min(0),
         Validators.max(254),
-        CustomValidators.subnetTaken(this.usedSubnets, 'duplicateSubnet'),
-        CustomValidators.subnetTaken(this.context.data.vpnSubnets, 'vpnSubnet'),
+        (control: AbstractControl): ValidationErrors | null => {
+          const conflict = this.takenSubnets.get(control.value)
+          return conflict && control.value !== this.existingSubnet
+            ? { [conflict]: true }
+            : null
+        },
       ],
     ],
     outboundType: [this.getOutboundType()],
@@ -595,12 +615,8 @@ class AddProfile {
   }
 
   private nextAvailableSubnet(): number {
-    if (this.existing) {
-      return parseInt(this.existing.gateway_ip.split('.')[2], 10)
-    }
-    const taken = [...this.usedSubnets, ...this.context.data.vpnSubnets]
     for (let i = 1; i <= 254; i++) {
-      if (!taken.includes(i)) return i
+      if (!this.takenSubnets.has(i)) return i
     }
     return 1
   }
@@ -784,7 +800,7 @@ class AddProfile {
       const subnet = this.subnetBase()
       this.context.completeWith({
         fullname: val.fullname,
-        gateway_ip: `${subnet.firstOctet}.${subnet.secondOctet}.${val.subnet}.1`,
+        gateway_ip: `${subnet.firstOctet}.${subnet.secondOctet}.${val.subnet}.${this.hostOctet}`,
         outbound: val.outboundType === 'vpn' ? val.outboundVpn : 'wan',
         lan_access,
         wan_access,
