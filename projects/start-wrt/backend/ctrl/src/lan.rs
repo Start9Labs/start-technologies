@@ -242,6 +242,7 @@ pub async fn ipv4_set<C: CtrlContext>(
             ErrorKind::ParseNetAddress,
         )
     })?;
+    let _vpn_lock = crate::vpn_server::lock_live_vpn_changes(&ctx).await?;
     let mut retries = 4;
     loop {
         let arena = Arena::new();
@@ -318,6 +319,9 @@ pub async fn ipv4_set<C: CtrlContext>(
             Default::default()
         };
 
+        if ctx.effectful() {
+            removed_vpns.stop().await?;
+        }
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
         match dump_result {
@@ -362,7 +366,7 @@ pub async fn ipv4_set<C: CtrlContext>(
                             .cloned(),
                     );
                     restart_network_services(ifaces).await;
-                    removed_vpns.apply_post_reload().await;
+                    removed_vpns.clear_proxy_arp().await;
                 }
                 return Ok(());
             }

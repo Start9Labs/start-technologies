@@ -970,8 +970,7 @@ pub async fn delete<C: CtrlContext>(
         return Ok(deleted);
     }
 
-    // Resolve the profile interface name before the retry loop so we can
-    // use it for ifdown after dump_all succeeds (delete_config consumes the query).
+    let _vpn_lock = crate::vpn_server::lock_live_vpn_changes(&ctx).await?;
     let interface_name = {
         let arena = Arena::new();
         let cfgs = parse_all(ctx.uci_root(), &arena, &["startwrt"]).await?;
@@ -998,6 +997,9 @@ pub async fn delete<C: CtrlContext>(
             }
         };
         deleted.name_devices(&crate::port_control::device_display_names(&cfgs["dhcp"])?);
+        if ctx.effectful() {
+            crate::vpn_server::stop_inbound_vpn(&wg_interface_name).await?;
+        }
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
         match dump_result {
@@ -1022,12 +1024,6 @@ pub async fn delete<C: CtrlContext>(
                     let smartdns_groups = dns::load_smartdns_groups(ctx.uci_root()).await?;
                     dns::apply_smartdns_groups(smartdns_groups).await?;
 
-                    // Bring down the WireGuard interface before reloading services.
-                    // reload_system() alone won't tear down an active WireGuard tunnel.
-                    let _ = crate::run_quiet_async(
-                        tokio::process::Command::new("ifdown").arg(&wg_interface_name),
-                    )
-                    .await;
                     crate::published_ports::sync_v6_mac_bind_logged(ctx.uci_root()).await;
                     if let Err(e) = crate::lan_guard::sync_ra_allow(ctx.uci_root()).await {
                         tracing::error!(
@@ -1497,6 +1493,7 @@ pub async fn set<C: CtrlContext>(
     let mut profile = req.profile;
     let force = req.force;
     let name = profile.id.fullname.clone().unwrap_or_default();
+    let _vpn_lock = crate::vpn_server::lock_live_vpn_changes(&ctx).await?;
     let mut retries = 4;
     loop {
         let arena = Arena::new();
@@ -1579,6 +1576,9 @@ pub async fn set<C: CtrlContext>(
             Default::default()
         };
 
+        if ctx.effectful() {
+            removed_vpns.stop().await?;
+        }
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
         match dump_result {
@@ -1616,7 +1616,7 @@ pub async fn set<C: CtrlContext>(
                             crate::ethernet::bounce_ports(&ports).await;
                         }
                     }
-                    removed_vpns.apply_post_reload().await;
+                    removed_vpns.clear_proxy_arp().await;
                 }
                 // Keep the schedule crontab in sync: its window-start commands
                 // embed the egress zone ("wan" vs "vpn_<X>"), which depends on
