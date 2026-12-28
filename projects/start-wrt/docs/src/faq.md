@@ -205,4 +205,4 @@ This can happen when every DNS server you set in [WAN Settings](wan.md#dns) uses
 
 To fix it, turn off **Secure (DoH)** for your servers under **DNS** in [WAN Settings](wan.md#dns), and save. Websites load again, and the router corrects its clock within about five minutes. Then turn **Secure (DoH)** back on and save.
 
-If websites still don't load with **Secure (DoH)** off, your DNS provider may only support DoH. Write down your servers, select **Get from ISP**, and save. After five minutes, set DNS back to **Custom** and enter your servers again.
+If websites still don't load with **Secure (DoH)** off, your DNS provider may only support DoH. Write down your server addresses, select **Get from ISP**, and save. If that still doesn't restore website access, use **Custom** with a reachable plain DNS server and leave **Secure (DoH)** off for that server. Once websites load, give the router about five minutes to synchronize its clock. Then restore your original **Custom** server addresses, turn **Secure (DoH)** back on for each one, and save. Check that websites still load.
