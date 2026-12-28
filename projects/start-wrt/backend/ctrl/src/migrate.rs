@@ -63,6 +63,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::ScopeIpv6Names,
     Migration::AdminProfileOnLanVlan,
     Migration::RemoveOrphanedProfileRouting,
+    Migration::RestoreWanRouteMetric,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -119,6 +120,8 @@ enum Migration {
     AdminProfileOnLanVlan,
     /// Earlier releases left most of a deleted profile's policy routing behind.
     RemoveOrphanedProfileRouting,
+    /// Earlier releases recreated the WAN without a metric on an Ethernet save.
+    RestoreWanRouteMetric,
 }
 
 impl Migration {
@@ -145,7 +148,9 @@ impl Migration {
                     .await
                     .map(|_| ())
             }
-            Migration::RankWanBehindProfiles => rank_wan_behind_profiles(root).await,
+            Migration::RankWanBehindProfiles | Migration::RestoreWanRouteMetric => {
+                rank_wan_behind_profiles(root).await
+            }
             Migration::BindDevicePermissionsToProfiles => {
                 bind_device_permissions_to_profiles(root).await
             }
@@ -185,7 +190,8 @@ impl Migration {
             | Migration::StoreVpnClientMtus
             | Migration::RouteVpnChainsByParent
             | Migration::ScopeIpv6Names
-            | Migration::RemoveOrphanedProfileRouting => false,
+            | Migration::RemoveOrphanedProfileRouting
+            | Migration::RestoreWanRouteMetric => false,
             Migration::AdminProfileOnLanVlan => true,
         }
     }
@@ -243,6 +249,9 @@ impl Migration {
             Migration::AdminProfileOnLanVlan => "keep the Admin profile on the VLAN the LAN uses",
             Migration::RemoveOrphanedProfileRouting => {
                 "remove routes left behind by deleted Security Profiles"
+            }
+            Migration::RestoreWanRouteMetric => {
+                "restore the default WAN route metric where it is missing"
             }
         }
     }
@@ -1672,22 +1681,49 @@ config route 'vcrb_wg_child'
         }
     }
 
+    const WAN_WITHOUT_METRIC: &str =
+        "config interface 'wan'\n\toption device 'eth1'\n\toption proto 'dhcp'\n";
+    const V1_5_1_RECORD: &str = "23\n";
+    const V1_6_0_RECORD: &str = "25\n";
+
     #[tokio::test]
-    async fn wan_ranks_behind_profiles_unless_its_metric_is_set() {
-        const WAN: &str = "config interface 'wan'\n\toption device 'eth1'\n\toption proto 'dhcp'\n";
-        for (network, expected) in [
-            (WAN.to_string(), "\toption metric '10'\n"),
-            (
-                format!("{WAN}\toption metric '5'\n"),
-                "\toption metric '5'\n",
-            ),
-        ] {
-            let dir = router(None, true);
-            write(&dir, "etc/config/network", &network);
-            rank_wan_behind_profiles(dir.path()).await.unwrap();
-            rank_wan_behind_profiles(dir.path()).await.unwrap();
-            assert_eq!(read(&dir, "etc/config/network"), format!("{WAN}{expected}"));
+    async fn firmware_upgrades_restore_only_a_missing_wan_metric() {
+        for previous in [V1_5_1_RECORD, V1_6_0_RECORD] {
+            for (metric, expected) in [
+                ("", "\toption metric '10'\n"),
+                ("\toption metric '0'\n", "\toption metric '0'\n"),
+            ] {
+                let dir = router(Some(previous), true);
+                crate::adopt::stage_package(dir.path());
+                crate::adopt::stage_image(dir.path());
+                write(
+                    &dir,
+                    "etc/config/network",
+                    &format!("{WAN_WITHOUT_METRIC}{metric}"),
+                );
+                run(dir.path()).await.unwrap();
+                assert_eq!(
+                    read(&dir, "etc/config/network"),
+                    format!("{WAN_WITHOUT_METRIC}{expected}"),
+                );
+                assert_eq!(record(&dir), current());
+            }
         }
+    }
+
+    #[tokio::test]
+    async fn package_upgrades_leave_an_unset_wan_metric_alone() {
+        let dir = router(Some(V1_6_0_RECORD), true);
+        crate::adopt::stage_package(dir.path());
+        write(&dir, "etc/config/network", WAN_WITHOUT_METRIC);
+        write(
+            &dir,
+            "etc/config/startwrt",
+            "config install 'install'\n\toption mode 'apk'\n\toption adopted '1'\n",
+        );
+        run(dir.path()).await.unwrap();
+        assert_eq!(read(&dir, "etc/config/network"), WAN_WITHOUT_METRIC);
+        assert_eq!(record(&dir), current());
     }
 
     #[tokio::test]
