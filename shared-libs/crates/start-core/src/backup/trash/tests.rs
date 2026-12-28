@@ -68,9 +68,9 @@ fn queued_sweep_stops_only_after_its_last_waiter_drops() {
                 std::fs::create_dir(&trash).unwrap();
                 let entry = trash.join("abandoned-backup");
                 std::fs::write(&entry, b"old").unwrap();
-                let sweep = ensure_sweep(Directory(root.path().to_owned()))
-                    .await
-                    .unwrap();
+                let mount = Arc::new(Directory(root.path().to_owned()));
+                let mount_probe = Arc::downgrade(&mount);
+                let sweep = ensure_sweep(mount).await.unwrap();
                 let retained = keep_waiter.then(|| sweep.clone());
                 let (started, running) = tokio::sync::oneshot::channel();
                 let (release, released) = std::sync::mpsc::channel();
@@ -82,12 +82,14 @@ fn queued_sweep_stops_only_after_its_last_waiter_drops() {
                 let mut sweep = Box::pin(sweep);
                 assert!(futures::poll!(&mut sweep).is_pending());
                 drop(sweep);
+                assert!(mount_probe.upgrade().is_some());
                 let drain = wait_for_filesystem_cleanup();
                 tokio::pin!(drain);
                 assert!(futures::poll!(&mut drain).is_pending());
                 release.send(()).unwrap();
                 blocker.await.unwrap();
                 drain.await;
+                assert!(mount_probe.upgrade().is_none());
                 assert_eq!(entry.exists(), !keep_waiter);
                 if let Some(retained) = retained {
                     retained.await.unwrap();
@@ -97,6 +99,53 @@ fn queued_sweep_stops_only_after_its_last_waiter_drops() {
                     .unwrap();
                 assert!(!trash.exists());
             }
+        });
+}
+
+#[test]
+fn queued_obsolete_deletion_keeps_its_mount_until_cancelled_work_stops() {
+    use crate::util::cleanup::{FILESYSTEM_CLEANUP_TEST_LOCK, wait_for_filesystem_cleanup};
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let _serial = FILESYSTEM_CLEANUP_TEST_LOCK.lock().await;
+            wait_for_filesystem_cleanup().await;
+            let root = tempfile::tempdir().unwrap();
+            let previous = root.path().join("luks.old");
+            std::fs::create_dir(&previous).unwrap();
+            let entry = previous.join("key");
+            std::fs::write(&entry, b"old").unwrap();
+            let mount = Arc::new(Directory(root.path().to_owned()));
+            let mount_probe = Arc::downgrade(&mount);
+            let (started, running) = tokio::sync::oneshot::channel();
+            let (release, released) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                started.send(()).unwrap();
+                released.recv().unwrap();
+            });
+            running.await.unwrap();
+            let mut deletion = Box::pin(remove_obsolete_tree(mount, Path::new("luks.old")));
+            assert!(futures::poll!(&mut deletion).is_pending());
+            drop(deletion);
+            assert!(mount_probe.upgrade().is_some());
+            let drain = wait_for_filesystem_cleanup();
+            tokio::pin!(drain);
+            assert!(futures::poll!(&mut drain).is_pending());
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+            drain.await;
+            assert!(mount_probe.upgrade().is_none());
+            assert_eq!(std::fs::read(&entry).unwrap(), b"old");
+            let mount =
+                remove_obsolete_tree(Directory(root.path().to_owned()), Path::new("luks.old"))
+                    .await
+                    .unwrap();
+            assert_eq!(mount.path(), root.path());
+            assert!(!previous.exists());
         });
 }
 

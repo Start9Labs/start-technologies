@@ -85,17 +85,11 @@ async fn sweep<G: GenericMountGuard>(guard: G) -> Result<(), Error> {
     let trash = trash_dir(guard.path());
     let cancelled = CancellationToken::new();
     let _cancel_on_drop = cancelled.clone().drop_guard();
-    blocking_fs_at(guard.path(), move |root| {
-        let result = root.remove_dir_all_checked(TRASH_DIR_NAME, || {
-            if cancelled.is_cancelled() {
-                return Err(std::io::ErrorKind::Interrupted.into());
-            }
-            Ok(())
-        });
-        match result {
-            Err(e)
-                if e.kind() == std::io::ErrorKind::NotFound
-                    || e.raw_os_error() == Some(libc::ENOTEMPTY) => {}
+    let path = guard.path().to_owned();
+    blocking_fs_at(&path, move |root| {
+        let _mount = guard;
+        match remove_tree_until_cancelled(&root, TRASH_DIR_NAME, &cancelled) {
+            Err(e) if e.raw_os_error() == Some(libc::ENOTEMPTY) => {}
             result => result?,
         }
         if !cancelled.is_cancelled() {
@@ -105,4 +99,41 @@ async fn sweep<G: GenericMountGuard>(guard: G) -> Result<(), Error> {
     })
     .await
     .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("rm -rf {trash:?}")))
+}
+
+pub(super) fn remove_tree_until_cancelled(
+    root: &Dir,
+    entry: impl AsRef<Path>,
+    cancelled: &CancellationToken,
+) -> std::io::Result<()> {
+    use std::io::ErrorKind::{Interrupted, NotFound};
+
+    match root.remove_dir_all_checked(entry, || {
+        if cancelled.is_cancelled() {
+            Err(Interrupted.into())
+        } else {
+            Ok(())
+        }
+    }) {
+        Err(e) if e.kind() == NotFound || (e.kind() == Interrupted && cancelled.is_cancelled()) => {
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+/// Keeps the backing mount until deletion stops at a cancellation checkpoint.
+pub(super) async fn remove_obsolete_tree<G: GenericMountGuard>(
+    guard: G,
+    relative: &Path,
+) -> Result<G, Error> {
+    let path = guard.path().to_owned();
+    let relative = relative.to_owned();
+    let cancelled = CancellationToken::new();
+    let _cancel_on_drop = cancelled.clone().drop_guard();
+    blocking_fs_at(&path, move |root| {
+        remove_tree_until_cancelled(&root, relative, &cancelled)?;
+        Ok(guard)
+    })
+    .await
 }
