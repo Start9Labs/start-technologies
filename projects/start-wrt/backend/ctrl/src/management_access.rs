@@ -1,6 +1,6 @@
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::Path;
 
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
@@ -48,23 +48,26 @@ pub(crate) async fn admits(ctx: &impl CtrlContext, tcp: Option<TcpMetadata>) -> 
 }
 
 async fn admits_ipv4(ctx: &impl CtrlContext, peer: Ipv4Addr) -> Result<bool, Error> {
-    admits_ipv4_routed(ctx, peer, crate::adopt::guest_flag(), |peer| {
-        route_device(peer.into())
-    })
-    .await
+    let guest_root = crate::adopt::is_guest().then_some(Path::new("/"));
+    admits_ipv4_routed(ctx, peer, guest_root, |peer| route_device(peer.into())).await
 }
 
 /// Managed off-subnet peers require an identified route device.
 async fn admits_ipv4_routed<R: Future<Output = Option<String>>>(
     ctx: &impl CtrlContext,
     peer: Ipv4Addr,
-    guest_mode: &AtomicBool,
+    guest_root: Option<&Path>,
     route: impl FnOnce(Ipv4Addr) -> R,
 ) -> Result<bool, Error> {
+    // Adoption saves pending activation before advancing the migration record.
+    let legacy = match guest_root {
+        Some(root) => crate::migrate::record_predates_router_access(root).await,
+        None => Ok(false),
+    };
     let networks = PeerNetworks::read(ctx).await?;
-    // The stock firewall governs unadopted installs without profiles.
-    let unadopted = guest_mode.load(Ordering::Relaxed) && !networks.has_profile_config;
-    if unadopted || networks.awaits_admin {
+    if networks.awaits_admin
+        || (guest_root.is_some() && (!networks.has_profile_config || legacy?))
+    {
         return Ok(true);
     }
     // Configured non-Admin subnets stay blocked during bridge changes.
@@ -174,42 +177,64 @@ config interface 'wan'
     #[tokio::test]
     async fn stock_management_uses_the_stock_firewall_until_profiles_are_configured() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = TestContext(dir.path().to_path_buf());
-        let policy = dir.path().join("startwrt");
-        let network = dir.path().join("network");
-        let guest_mode = AtomicBool::new(true);
+        let uci = dir.path().join("etc/config");
+        std::fs::create_dir_all(&uci).unwrap();
+        std::fs::create_dir_all(dir.path().join("etc/startwrt")).unwrap();
+        let policy = uci.join("startwrt");
+        let network = uci.join("network");
+        let ctx = TestContext(uci);
+        let guest_root = Some(dir.path());
         let peer = Ipv4Addr::new(192, 168, 0, 50);
         let stock_lan = |_| async { Some("br-lan".into()) };
         std::fs::write(&policy, "config install 'install'\n\toption mode 'apk'\n").unwrap();
         std::fs::write(&network, ROUTER_NETWORKS).unwrap();
-        assert!(admits_ipv4_routed(&ctx, peer, &guest_mode, stock_lan)
+        assert!(admits_ipv4_routed(&ctx, peer, guest_root, stock_lan)
             .await
             .unwrap());
 
+        crate::migrate::on_adopt(dir.path()).await.unwrap();
         std::fs::write(&policy, ADMIN_PROFILE).unwrap();
         std::fs::write(&network, "").unwrap();
-        assert!(!admits_ipv4_routed(&ctx, peer, &guest_mode, stock_lan)
+        assert!(!admits_ipv4_routed(&ctx, peer, guest_root, stock_lan)
             .await
             .unwrap());
 
         std::fs::write(&network, ROUTER_NETWORKS).unwrap();
         let unmanaged = Ipv4Addr::new(192, 168, 2, 50);
         let other_bridge = |_| async { Some("br-other".into()) };
-        for guest in [true, false] {
-            guest_mode.store(guest, Ordering::Relaxed);
-            assert!(
-                admits_ipv4_routed(&ctx, peer, &guest_mode, stock_lan)
-                    .await
-                    .unwrap(),
-                "Admin, guest mode {guest}"
-            );
-            assert!(
-                !admits_ipv4_routed(&ctx, unmanaged, &guest_mode, other_bridge)
-                    .await
-                    .unwrap(),
-                "unknown bridge, guest mode {guest}"
-            );
+        for guest_root in [Some(dir.path()), None] {
+            assert!(admits_ipv4_routed(&ctx, peer, guest_root, stock_lan)
+                .await
+                .unwrap());
+            assert!(!admits_ipv4_routed(&ctx, unmanaged, guest_root, other_bridge)
+                .await
+                .unwrap());
         }
+    }
+
+    #[tokio::test]
+    async fn retained_1_6_profiles_can_be_readopted() {
+        let dir = tempfile::tempdir().unwrap();
+        let uci = dir.path().join("etc/config");
+        std::fs::create_dir_all(&uci).unwrap();
+        std::fs::write(uci.join("startwrt"), ADMIN_PROFILE).unwrap();
+        std::fs::write(uci.join("network"), ROUTER_NETWORKS).unwrap();
+        let ctx = TestContext(uci);
+        let peer = Ipv4Addr::new(192, 168, 2, 50);
+        let other_bridge = |_| async { Some("br-other".into()) };
+        let guest_root = Some(dir.path());
+        assert!(!admits_ipv4_routed(&ctx, peer, guest_root, other_bridge)
+            .await
+            .unwrap());
+
+        std::fs::create_dir_all(dir.path().join("etc/startwrt")).unwrap();
+        std::fs::write(dir.path().join("etc/startwrt/migrations"), "25\n").unwrap();
+        assert!(admits_ipv4_routed(&ctx, peer, guest_root, other_bridge)
+            .await
+            .unwrap());
+        assert!(!admits_ipv4_routed(&ctx, peer, None, other_bridge)
+            .await
+            .unwrap());
     }
 
     #[tokio::test]
@@ -257,7 +282,6 @@ config interface 'wg_guest'
             ),
         )
         .unwrap();
-        let guest_mode = AtomicBool::new(false);
         for (peer, device, admitted) in [
             ("10.50.0.5", "br-lan.101", false),
             ("10.60.0.5", "br-lan", true),
@@ -272,7 +296,7 @@ config interface 'wg_guest'
             ("203.0.113.7", "lo", true),
             ("192.168.101.50", "br-lan", false),
         ] {
-            let routed = admits_ipv4_routed(&ctx, peer.parse().unwrap(), &guest_mode, |_| async {
+            let routed = admits_ipv4_routed(&ctx, peer.parse().unwrap(), None, |_| async {
                 Some(device.to_string())
             })
             .await
@@ -281,7 +305,7 @@ config interface 'wg_guest'
         }
         let peer = "10.50.0.5".parse().unwrap();
         assert!(
-            admits_ipv4_routed(&ctx, peer, &guest_mode, |_| async { None })
+            admits_ipv4_routed(&ctx, peer, None, |_| async { None })
                 .await
                 .is_err()
         );
@@ -290,7 +314,7 @@ config interface 'wg_guest'
         std::fs::write(policy, ADMIN_PROFILE).unwrap();
         for peer in ["192.168.101.50", "10.8.1.2"] {
             let retired_vpn =
-                admits_ipv4_routed(&ctx, peer.parse().unwrap(), &guest_mode, |_| async {
+                admits_ipv4_routed(&ctx, peer.parse().unwrap(), None, |_| async {
                     Some("wg_guest".into())
                 });
             assert!(!retired_vpn.await.unwrap(), "{peer} via retired VPN");
