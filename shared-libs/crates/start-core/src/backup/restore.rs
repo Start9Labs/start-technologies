@@ -106,8 +106,9 @@ pub async fn restore_packages_rpc(
         Some(id) => id,
         None => peek.as_public().as_server_info().as_id().de()?,
     };
-    let backup_guard =
-        BackupMountGuard::mount(fs.mount(ReadWrite).await?, &server_id, &password).await?;
+    let backup_guard = Arc::new(
+        BackupMountGuard::mount(fs.mount(ReadWrite).await?, &server_id, &password).await?,
+    );
 
     let tasks = restore_packages(&ctx, backup_guard, ids).await?;
 
@@ -167,8 +168,9 @@ pub async fn recover_full_server(
 ) -> Result<(SetupResult, RpcContext), Error> {
     let mut restore_phase = restore_phase.or_not_found("restore progress")?;
 
-    let backup_guard =
-        BackupMountGuard::mount(recovery_source, server_id, recovery_password).await?;
+    let backup_guard = Arc::new(
+        BackupMountGuard::mount(recovery_source, server_id, recovery_password).await?,
+    );
 
     let os_backup_path = backup_guard.path().join("os-backup.json");
     let mut os_backup: OsBackup = IoFormat::Json.from_slice(
@@ -235,7 +237,9 @@ pub async fn recover_full_server(
     restore_phase.set_total((ids.len() + volume_ids.len()) as u64);
     restore_phase.set_units(Some(ProgressUnits::Steps));
     for id in volume_ids {
-        if let Err(error) = super::volume::restore_volume(&rpc_ctx, &backup_guard, &id).await {
+        if let Err(error) =
+            super::volume::restore_volume(&rpc_ctx, backup_guard.clone(), &id).await
+        {
             tracing::error!(
                 "{}",
                 t!("backup.volume.restore-error", id = id, error = error)
@@ -279,13 +283,12 @@ pub async fn recover_full_server(
 #[instrument(skip(ctx, backup_guard))]
 async fn restore_packages<G: GenericMountGuard>(
     ctx: &RpcContext,
-    backup_guard: BackupMountGuard<G>,
+    backup_guard: Arc<BackupMountGuard<G>>,
     ids: Vec<PackageId>,
 ) -> Result<BTreeMap<PackageId, DownloadInstallFuture>, Error> {
-    let backup_guard = Arc::new(backup_guard);
     let mut tasks = BTreeMap::new();
     for id in ids {
-        let backup_dir = backup_guard.clone().package_backup(&id).await?;
+        let backup_dir = backup_guard.package_backup(&id).await?;
         let s9pk_path = backup_dir.path().join(&id).with_extension("s9pk");
         let task = ctx
             .services

@@ -421,7 +421,7 @@ async fn perform_backup(
         phase.start();
         let (info, report) = volume::measure_backup(
             name,
-            volume::backup_volume(ctx, &backup_guard, id, destination),
+            volume::backup_volume(ctx, backup_guard.clone(), id, destination),
         )
         .await;
         if let Some(info) = info {
@@ -430,7 +430,7 @@ async fn perform_backup(
         phase.complete();
         shared_report.insert(id.clone(), report);
     }
-    let mut backup_guard = Arc::try_unwrap(backup_guard).map_err(|_| {
+    let backup_guard = Arc::try_unwrap(backup_guard).map_err(|_| {
         Error::new(
             eyre!("{}", t!("backup.bulk.leaked-reference")),
             ErrorKind::Incoherent,
@@ -451,11 +451,11 @@ async fn perform_backup(
         .await?;
     os_backup_file.save().await?;
 
-    let luks_folder_old = backup_guard.path().join("luks.old");
-    crate::util::io::delete_dir(&luks_folder_old).await?;
+    let previous_luks = Path::new("luks.old");
+    let mut backup_guard = super::trash::remove_obsolete_tree(backup_guard, previous_luks).await?;
     let luks_folder_bak = backup_guard.path().join("luks");
     if tokio::fs::metadata(&luks_folder_bak).await.is_ok() {
-        tokio::fs::rename(&luks_folder_bak, &luks_folder_old).await?;
+        tokio::fs::rename(&luks_folder_bak, backup_guard.path().join(previous_luks)).await?;
     }
     let luks_folder = Path::new("/media/startos/config/luks");
     if tokio::fs::metadata(&luks_folder).await.is_ok() {

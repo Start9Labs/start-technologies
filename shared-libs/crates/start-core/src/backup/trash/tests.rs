@@ -68,9 +68,9 @@ fn queued_sweep_stops_only_after_its_last_waiter_drops() {
                 std::fs::create_dir(&trash).unwrap();
                 let entry = trash.join("abandoned-backup");
                 std::fs::write(&entry, b"old").unwrap();
-                let sweep = ensure_sweep(Directory(root.path().to_owned()))
-                    .await
-                    .unwrap();
+                let mount = Arc::new(Directory(root.path().to_owned()));
+                let mount_probe = Arc::downgrade(&mount);
+                let sweep = ensure_sweep(mount).await.unwrap();
                 let retained = keep_waiter.then(|| sweep.clone());
                 let (started, running) = tokio::sync::oneshot::channel();
                 let (release, released) = std::sync::mpsc::channel();
@@ -82,12 +82,14 @@ fn queued_sweep_stops_only_after_its_last_waiter_drops() {
                 let mut sweep = Box::pin(sweep);
                 assert!(futures::poll!(&mut sweep).is_pending());
                 drop(sweep);
+                assert!(mount_probe.upgrade().is_some());
                 let drain = wait_for_filesystem_cleanup();
                 tokio::pin!(drain);
                 assert!(futures::poll!(&mut drain).is_pending());
                 release.send(()).unwrap();
                 blocker.await.unwrap();
                 drain.await;
+                assert!(mount_probe.upgrade().is_none());
                 assert_eq!(entry.exists(), !keep_waiter);
                 if let Some(retained) = retained {
                     retained.await.unwrap();
