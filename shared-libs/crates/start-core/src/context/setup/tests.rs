@@ -171,6 +171,33 @@ async fn observer_drop_and_unopened_guid_do_not_abort_work_or_retain_its_context
 }
 
 #[tokio::test]
+async fn disk_inspection_holds_exclusive_access_after_request_cancellation() {
+    let (context, _server) = context();
+    let (started, inspecting) = oneshot::channel();
+    let (finish, cleanup) = oneshot::channel();
+    let request = {
+        let context = context.clone();
+        tokio::spawn(async move {
+            context
+                .inspect_disks(async move {
+                    started.send(()).unwrap();
+                    cleanup.await.unwrap();
+                    Ok(Vec::new())
+                })
+                .await
+        })
+    };
+    inspecting.await.unwrap();
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    assert!(context.disk_access.try_lock().is_err());
+    finish.send(()).unwrap();
+    let _access = tokio::time::timeout(Duration::from_secs(2), context.disk_access.lock())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn worker_failure_is_an_error_not_completion_or_an_indefinite_progress_stream() {
     let (context, _server) = context();
     context

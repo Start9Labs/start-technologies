@@ -15,7 +15,6 @@ openwrt/feeds/
 openwrt/dl/
 openwrt/.config
 openwrt/.config.old
-openwrt/files/
 
 # Rust build
 backend/target/

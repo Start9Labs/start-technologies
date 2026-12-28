@@ -161,6 +161,10 @@ whatever mode the app's `FRONTEND.md` records.
   the breakpoint.
 - **No cleaner on a select.** `[tuiTextfieldCleaner]="false"` on every `tui-textfield` holding
   an `input[tuiSelect]`; the default is on, and it also lets Backspace clear the choice.
+- **No `input[tuiSelect]` on phones.** `@if (mobile)` swaps in `select[tuiSelect]`, the native
+  picker, with the data list desktop-only (forms.md, Field anatomy).
+- **No long label inside a textfield.** Taiga keeps it to one line with an ellipsis; explain in
+  a `tui-icon[tuiTooltip]` instead, or wrap the textfield in the label.
 - **No route-level `providers`,** no resolvers, few guards (inline `canMatch` arrows).
   Providers go on components — lazy-route providers spin up confusing semi-root injectors.
 - **No `@media` queries** for the app-standard mobile swap: `tui-root._mobile &` CSS,
@@ -201,6 +205,9 @@ input<T | null>(null)       display: grid on :host of a wrapper around one child
 display: contents [on :host around one Taiga primitive]   outline: none
 [(tuiDropdownOpen)] [for a plain menu]                     .trim() [in a submit handler]
 box-shadow: 0 … rgb(        tui-icon { color              border-radius [on a hand-built pill/avatar/card]
+[tuiCardLarge] + [tuiCardLarge] [in a component's styles]
+tuiTextfieldSize="s" / tuiForm="s" [with a label[tuiLabel] inside the textfield]
+white-space / text-overflow [on a [tuiLabel]]   input tuiSelect [without a WA_IS_MOBILE select swap]
 ```
 
 Softer review questions: does a `computed` just reshape for the template (→ pipe)? Is a value

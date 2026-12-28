@@ -52,6 +52,8 @@ struct SystemInfoResponse {
     theme: String,
     remote_access: String,
     timezone: String,
+    /// A StartWRT firmware image, which firmware updates and factory reset act on.
+    image_install: bool,
 }
 rpc_toolkit::reflect_ts!(SystemInfoResponse);
 
@@ -111,6 +113,7 @@ async fn info<C: CtrlContext>(ctx: C) -> Result<SystemInfoResponse, Error> {
         theme: prefs.theme,
         remote_access: prefs.remote_access,
         timezone,
+        image_install: crate::adopt::is_image_install(),
     })
 }
 
@@ -118,6 +121,10 @@ async fn info<C: CtrlContext>(ctx: C) -> Result<SystemInfoResponse, Error> {
 pub(crate) const DEFAULT_REGISTRY_URL: &str = "https://startwrt-registry.start9.com";
 
 async fn newer_versions(_ctx: ServerContext) -> Result<Vec<VersionInfo>, Error> {
+    if !crate::adopt::is_image_install() {
+        return Ok(Vec::new());
+    }
+
     // Read registry URL from UCI config (fallback to default)
     let registry_url = read_registry_url().unwrap_or_else(|| DEFAULT_REGISTRY_URL.to_string());
 
@@ -618,6 +625,7 @@ pub async fn apply_remote_access<C: CtrlContext>(ctx: C) -> Result<Value, Error>
     }
 }
 
+/// An unchanged Remote Access mode leaves the firewall and Activity untouched.
 #[instrument(skip_all)]
 async fn set_preferences<C: CtrlContext>(
     ctx: C,
@@ -648,58 +656,26 @@ async fn set_preferences<C: CtrlContext>(
         }
     }
 
-    let needs_firewall = req.remote_access.is_some();
-    let configs: &[&str] = if needs_firewall {
-        &["startwrt", "firewall"]
-    } else {
-        &["startwrt"]
-    };
-
+    let uci_root = ctx.uci_root();
     let mut retries = 4;
     loop {
         let arena = Arena::new();
-        let mut cfgs = parse_all(ctx.uci_root(), &arena, configs).await?;
+        let mut cfgs = parse_all(&uci_root, &arena, &["startwrt"]).await?;
 
-        // Find existing preferences section or create one
-        let mut found = false;
-        let mut new_mode = None;
-        for section in &mut cfgs["startwrt"].sections {
-            if section.name().as_deref() == Some("preferences") {
-                if let Some(mut prefs) = section.get_typed::<UciPreferences>()? {
-                    if let Some(lang) = &req.language {
-                        prefs.language = lang.clone();
-                    }
-                    if let Some(theme) = &req.theme {
-                        prefs.theme = theme.clone();
-                    }
-                    if let Some(ra) = &req.remote_access {
-                        new_mode = Some(ra.clone());
-                        prefs.remote_access = ra.clone();
-                    }
-                    section.set(&prefs)?;
-                    found = true;
-                    break;
-                }
-            }
+        let mut prefs = preferences(&cfgs["startwrt"])?;
+        let new_mode = req
+            .remote_access
+            .as_deref()
+            .filter(|mode| *mode != prefs.remote_access.as_str());
+        if let Some(lang) = &req.language {
+            prefs.language = lang.clone();
         }
-
-        if !found {
-            let mut prefs = UciPreferences::default();
-            if let Some(lang) = &req.language {
-                prefs.language = lang.clone();
-            }
-            if let Some(theme) = &req.theme {
-                prefs.theme = theme.clone();
-            }
-            if let Some(ra) = &req.remote_access {
-                new_mode = Some(ra.clone());
-                prefs.remote_access = ra.clone();
-            }
-            cfgs["startwrt"].append(&prefs, Some("preferences"))?;
+        if let Some(theme) = &req.theme {
+            prefs.theme = theme.clone();
         }
-
-        // Apply firewall rules if remote_access changed
-        if let Some(mode) = &new_mode {
+        if let Some(mode) = new_mode {
+            prefs.remote_access = mode.to_owned();
+            cfgs.extend(parse_all(&uci_root, &arena, &["firewall"]).await?);
             let (wan_ipv4, wan_ipv6s) = if ctx.effectful() {
                 (get_wan_ipv4().await?, get_wan_ipv6s().await?)
             } else {
@@ -707,34 +683,32 @@ async fn set_preferences<C: CtrlContext>(
             };
             apply_remote_access_config(&mut cfgs, mode, wan_ipv4, &wan_ipv6s);
         }
+        crate::profiles::upsert_named(&mut cfgs["startwrt"], "preferences", &prefs)?;
 
-        match dump_all(ctx.uci_root(), cfgs).await {
+        match dump_all(&uci_root, cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
                 retries -= 1;
                 continue;
             }
             Err(err) => {
-                if needs_firewall {
+                if let Some(mode) = new_mode {
                     crate::activity::log(
                         "system",
                         "remote-access",
                         false,
-                        &format!(
-                            "Failed to update remote access to '{}'",
-                            new_mode.as_deref().unwrap_or("unknown")
-                        ),
+                        &format!("Failed to update remote access to '{mode}'"),
                         Some(&err.to_string()),
                     );
                 }
                 return Err(err.into());
             }
             Ok(()) => {
-                if let Some(mode) = &new_mode {
+                if let Some(mode) = new_mode {
                     crate::activity::log(
                         "system",
                         "remote-access",
                         true,
-                        &format!("Updated remote access to '{}'", mode),
+                        &format!("Updated remote access to '{mode}'"),
                         None,
                     );
                     if ctx.effectful() {
@@ -790,6 +764,16 @@ async fn wipe_overlay() -> Result<(), Error> {
 
 #[instrument(skip_all)]
 async fn factory_reset(_ctx: ServerContext) -> Result<(), Error> {
+    // The wipe would take a package install's StartWRT with it.
+    if !crate::adopt::is_image_install() {
+        return Err(Error::new(
+            eyre!(
+                "factory reset restores a StartWRT firmware image — on this router, reset \
+                 OpenWrt from LuCI or remove the package with `apk del startwrt`"
+            ),
+            ErrorKind::InvalidRequest,
+        ));
+    }
     wipe_overlay().await?;
 
     // Spawn reboot after a short delay so the HTTP response can reach the client
@@ -1106,6 +1090,136 @@ mod tests {
             assert_eq!(set(mode).await.unwrap_err().kind, ErrorKind::InvalidValue);
             assert!(stored().contains("option remote_access 'always'"), "{mode}");
         }
+    }
+
+    #[tokio::test]
+    async fn set_preferences_leaves_the_firewall_alone_for_an_unchanged_remote_access() {
+        let set = |dir: &std::path::Path, theme: &str, mode: &str| {
+            set_preferences(
+                TestContext(dir.to_path_buf()),
+                DeserializeStdin(SetPreferencesReq {
+                    language: None,
+                    theme: Some(theme.to_string()),
+                    remote_access: Some(mode.to_string()),
+                }),
+            )
+        };
+        // A stray rule that reapplying any mode would remove.
+        let stray = format!(
+            "\nconfig rule '{REMOTE_RULE_PREFIX}stray'\n\toption name \
+             '{REMOTE_RULE_PREFIX}stray'\n\toption src 'wan'\n\toption dest_port '22'\n\tlist \
+             proto 'tcp'\n\toption target 'ACCEPT'\n"
+        );
+
+        for (startwrt, mode) in [
+            (
+                "config preferences 'preferences'\n\toption remote_access 'behind-nat'\n",
+                "behind-nat",
+            ),
+            ("", "never"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            setup_firewall_config(dir.path(), startwrt);
+            let firewall = dir.path().join("firewall");
+            let mut content = std::fs::read_to_string(&firewall).unwrap();
+            content.push_str(&stray);
+            std::fs::write(&firewall, &content).unwrap();
+            let modified = std::fs::metadata(&firewall).unwrap().modified().unwrap();
+
+            set(dir.path(), "dark", mode).await.unwrap();
+
+            assert_eq!(
+                std::fs::read_to_string(&firewall).unwrap(),
+                content,
+                "{mode}"
+            );
+            assert_eq!(
+                std::fs::metadata(&firewall).unwrap().modified().unwrap(),
+                modified,
+                "{mode}"
+            );
+            let stored = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
+            assert!(stored.contains("option theme 'dark'"), "{stored}");
+            assert!(
+                stored.contains(&format!("option remote_access '{mode}'")),
+                "{stored}"
+            );
+
+            set(dir.path(), "dark", "always").await.unwrap();
+
+            assert_eq!(
+                count_remote_rules(dir.path()).await,
+                REMOTE_ACCESS_PORTS.len()
+            );
+            assert!(!std::fs::read_to_string(&firewall)
+                .unwrap()
+                .contains(&format!("{REMOTE_RULE_PREFIX}stray")));
+        }
+    }
+
+    #[tokio::test]
+    async fn set_preferences_leaves_firewall_alone_after_a_matching_save_wins() {
+        #[derive(Clone)]
+        struct CompetingSave(PathBuf);
+
+        impl Context for CompetingSave {
+            fn runtime(&self) -> Option<Arc<Runtime>> {
+                None
+            }
+        }
+
+        impl CtrlContext for CompetingSave {
+            fn uci_root(&self) -> PathBuf {
+                self.0.clone()
+            }
+
+            fn effectful(&self) -> bool {
+                // The competing save lands after the first attempt reads its configs.
+                fs::write(
+                    self.0.join("startwrt"),
+                    "config preferences 'preferences'\n\toption remote_access 'behind-nat'\n\
+                     \toption language 'fr_FR'\n",
+                )
+                .unwrap();
+                false
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        setup_firewall_config(dir.path(), "");
+        for name in ["startwrt", "firewall"] {
+            fs::File::options()
+                .write(true)
+                .open(dir.path().join(name))
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH)
+                .unwrap();
+        }
+        let firewall = dir.path().join("firewall");
+        let modified = fs::metadata(&firewall).unwrap().modified().unwrap();
+
+        set_preferences(
+            CompetingSave(dir.path().to_path_buf()),
+            DeserializeStdin(SetPreferencesReq {
+                language: None,
+                theme: Some("dark".to_string()),
+                remote_access: Some("behind-nat".to_string()),
+            }),
+        )
+        .await
+        .unwrap();
+
+        let stored = fs::read_to_string(dir.path().join("startwrt")).unwrap();
+        assert!(
+            stored.contains("option remote_access 'behind-nat'"),
+            "{stored}"
+        );
+        assert!(stored.contains("option language 'fr_FR'"), "{stored}");
+        assert!(stored.contains("option theme 'dark'"), "{stored}");
+        assert_eq!(
+            fs::metadata(&firewall).unwrap().modified().unwrap(),
+            modified
+        );
     }
 
     #[test]

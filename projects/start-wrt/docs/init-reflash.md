@@ -260,16 +260,16 @@ Wi-Fi > Passwords lists the AP passphrase as the **Default** password (Admin pro
 
 ### Files
 
-| File                              | Purpose                                                                                        |
-| --------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `backend/ctrl/src/eeprom.rs`      | ONIE TLV parser, CRC-32 verification, tag 0x2F reader                                          |
-| `backend/ctrl/src/init.rs`        | `set_wifi_password` (default + manual modes), `configure_wifi`, `restore_wifi_if_needed`       |
-| `backend/ctrl/src/setup.rs`       | Reflash mode: disk detection, conffiles backup/restore, overlayfs management                   |
-| `backend/ctrl/src/flash.rs`       | Raw eMMC flash from microSD, partition manipulation                                            |
-| `backend/ctrl/src/bins/cli.rs`    | CLI dispatch — exposes `set-wifi-password`, `flash`, `verify`                                  |
-| `backend/ctrl/src/bins/daemon.rs` | Boot-time WiFi auto-restore, setup-mode detection, flash HTTP handler                          |
-| `build/stage-files.sh`            | Serial dispatcher (prints setup-mode hint, drops to login — no longer calls into startwrt-cli) |
-| `web/` (setup wizard)             | Angular wizard UI                                                                              |
+| File                                     | Purpose                                                                                        |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `backend/ctrl/src/eeprom.rs`             | ONIE TLV parser, CRC-32 verification, tag 0x2F reader                                          |
+| `backend/ctrl/src/init.rs`               | `set_wifi_password` (default + manual modes), `configure_wifi`, `restore_wifi_if_needed`       |
+| `backend/ctrl/src/setup.rs`              | Reflash mode: disk detection, conffiles backup/restore, overlayfs management                   |
+| `backend/ctrl/src/flash.rs`              | Raw eMMC flash from microSD, partition manipulation                                            |
+| `backend/ctrl/src/bins/cli.rs`           | CLI dispatch — exposes `set-wifi-password`, `flash`, `verify`                                  |
+| `backend/ctrl/src/bins/daemon.rs`        | Boot-time WiFi auto-restore, setup-mode detection, flash HTTP handler                          |
+| `backend/files/usr/sbin/startwrt-serial` | Serial dispatcher (prints setup-mode hint, drops to login — no longer calls into startwrt-cli) |
+| `web/` (setup wizard)                    | Angular wizard UI                                                                              |
 
 ### Reusable Code
 

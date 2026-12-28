@@ -11,11 +11,16 @@ See project-structure.md § SECURITY.md in the packaging guide.
 
 ## Reporting a vulnerability
 
-Email your report privately, never in a public issue, pull request or discussion:
+Report privately, never in a public issue, pull request or discussion:
 
-<!-- TODO: an address you read, and the fingerprint and location of an OpenPGP key if you have one. -->
+<!--
+TODO: at least one channel you read, such as an email address (with the fingerprint and
+location of an OpenPGP key if you have one) or GitHub's private vulnerability reporting form on
+a repository of yours where it is enabled. Delete the lines you don't use.
+-->
 
 - Email:
+- GitHub: https://github.com/<owner>/<repo>/security/advisories/new
 
 Include:
 

@@ -403,24 +403,89 @@ impl Sink<Message> for StalledSocket {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn existing_send_deadline_covers_stalled_encrypted_transport() {
-    let (state, _) = states().await;
-    let encrypted = EncryptedSocket {
-        inner: Box::new(StalledSocket),
+/// Accepts one wire message per interval.
+struct PacedSocket {
+    interval: Duration,
+    next: Pin<Box<tokio::time::Sleep>>,
+    accepted: Arc<AtomicUsize>,
+}
+impl Stream for PacedSocket {
+    type Item = Result<Message, axum::Error>;
+    fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Poll::Pending
+    }
+}
+impl Sink<Message> for PacedSocket {
+    type Error = axum::Error;
+    fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        ready!(self.get_mut().next.as_mut().poll(cx));
+        Poll::Ready(Ok(()))
+    }
+    fn start_send(self: Pin<&mut Self>, _: Message) -> Result<(), Self::Error> {
+        let this = self.get_mut();
+        this.accepted.fetch_add(1, Ordering::SeqCst);
+        let next = tokio::time::Instant::now() + this.interval;
+        this.next.as_mut().reset(next);
+        Ok(())
+    }
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.poll_ready(cx)
+    }
+    fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.poll_ready(cx)
+    }
+}
+
+fn encrypted_over(
+    state: SessionCipher,
+    inner: impl rpc_toolkit::WebSocketTransport + 'static,
+) -> EncryptedSocket {
+    EncryptedSocket {
+        inner: Box::new(rpc_toolkit::WriteStallTimeout::new(
+            inner,
+            Duration::from_secs(15),
+        )),
         codec: SessionCodec::new(state, NonZeroUsize::new(1024).unwrap(), BytesMut::new()),
         pending: VecDeque::new(),
         closing: None,
         fused: false,
-    };
-    let mut socket = crate::util::net::WebSocket::new(encrypted);
-    socket.set_send_timeout(Duration::from_secs(15));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_written_record_by_record_outlasts_the_stall_timeout() {
+    let (state, _) = states().await;
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let interval = Duration::from_secs(10);
+    let mut socket = encrypted_over(
+        state,
+        PacedSocket {
+            interval,
+            next: Box::pin(tokio::time::sleep(Duration::ZERO)),
+            accepted: accepted.clone(),
+        },
+    );
+    let started = tokio::time::Instant::now();
+    socket
+        .send(Message::Text("x".repeat(4 * MAX_PLAINTEXT).into()))
+        .await
+        .unwrap();
+    assert_eq!(accepted.load(Ordering::SeqCst), 5);
+    assert!(started.elapsed() >= interval * 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_wire_write_fails_and_ends_the_encrypted_stream() {
+    let (state, _) = states().await;
+    let mut socket = crate::util::net::WebSocket::new(encrypted_over(state, StalledSocket));
+    let started = tokio::time::Instant::now();
     assert!(socket.send(Message::Text("hello".into())).await.is_err());
+    assert_eq!(started.elapsed(), Duration::from_secs(15));
     assert!(socket.recv().await.is_none());
 }
 
 #[tokio::test(start_paused = true)]
-async fn close_result_reuses_the_existing_send_deadline() {
+async fn close_result_is_bounded_by_the_close_timeout() {
     let (state, _) = states().await;
     let encrypted = EncryptedSocket {
         inner: Box::new(StalledSocket),
@@ -430,7 +495,7 @@ async fn close_result_reuses_the_existing_send_deadline() {
         fused: false,
     };
     let mut socket = crate::util::net::WebSocket::new(encrypted);
-    socket.set_send_timeout(Duration::from_secs(15));
+    socket.set_close_timeout(Duration::from_secs(15));
     let started = tokio::time::Instant::now();
     assert!(
         socket
@@ -480,12 +545,12 @@ impl WebSocketUpgrader<PeerContext> for SecureUpgrade {
         &self,
         context: Arc<PeerContext>,
         _request: axum::http::request::Parts,
-        socket: axum::extract::ws::WebSocket,
+        socket: rpc_toolkit::BoxWebSocket,
         options: WebSocketOptions,
     ) -> BoxFuture<'static, Result<UpgradedWebSocket<PeerContext>, axum::Error>> {
         async move {
             let (peer, _, socket) = EncryptedSocket::accept(
-                Box::new(socket),
+                socket,
                 &signer(42).into(),
                 &[CONTEXT.into()],
                 options.max_message_size,
@@ -745,7 +810,6 @@ async fn receive<S: rpc_toolkit::WebSocketTransport>(socket: &mut S) -> Value {
 async fn real_socket_encryption_admits_context_and_preserves_large_rpc_streams() {
     let (url, context, _server) = server().await;
     let mut socket = crate::util::net::WebSocket::new(connect(&url, 41).await);
-    socket.set_send_timeout(Duration::from_secs(15));
     socket
         .send(Message::Text(
             json!({"jsonrpc":"2.0","id":1,"method":"peer"})

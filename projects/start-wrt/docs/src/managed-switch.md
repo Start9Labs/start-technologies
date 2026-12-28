@@ -16,7 +16,7 @@ The switch does the sorting. Its port facing the router, the **uplink**, is told
 
 | Word         | What it means on a switch port                                                                                          |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| **VLAN**     | A numbered lane. In StartWRT, each profile has one. Admin is always VLAN 1.                                             |
+| **VLAN**     | A numbered lane. In StartWRT, each profile has one. Admin is normally VLAN 1.                                           |
 | **Tagged**   | The port sends and expects packets carrying the lane number. Used only on the cable to the router or to another switch. |
 | **Untagged** | The port sends and expects plain packets, with the lane number added or removed by the switch. Used for devices.        |
 | **PVID**     | The VLAN a plain packet joins when it arrives at the port. On a device port, use the VLAN the port is untagged in.      |
@@ -64,7 +64,10 @@ Other brands ask for the same three things on their VLAN pages: which VLANs a po
 
 1. Navigate to `Points of Entry > Ethernet` and choose **Delegate** for the port the switch will use. Read the confirmation and choose **Delegate** again. Nothing is connected to the port yet, so this changes nothing for your devices.
 
-1. StartWRT lists each profile's VLAN ID, and the port now shows **Managed switch**. Its **VLAN IDs** button shows the list again. Admin is always VLAN 1. These numbers go into your plan in the next section.
+1. StartWRT lists each profile's VLAN ID, and the port now shows **Managed switch**. Its **VLAN IDs** button shows the list again. Admin is normally VLAN 1. These numbers go into your plan in the next section.
+
+   > [!NOTE]
+   > Installed as a package on a router whose LAN already ran on a VLAN other than 1, StartWRT keeps that VLAN for Admin, and the list shows it. Wherever this guide puts Admin's ports in VLAN 1, use Admin's VLAN ID instead.
 
 Leave the cable to the switch unplugged until the switch is configured.
 

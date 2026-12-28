@@ -300,10 +300,7 @@ export function sessionWebSocketConstructor(
       this.queuedBytes += length
       this.writer = this.writer
         .then(async () => {
-          const signal = AbortSignal.any([
-            this.lifetime.signal,
-            AbortSignal.timeout(profile.writeTimeoutMs),
-          ])
+          const signal = this.lifetime.signal
           signal.throwIfAborted()
           const bytes =
             payload instanceof Blob

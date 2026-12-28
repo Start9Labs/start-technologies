@@ -20,6 +20,7 @@ import {
 import { TuiCopy, TuiSegmented, TuiTextarea } from '@taiga-ui/kit'
 import { TuiForm, TuiHeader } from '@taiga-ui/layout'
 import { injectContext, PolymorpheusComponent } from '@taiga-ui/polymorpheus'
+// Pulls in qrcode, which is CommonJS only; allowed in angular.json's allowedCommonJsDependencies
 import { QrCodeComponent } from 'ng-qrcode'
 import { provideHelp } from 'src/app/help/help'
 import { ModalHelp } from 'src/app/help/modal-help'

@@ -349,10 +349,30 @@ async fn restore(
 
                     let log_history = crate::logs::snapshot_history(Path::new("/")).await;
 
+                    // The install record belongs to this router, not to the backup.
+                    let install = crate::adopt::read_install(Path::new("/etc/config"))
+                        .await
+                        .unwrap_or_default();
+                    let snapshot =
+                        crate::adopt::hold_snapshot(Path::new(crate::adopt::STATE_DIR)).await;
                     let apply = Command::new("sysupgrade")
                         .args(["--restore-backup", tmp_path])
                         .invoke(ErrorKind::Filesystem.into())
                         .await;
+                    if let Err(e) =
+                        crate::adopt::keep_install(Path::new("/etc/config"), &install).await
+                    {
+                        tracing::error!("failed to keep the install record after restore: {e}");
+                    }
+                    let snapshot = match snapshot {
+                        Ok(held) => held.put_back(Path::new(crate::adopt::STATE_DIR)).await,
+                        Err(e) => Err(e),
+                    };
+                    if let Err(e) = snapshot {
+                        tracing::error!(
+                            "failed to keep the stock-config snapshot after restore: {e}"
+                        );
+                    }
 
                     let _ = tokio::fs::remove_file(tmp_path).await;
 

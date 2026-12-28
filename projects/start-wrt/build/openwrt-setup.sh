@@ -6,11 +6,12 @@ set -eo pipefail
 # openwrt/ is a DISPOSABLE build workspace (think node_modules/): a plain
 # directory — no git repo, no submodule, no fork — rebuilt by this script from
 # the sha256-pinned upstream release tarball (build/openwrt-version) plus the
-# Start9 delta: openwrt-patches/ (modified upstream files) and openwrt-overlay/
-# (added files). Never keep work inside openwrt/ — every run rebuilds it; see
-# AGENTS.md "OpenWrt tree" for the workflow. Generated content the
-# tarball doesn't provide (dl/, build_dir/, staging_dir/, bin/, feeds/, files/,
-# .config, signing keys, …) is preserved across rebuilds.
+# Start9 delta: openwrt-patches/ (modified upstream files), openwrt-overlay/
+# (added files) and the StartWRT package (package/startwrt/). Never keep work
+# inside openwrt/ — every run rebuilds it; see AGENTS.md "OpenWrt tree" for the
+# workflow. Generated content the tarball doesn't provide (dl/, build_dir/,
+# staging_dir/, bin/, feeds/, .config, signing keys, …) is preserved across
+# rebuilds.
 #
 # Usage: openwrt-setup.sh [--tree-only]
 #   --tree-only  stop after the tree is rebuilt (pristine+patched+overlaid),
@@ -86,14 +87,16 @@ done
 
 echo "==> Copying Start9 overlay..."
 rsync -a "$OVERLAY_DIR"/ "$NEW_DIR"/
+rsync -a "$PROJECT_DIR/package/startwrt" "$NEW_DIR/package/"
 
 # Preserve top-level entries the tarball doesn't provide — generated state
-# (dl/ incl. this tarball, build_dir/, staging_dir/, bin/, feeds/, files/,
-# .config, key-build*, …). Tarball-provided paths always come fresh. A stray
-# .git (from the pre-tarball era) is deliberately left behind to die.
+# (dl/ incl. this tarball, build_dir/, staging_dir/, bin/, feeds/, .config,
+# key-build*, …). Tarball-provided paths always come fresh. A stray .git (from
+# the pre-tarball era) and files/, which OpenWrt copies over every image, are
+# left behind to die.
 find "$OPENWRT_DIR" -mindepth 1 -maxdepth 1 | while read -r entry; do
 	name="$(basename "$entry")"
-	case "$name" in .git) continue ;; esac
+	case "$name" in .git | files) continue ;; esac
 	[ -e "$NEW_DIR/$name" ] || mv "$entry" "$NEW_DIR/$name"
 done
 
