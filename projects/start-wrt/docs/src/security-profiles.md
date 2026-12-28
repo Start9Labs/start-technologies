@@ -7,7 +7,7 @@ Security Profiles are the core concept in StartWRT. Every device on the network 
 Behind the scenes, each Security Profile creates an isolated network environment:
 
 - **VLAN** — Layer 2 isolation so devices on different profiles cannot see each other's traffic
-- **Subnet** — A dedicated `/24` IP range with its own DHCP server and gateway
+- **Subnet** — A dedicated `/24` IP range with its own DHCP server and gateway, shared by the profile's Ethernet and Wi-Fi devices. A profile with an [Inbound VPN](inbound-vpn.md) also has a VPN subnet, a second `/24` its VPN clients get their addresses from.
 - **Firewall zone** — Rules controlling what the profile can access (LAN, Internet, specific devices)
 - **DNS** — Inherited from the system, the outbound VPN, or overridden with custom servers
 - **Outbound routing** — Which gateway or VPN chain handles the profile's Internet traffic
@@ -32,7 +32,8 @@ One SSID, multiple passwords. One router, multiple isolated networks. The profil
 1. Enter a **Name** at the top of the dialog (e.g. "Admin", "Guest", "Children", "Smart Devices"). The Name field sits above three tabs — **LAN**, **WAN / Internet**, and **DNS**.
 
 1. On the **LAN** tab, configure local-network settings:
-   - **Subnet** — Set the third octet of the profile's `/24` subnet. The first two octets are shown but locked; for example, a value of `2` creates the subnet `192.168.2.0/24`. They are locked because every profile must stay within the primary [LAN network block](lan.md)'s `/16` for cross-subnet routing to work — changing the LAN network block moves all profiles with it. Each profile must have a unique subnet. The gateway address is always `.1` within the subnet (e.g. `192.168.2.1`). Don't choose a subnet that overlaps your ISP router's LAN subnet or another upstream network. An overlap can make upstream addresses or the dashboard unreachable; a more-specific WAN network can take traffic meant for devices in the profile. `Security Profiles` flags an overlap with the network the WAN is on. See the [FAQ](faq.md#why-does-the-internet-stop-every-few-minutes-while-wi-fi-stays-connected).
+   - **Subnet** — Set the third octet of the profile's `/24` subnet. The first two octets are shown but locked; for example, a value of `2` creates the subnet `192.168.2.0/24`. They are locked because every profile must stay within the primary [LAN network block](lan.md)'s `/16` for cross-subnet routing to work — changing the LAN network block moves all profiles with it. The subnet cannot be another profile's or one reserved for an inbound VPN's clients. The gateway address is always `.1` within the subnet (e.g. `192.168.2.1`). Don't choose a subnet that overlaps your ISP router's LAN subnet or another upstream network. An overlap can make upstream addresses or the dashboard unreachable; a more-specific WAN network can take traffic meant for devices in the profile. `Security Profiles` flags a profile or inbound VPN subnet that overlaps the network the WAN is on. See the [FAQ](faq.md#why-does-the-internet-stop-every-few-minutes-while-wi-fi-stays-connected).
+   - **Inbound VPN subnet** — Shown, read-only, when the profile has an [Inbound VPN](inbound-vpn.md): the `/24` its VPN clients get their addresses from. The router assigns it from the top of the network block, and it cannot be changed, since every client's configuration uses it.
 
    - **Access** — Controls which other profiles this profile can communicate with on the local network:
      - **All** — Full access to devices on all profiles.

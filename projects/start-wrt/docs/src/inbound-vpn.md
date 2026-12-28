@@ -29,6 +29,8 @@ An inbound VPN server listens for WireGuard connections from the Internet. When 
 
 ## Managing a VPN Server
 
+Each VPN server row shows its **Subnet**, the `/24` the router assigned for its clients' addresses. It cannot be changed, since every client's configuration uses it. A server created before each VPN had its own subnet is assigned one when its first client is added or reissued.
+
 Each VPN server row has an actions menu:
 
 - **Enable** / **Disable** — Toggle the server without deleting it. While disabled, clients cannot connect.
@@ -75,7 +77,7 @@ A client's routing is set when it is created. To change it, delete the client an
 
 Select "Reissue config" from the client's actions menu to give the client new keys and an address in the VPN's subnet. Its new configuration is displayed once, as when adding a client; its name, routing, and DNS record publishing permission are kept. The old configuration stops working, so import the new one on the device.
 
-Clients added before each VPN had its own subnet are marked "Old address": their address is inside the Security Profile's own subnet. Such a client can lose its connection while it is also connected to your home network. Reissue its configuration to move it into the VPN's subnet. Reissue an old split-tunnel configuration to reach clients addressed in the new subnets.
+Clients added before each VPN had its own subnet are marked "Old address": their address is inside the Security Profile's own subnet. Reissue the configuration of any such client that uses the VPN while at home: until then, it can lose its connection to the devices on your network. Reissuing moves it into the VPN's subnet. Reissue an old split-tunnel configuration to reach clients addressed in the new subnets.
 
 ### Renaming a Client
 

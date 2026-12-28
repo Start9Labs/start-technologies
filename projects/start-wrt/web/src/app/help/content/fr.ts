@@ -11,7 +11,7 @@ Le nom d’hôte de l’appareil ou un nom personnalisé que vous lui avez attri
 
 ### Connexion
 
-La manière dont l’appareil se connecte à votre réseau (Ethernet, Wi-Fi).
+La manière dont l’appareil se connecte à votre réseau (Ethernet, Wi-Fi ou un VPN entrant).
 
 ### Adresse MAC
 
@@ -19,7 +19,7 @@ L’identifiant matériel unique de l’interface réseau de l’appareil.
 
 ### Adresse IP
 
-Les adresses IPv4 et IPv6 attribuées à l’appareil.
+Les adresses IPv4 et IPv6 attribuées à l’appareil. Un client connecté par un VPN entrant affiche l’adresse que le VPN lui a attribuée, dans le sous-réseau propre au VPN sauf si la liste des clients du VPN le marque « Ancienne adresse ».
 
 ### Données & débit
 
@@ -95,7 +95,11 @@ Affiche les autorisations d’accès définies pour l’appareil. Gère et contr
 
 ### Port
 
-Le port réseau sur lequel le serveur VPN écoute les connexions entrantes.`,
+Le port réseau sur lequel le serveur VPN écoute les connexions entrantes.
+
+### Sous-réseau
+
+Le /24 que le routeur a attribué aux adresses des clients de ce VPN, pris en haut du bloc réseau. Il ne peut pas être modifié, car la configuration de chaque client l’utilise. Un VPN créé avant que chaque VPN ait son propre sous-réseau en reçoit un lorsque son premier client est ajouté ou réémis.`,
   '/inbound/dialog': `## VPN entrants
 
 ### Étiquette
@@ -123,7 +127,7 @@ Un nom choisi pour identifier facilement la fonction de l’appareil client.
 
 ### Adresse IP
 
-L’adresse de l’appareil client sur le VPN. Les appareils marqués « Ancienne adresse » ont été ajoutés avant que le VPN ait son propre sous-réseau et utilisent une adresse du réseau du profil ; ils peuvent perdre leur connexion lorsqu’ils sont aussi sur ce réseau. Sélectionnez « Réémettre la configuration » pour en déplacer un vers le sous-réseau du VPN ; l’appareil a ensuite besoin de sa nouvelle configuration.
+L’adresse de l’appareil client sur le VPN. Les appareils marqués « Ancienne adresse » ont été ajoutés avant que le VPN ait son propre sous-réseau et utilisent une adresse du réseau du profil. Réémettez la configuration de tout appareil de ce type qui utilise le VPN à la maison : d’ici là, il peut perdre sa connexion aux appareils de votre réseau. « Réémettre la configuration » le déplace vers le sous-réseau du VPN ; l’appareil a ensuite besoin de sa nouvelle configuration.
 
 ### Acheminement
 
@@ -165,7 +169,7 @@ Saisissez un nouveau nom pour cet appareil client VPN. Utilisez un nom descripti
 
 ### Bloc réseau
 
-Le bloc d’IP privées /16 de votre réseau. Chaque profil de sécurité recevra son propre sous-réseau /24 au sein de ce bloc, permettant jusqu’à 256 sous-réseaux distincts de 254 appareils chacun.
+Le bloc d’IP privées /16 de votre réseau. Chaque profil de sécurité reçoit son propre sous-réseau /24 au sein de ce bloc, et chaque VPN entrant un /24 de plus, en haut du bloc, pour ses clients. Le bloc contient jusqu’à 256 sous-réseaux de 254 appareils chacun.
 
 ### IP du routeur
 
@@ -256,7 +260,11 @@ Un nom descriptif pour le profil de sécurité, tel que « Invité » ou « Appa
 
 ### Sous-réseau
 
-Le troisième octet du sous-réseau IPv4 de ce profil. Par exemple, une valeur de 2 crée le sous-réseau 192.168.2.0/24. Chaque profil doit avoir un sous-réseau unique.
+Le troisième octet du sous-réseau IPv4 de ce profil, partagé par ses appareils Ethernet et Wi-Fi. Par exemple, une valeur de 2 crée le sous-réseau 192.168.2.0/24. Il ne peut pas être le sous-réseau d’un autre profil ni un sous-réseau réservé aux clients d’un VPN entrant.
+
+### Sous-réseau du VPN entrant
+
+Affiché lorsque le profil a un VPN entrant : le /24 dont ses clients VPN reçoivent leurs adresses. Le routeur l’attribue, et il ne peut pas être modifié, car la configuration de chaque client l’utilise.
 
 ### Accès LAN
 

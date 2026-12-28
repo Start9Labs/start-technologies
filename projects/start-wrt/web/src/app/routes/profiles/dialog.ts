@@ -62,6 +62,9 @@ export interface ProfileDialogData {
   otherProfiles: SecurityProfile[]
   outboundVpns: Array<{ interface: string; label: string }>
   usedSubnets: number[]
+  vpnSubnets: number[]
+  /** The inbound VPN's client subnet of the profile being edited. */
+  vpnSubnet?: string | null
   subnetBase: { firstOctet: number; secondOctet: number }
   hasStaticIpsInSubnet?: boolean
   scheduleWindows?: ScheduleWindow[]
@@ -144,6 +147,12 @@ function nonEmptyList(control: AbstractControl): ValidationErrors | null {
             </div>
           </fieldset>
           <tui-error formControlName="subnet" />
+          @if (context.data.vpnSubnet; as vpnSubnet) {
+            <tui-textfield>
+              <label tuiLabel>{{ 'Inbound VPN subnet' | i18n }}</label>
+              <input tuiInput [value]="vpnSubnet" readonly />
+            </tui-textfield>
+          }
           <fieldset>
             <legend>{{ 'Access' | i18n }}</legend>
             <tui-radio-list
@@ -356,6 +365,7 @@ function nonEmptyList(control: AbstractControl): ValidationErrors | null {
       ipv4: 'Enter a valid IPv4 address',
       duplicateName: 'A profile with this name already exists',
       duplicateSubnet: 'This subnet is already in use by another profile',
+      vpnSubnet: "This subnet is reserved for an inbound VPN's clients",
       subnetLocked:
         'Cannot change subnet while devices have static IP reservations in this subnet',
       ipv4List:
@@ -425,7 +435,8 @@ class AddProfile {
         Validators.required,
         Validators.min(0),
         Validators.max(254),
-        CustomValidators.duplicateSubnet(this.usedSubnets),
+        CustomValidators.subnetTaken(this.usedSubnets, 'duplicateSubnet'),
+        CustomValidators.subnetTaken(this.context.data.vpnSubnets, 'vpnSubnet'),
       ],
     ],
     outboundType: [this.getOutboundType()],
@@ -587,8 +598,9 @@ class AddProfile {
     if (this.existing) {
       return parseInt(this.existing.gateway_ip.split('.')[2], 10)
     }
+    const taken = [...this.usedSubnets, ...this.context.data.vpnSubnets]
     for (let i = 1; i <= 254; i++) {
-      if (!this.usedSubnets.includes(i)) return i
+      if (!taken.includes(i)) return i
     }
     return 1
   }

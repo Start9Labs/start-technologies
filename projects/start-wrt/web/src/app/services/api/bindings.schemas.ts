@@ -1810,11 +1810,22 @@ export const WanOverlap: z.ZodObject<{
   interface: z.ZodString
   subnet: z.ZodString
   wanNetwork: z.ZodString
+  /**
+   * The subnet is the profile's inbound VPN client subnet, not its LAN.
+   */
+  inboundVpn: z.ZodBoolean
 }> = /* @__PURE__ */ object({
   profile: z.string(),
   interface: z.string(),
   subnet: z.string(),
   wanNetwork: z.string(),
+  /**
+   * The subnet is the profile's inbound VPN client subnet, not its LAN.
+   */
+  inboundVpn: z.boolean().meta({
+    description:
+      "The subnet is the profile's inbound VPN client subnet, not its LAN.",
+  }),
 }).meta({
   id: 'WanOverlap',
 })

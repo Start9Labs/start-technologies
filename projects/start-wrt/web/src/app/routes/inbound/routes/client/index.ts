@@ -54,7 +54,7 @@ import { RENAME_CLIENT } from './dialog-rename'
     @if (hasLegacy()) {
       <div tuiNotification appearance="warning">
         {{
-          'Devices marked “Old address” can lose their connection while they are also on this network. Reissue their config to fix it.'
+          'Reissue the config of any device marked “Old address” that uses this VPN while at home. Until then, it can lose its connection to devices on your network.'
             | i18n
         }}
       </div>
