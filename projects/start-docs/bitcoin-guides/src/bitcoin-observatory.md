@@ -38,11 +38,15 @@ The search box finds a block by height or hash, a transaction by id, and a peer 
 
 The search box can also show the balance and history of any Bitcoin address. A Bitcoin node keeps no index of addresses, so this needs an [Electrum server](electrum-servers.md) on the same server, and it is off until you turn it on:
 
-1. Run Bitcoin Observatory's **Address Lookup** action and choose Fulcrum.
+1. Run Bitcoin Observatory's **Enable Address Lookup** action. Fulcrum becomes a dependency.
 2. If Fulcrum is not installed, install it and wait for its **Sync Progress** health check to finish. The rest of Bitcoin Observatory works meanwhile.
 3. Type or paste an address into the search box.
 
 The addresses you look up go only to your own Fulcrum.
+
+## Making it public
+
+Run the **Enable Public Access** action and the page no longer asks for a password: anyone who can reach its web interface sees exactly what you see, including the addresses your node advertises and its peers. StartOS still decides where the interface can be reached, so it becomes public to the internet only if you give it a public address. Each visitor is limited in how many lookups they can make, to keep a crowd from loading your node. **Disable Public Access** brings the password back.
 
 ## On a pruned node
 
