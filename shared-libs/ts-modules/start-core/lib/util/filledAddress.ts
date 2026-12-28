@@ -440,11 +440,8 @@ export function filterNonLocal(hostnames: HostnameInfo[]): HostnameInfo[] {
   return filterRec(hostnames, nonLocalFilter, false)
 }
 
-/** Names a binding of a host: its ID, or its internal port where the two are the same. */
+/** Names a binding by ID. `internalPort` is the legacy name for the ID. */
 export type BindIdRef = CompatibleBindIdInput
-
-export const resolveBindId = (ref: BindIdRef): string =>
-  `${'bindId' in ref ? ref.bindId : ref.internalPort}`
 
 const HELPER_KEYS = [
   'toUrl',
@@ -460,10 +457,12 @@ export const filledAddress = (
   host: Host,
   address: Omit<AddressInfo, 'bindId' | 'internalPort'> & BindIdRef,
 ): FilledAddressInfo => {
-  const addressInfo = { ...address, bindId: resolveBindId(address) }
+  const bindId = `${'bindId' in address ? address.bindId : address.internalPort}`
+  const addressInfo = { ...address, bindId }
   const toUrl = addressHostToUrl.bind(null, addressInfo)
-  const binding = host.bindings[addressInfo.bindId]
-  const hostnames = binding ? getEnabledAddresses(binding.addresses) : []
+  const hostnames = Object.prototype.hasOwnProperty.call(host.bindings, bindId)
+    ? getEnabledAddresses(host.bindings[bindId].addresses)
+    : []
 
   function filledAddressFromHostnames<F extends Filter>(
     hostnames: HostnameInfo[],

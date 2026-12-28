@@ -1,13 +1,7 @@
 import { Effects } from '../Effects'
 import { HostId, PackageId } from '../osBindings'
 import { deepEqual } from './deepEqual'
-import {
-  BindIdRef,
-  fillHost,
-  filledAddress,
-  FilledHost,
-  resolveBindId,
-} from './filledAddress'
+import { BindIdRef, fillHost, filledAddress, FilledHost } from './filledAddress'
 import { MappedWatchable, Watchable } from './Watchable'
 
 export class GetHostInfo<Mapped = FilledHost | null> extends MappedWatchable<
@@ -141,13 +135,13 @@ export class GetBridgeAddress<
   }
 
   protected async fetch(callback?: () => void): Promise<A> {
-    const { hostId, packageId, ssl, fallbackPort } = this.opts
+    const { hostId, packageId, ssl, fallbackPort, ...binding } = this.opts
     const host = await this.effects.getHostInfo({ hostId, packageId, callback })
     const addr =
       host &&
       filledAddress(host, {
+        ...binding,
         hostId,
-        bindId: resolveBindId(this.opts),
         username: null,
         scheme: null,
         sslScheme: null,

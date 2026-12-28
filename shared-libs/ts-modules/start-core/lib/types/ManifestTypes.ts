@@ -57,8 +57,8 @@ export type SDKManifest = {
     readonly long: T.LocaleString
   }
   /**
-   * override the StartOS version this package was made for
-   * defaults to the version the SDK was built for
+   * Minimum StartOS version required by the package.
+   * Defaults to the SDK's minimum. Overrides may raise that minimum.
    */
   osVersion?: string
   /**
