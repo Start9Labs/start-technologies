@@ -50,3 +50,19 @@ grep -Fq 'apk add --allow-untrusted --force-reinstall ' "$DEPLOY_LOG"
 : >"$DEPLOY_LOG"
 ROUTER_ARCH=aarch64_generic PACKAGED_IMAGE=0 deploy
 grep -Fxq "$test_dir/startwrt-aarch64_generic.apk" "$DEPLOY_LOG"
+
+: >"$DEPLOY_LOG"
+ROUTER_ARCH=x86_64 PACKAGED_IMAGE=0 deploy
+grep -Fxq "$test_dir/startwrt-x86_64.apk" "$DEPLOY_LOG"
+
+packaged_binary() {
+	local bins=(target/{aarch64,x86_64,riscv64gc}-unknown-linux-musl/release/startwrt)
+	MAKEFLAGS= make -f "$mk" -n "${bins[@]/#/--assume-old=}" PROFILE=release \
+		"STARTWRT_APK_PREFIX=$test_dir/built-" "$test_dir/built-$1.apk" |
+		tr '\\\n' '  ' | sed -n "s|.*STARTWRT_PREBUILT=\([^ ]*\) .*STARTWRT_PKGARCHES=$1 .*|\1|p"
+}
+for arch in aarch64_cortex-a53 aarch64_cortex-a72 aarch64_cortex-a76 aarch64_generic; do
+	[ "$(packaged_binary "$arch")" = target/aarch64-unknown-linux-musl/release/startwrt ]
+done
+[ "$(packaged_binary x86_64)" = target/x86_64-unknown-linux-musl/release/startwrt ]
+[ "$(packaged_binary riscv64_generic)" = target/riscv64gc-unknown-linux-musl/release/startwrt ]

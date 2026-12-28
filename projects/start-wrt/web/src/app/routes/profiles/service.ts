@@ -133,17 +133,10 @@ export class ProfilesService extends FormService<SecurityProfile[]> {
     return false
   }
 
-  async previewDelete(
-    params: ProfileIdOpt,
-  ): Promise<ProfileDeleteResult | null> {
-    let deleted: ProfileDeleteResult | null = null
-    await this.actions.run(
-      async () => {
-        deleted = await this.api.profileDelete({ ...params, preview: true })
-      },
-      { loading: this.i18n.transform('Loading...') },
+  previewDelete(params: ProfileIdOpt): Promise<ProfileDeleteResult | null> {
+    return this.actions.preview(() =>
+      this.api.profileDelete({ ...params, preview: true }),
     )
-    return deleted
   }
 
   async deleteProfile(params: ProfileIdOpt) {
