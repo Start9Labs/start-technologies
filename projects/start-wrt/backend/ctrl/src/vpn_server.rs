@@ -413,7 +413,9 @@ pub(crate) async fn lock_inbound_vpn_changes() -> Result<FileLock, Error> {
     Ok(FileLock::new(VPN_CHANGES_LOCK, true).await?)
 }
 
-pub(crate) async fn lock_live_vpn_changes(ctx: &impl CtrlContext) -> Result<Option<FileLock>, Error> {
+pub(crate) async fn lock_live_vpn_changes(
+    ctx: &impl CtrlContext,
+) -> Result<Option<FileLock>, Error> {
     if ctx.effectful() {
         lock_inbound_vpn_changes().await.map(Some)
     } else {

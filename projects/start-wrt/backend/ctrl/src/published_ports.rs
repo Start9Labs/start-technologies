@@ -2463,7 +2463,8 @@ pub async fn heal_published_ports(uci_root: impl AsRef<std::path::Path>) -> Resu
 /// invocations: in between, the router has no firewall and no NAT at all. Every
 /// published-port change used to open that window.
 ///
-/// `fw4 start` accepts missing state without deleting live rules.
+/// `fw4 start` accepts missing state without deleting live rules. The init
+/// script's `start` exits 0 even when it fails.
 pub(crate) fn reload_firewall() {
     tokio::spawn(async {
         if let Err(e) = reload_firewall_wait().await {
@@ -2480,14 +2481,12 @@ pub(crate) async fn reload_firewall_wait() -> Result<(), Error> {
         Ok(status) => tracing::warn!("firewall reload exited {status}; trying start"),
         Err(e) => tracing::warn!("could not reload firewall ({e}); trying start"),
     }
-    let status =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("start"))
-            .await?;
+    let status = crate::run_quiet_async(tokio::process::Command::new("fw4").arg("start")).await?;
     if status.success() {
         Ok(())
     } else {
         Err(Error::new(
-            eyre!("firewall start exited {status}"),
+            eyre!("fw4 start exited {status}"),
             ErrorKind::Network,
         ))
     }
