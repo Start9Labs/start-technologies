@@ -21,7 +21,7 @@ fn serde_name(v: &impl Serialize) -> String {
 }
 
 pub const WAN_INTERFACE: &str = "wan";
-/// The default for `wan` on creation and migration.
+/// The default for new IPv4 WAN interfaces and missing metrics on firmware upgrades.
 /// Equal-prefix profile routes take precedence at this metric.
 /// More-specific WAN routes retain precedence. Explicit WAN metrics are preserved.
 pub const WAN_ROUTE_METRIC: u32 = 10;
