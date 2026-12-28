@@ -30,7 +30,7 @@ StartWRT can be installed as a package on a router already running stock upstrea
     - Notices about things that will limit StartWRT but don't stop it (no `wan6` interface, unnamed Wi-Fi sections, …).
     - **Conflicts with this router's configuration** — settings StartWRT cannot work with, each with what was _found_, what StartWRT _needs_, and what confirming would _replace it with_. See [What adopt requires](#what-adopt-requires). Tick **Replace the conflicting settings with StartWRT's** to allow those replacements; a conflict marked _no automatic fix_ has to be changed by hand (in LuCI or over SSH) — press **Check again** afterwards.
 
-    **Confirm** applies the changes. **Your LAN address does not change** (unless you confirmed a conflict that replaces it), so your SSH session and browser stay connected. **Keep using LuCI** leaves the router as it is — you can come back to `http://router.lan/` any time.
+    **Confirm** applies the changes. **Your LAN address does not change** unless you confirmed a conflict that replaces it. If StartWRT changes a Wi-Fi channel setting, Wi-Fi clients may briefly disconnect even when the LAN address stays the same. **Keep using LuCI** leaves the router as it is — you can come back to `http://router.lan/` any time.
 
     The install saves the configuration files adoption can change (`network`, `dhcp`, `firewall`, `uhttpd`, `luci`, `nlbwmon`, `upnpd`, `ddns` and `wireless`) to `/etc/startwrt/stock-config/`, along with a `.manifest` recording which of them existed. Confirming first brings that snapshot up to date with the files you changed or created since the install; `uhttpd` and `luci` stay as they were before the install.
 
@@ -87,7 +87,7 @@ After you confirm, StartWRT also:
 - **Sets Remote Access to Never**, or to the setting a removed install left behind. Never closes SSH sessions to the router's WAN address.
 - **Serves LuCI over HTTPS only**; `http://` addresses redirect.
 - **Answers port-mapping requests** (PCP, NAT-PMP and UPnP) from LAN devices, refusing each device until you allow automatic port forwarding on its page.
-- **May change Wi-Fi channels.** A radio on a channel it may not transmit on under its country moves to automatic channel selection, and one on an automatic channel with a width only radar channels reach is narrowed to 80 MHz.
+- **May change Wi-Fi channel settings.** StartWRT applies its [default automatic channel list](wifi.md#settings) to 2.4 and 5 GHz radios without a list and removes that default on other bands. It switches a radio off a disallowed channel to Auto and narrows a width the channel selection cannot use.
 - **Bridges USB Ethernet adapters and tethered phones** into the LAN when they are plugged in.
 - **Recognises devices** by recording each DHCP client's fingerprint and keeping LAN devices' IPv6 addresses for 60 days.
 - **Runs its own services**: the stock SmartDNS service is stopped and disabled in favour of StartWRT's; avahi-daemon (mDNS, with dbus) is enabled and started to learn device names, and nlbwmon to count each device's bandwidth; and cron is started at every boot for StartWRT's schedules.

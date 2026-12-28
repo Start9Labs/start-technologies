@@ -628,4 +628,5 @@ export default {
   678: 'La confirmation change l’adresse du LAN : cette connexion sera coupée. Ensuite, reconnectez-vous au réseau et ouvrez l’adresse ci-dessous.',
   679: 'Le routeur n’a pas fini d’appliquer les modifications. Vérifiez-les à nouveau, puis confirmez.',
   680: 'Aucune radio Wi-Fi détectée',
+  681: 'Auto ne choisit que parmi les canaux {value}, définis en dehors de StartWRT.',
 } satisfies i18n
