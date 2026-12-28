@@ -5133,7 +5133,9 @@ config zone
         renumbering
             .guard_peers(&mut cfgs, &[profile_interface], true)
             .unwrap();
-        assert!(renumbering.retiring.contains(&format!("wg_{profile_interface}")));
+        assert!(renumbering
+            .retiring
+            .contains(&format!("wg_{profile_interface}")));
         assert!(renumbering.enabled_survivors(&cfgs).is_empty());
         renumbering.proxy_arp_devices
     }
