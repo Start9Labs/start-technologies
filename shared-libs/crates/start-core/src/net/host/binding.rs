@@ -1718,7 +1718,7 @@ pub struct CliBindingSetGuaWanParams {
     internal_port: u16,
     #[arg(long, help = "help.arg.address")]
     address: String,
-    #[arg(long, help = "help.arg.gua-wan")]
+    #[arg(long, action = clap::ArgAction::Set, help = "help.arg.gua-wan")]
     wan: bool,
 }
 

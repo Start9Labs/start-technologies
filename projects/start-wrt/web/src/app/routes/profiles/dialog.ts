@@ -75,7 +75,7 @@ export interface ProfileDialogResult {
   wan_access: WanAccess
   access_to_new_profiles: boolean
   owns_lan: boolean
-  dns_override?: DnsServer[]
+  dns_override: DnsServer[]
   schedule_windows: ScheduleWindow[]
 }
 
@@ -753,20 +753,17 @@ class AddProfile {
         wan_access = { blacklist: ips }
       }
 
-      // Build DNS override
-      let dns_override: DnsServer[] | undefined
+      const dns_override: DnsServer[] = []
       if (val.dnsMode === 'custom') {
-        const servers: DnsServer[] = []
         if (val.dns1) {
-          servers.push({ address: val.dns1, ssl: val.dns1Tls })
+          dns_override.push({ address: val.dns1, ssl: val.dns1Tls })
         }
         if (val.dns2) {
-          servers.push({ address: val.dns2, ssl: val.dns2Tls })
+          dns_override.push({ address: val.dns2, ssl: val.dns2Tls })
         }
         if (val.dns3) {
-          servers.push({ address: val.dns3, ssl: val.dns3Tls })
+          dns_override.push({ address: val.dns3, ssl: val.dns3Tls })
         }
-        dns_override = servers.length ? servers : undefined
       }
 
       const subnet = this.subnetBase()
@@ -780,7 +777,7 @@ class AddProfile {
           lan_access === 'ALL' ||
           (typeof lan_access !== 'string' && val.accessToNewProfiles),
         owns_lan: this.existing?.owns_lan || false,
-        dns_override: dns_override?.length ? dns_override : undefined,
+        dns_override,
         schedule_windows: this.scheduleWindows(),
       })
     }

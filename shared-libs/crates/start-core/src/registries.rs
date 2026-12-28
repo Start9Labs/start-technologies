@@ -3,7 +3,9 @@ use rpc_toolkit::{Context, HandlerExt, ParentHandler, from_fn_async};
 use crate::context::CliContext;
 use crate::mcp::{EFFECT, Effect};
 use crate::prelude::*;
-use crate::trusted_keys::connection::{connect, list, refresh, remove, set_os_registry};
+use crate::trusted_keys::connection::{
+    cli_connect, connect, list, refresh, remove, set_os_registry,
+};
 use crate::util::serde::HandlerExtSerde;
 
 pub fn api<C: Context>() -> ParentHandler<C> {
@@ -21,9 +23,14 @@ pub fn api<C: Context>() -> ParentHandler<C> {
             from_fn_async(connect)
                 .with_metadata(EFFECT, Effect::Destructive.into())
                 .with_metadata("sync_db", Value::Bool(true))
+                .no_cli(),
+        )
+        .subcommand(
+            "add",
+            from_fn_async(cli_connect)
+                .no_ts()
                 .with_display_serializable()
-                .with_about("about.add-registry")
-                .with_call_remote::<CliContext>(),
+                .with_about("about.add-registry"),
         )
         .subcommand(
             "refresh",

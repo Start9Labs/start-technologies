@@ -32,12 +32,12 @@ export class WanIpv4Service extends FormService<WanIpv4Form> {
     const { ip } = data
     await this.api.wanIpv4Set({
       mode: ip.mode,
-      address: ip.mode === 'static' ? ip.wan : undefined,
-      netmask: ip.mode === 'static' ? netmaskFromPrefix(ip.prefix) : undefined,
-      gateway: ip.mode === 'static' ? ip.gateway : undefined,
-      username: ip.mode === 'pppoe' ? ip.username : undefined,
-      password: ip.mode === 'pppoe' ? ip.password : undefined,
-      device: ip.mode === 'pppoe' && ip.device ? ip.device : undefined,
+      address: ip.mode === 'static' ? ip.wan : null,
+      netmask: ip.mode === 'static' ? netmaskFromPrefix(ip.prefix) : null,
+      gateway: ip.mode === 'static' ? ip.gateway : null,
+      username: ip.mode === 'pppoe' ? ip.username : null,
+      password: ip.mode === 'pppoe' ? ip.password : null,
+      device: ip.mode === 'pppoe' && ip.device ? ip.device : null,
     })
   }
 

@@ -839,9 +839,19 @@
             },
             "path": { "type": "string" },
             "username": { "type": "string" },
-            "password": { "default": null, "type": ["string", "null"] }
+            "password": {
+              "description": "Null clears the stored password.",
+              "type": ["string", "null"]
+            }
           },
-          "required": ["id", "hostname", "port", "path", "username"],
+          "required": [
+            "id",
+            "hostname",
+            "port",
+            "path",
+            "username",
+            "password"
+          ],
           "additionalProperties": true
         },
         "BackupTargetId": {
@@ -866,9 +876,12 @@
         },
         "path": { "type": "string" },
         "username": { "type": "string" },
-        "password": { "default": null, "type": ["string", "null"] }
+        "password": {
+          "description": "Null clears the stored password.",
+          "type": ["string", "null"]
+        }
       },
-      "required": ["id", "hostname", "port", "path", "username"],
+      "required": ["id", "hostname", "port", "path", "username", "password"],
       "additionalProperties": true
     },
     "outputSchema": {
@@ -2337,9 +2350,15 @@
           "type": "object",
           "properties": {
             "provider": { "$ref": "#/$defs/AcmeProvider" },
-            "contact": { "type": "array", "items": { "type": "string" } }
+            "contact": {
+              "description": "Omitted keeps the stored contacts; `[]` clears them.",
+              "anyOf": [
+                { "type": "array", "items": { "type": "string" } },
+                { "type": "null" }
+              ]
+            }
           },
-          "required": ["provider", "contact"],
+          "required": ["provider"],
           "additionalProperties": true
         },
         "AcmeProvider": { "type": "string" }
@@ -2347,9 +2366,15 @@
       "type": "object",
       "properties": {
         "provider": { "$ref": "#/$defs/AcmeProvider" },
-        "contact": { "type": "array", "items": { "type": "string" } }
+        "contact": {
+          "description": "Omitted keeps the stored contacts; `[]` clears them.",
+          "anyOf": [
+            { "type": "array", "items": { "type": "string" } },
+            { "type": "null" }
+          ]
+        }
       },
-      "required": ["provider", "contact"],
+      "required": ["provider"],
       "additionalProperties": true
     }
   },
@@ -2463,14 +2488,13 @@
           "properties": {
             "gateway": { "$ref": "#/$defs/GatewayId" },
             "servers": {
-              "default": null,
               "anyOf": [
                 { "type": "array", "items": { "type": "string" } },
                 { "type": "null" }
               ]
             }
           },
-          "required": ["gateway"],
+          "required": ["gateway", "servers"],
           "additionalProperties": true
         },
         "GatewayId": { "type": "string" }
@@ -2479,14 +2503,13 @@
       "properties": {
         "gateway": { "$ref": "#/$defs/GatewayId" },
         "servers": {
-          "default": null,
           "anyOf": [
             { "type": "array", "items": { "type": "string" } },
             { "type": "null" }
           ]
         }
       },
-      "required": ["gateway"],
+      "required": ["gateway", "servers"],
       "additionalProperties": true
     }
   },
@@ -2950,13 +2973,13 @@
           "type": "object",
           "properties": {
             "servers": {
-              "default": null,
               "anyOf": [
                 { "type": "array", "items": { "type": "string" } },
                 { "type": "null" }
               ]
             }
           },
+          "required": ["servers"],
           "additionalProperties": true,
           "description": "An absent update preserves DNS intent; null servers select gateway DNS."
         }
@@ -3179,7 +3202,6 @@
           "type": "object",
           "properties": {
             "gateway": {
-              "default": null,
               "anyOf": [{ "$ref": "#/$defs/GatewayId" }, { "type": "null" }]
             },
             "dns": {
@@ -3190,6 +3212,7 @@
               ]
             }
           },
+          "required": ["gateway"],
           "additionalProperties": true
         },
         "GatewayId": { "type": "string" },
@@ -3197,13 +3220,13 @@
           "type": "object",
           "properties": {
             "servers": {
-              "default": null,
               "anyOf": [
                 { "type": "array", "items": { "type": "string" } },
                 { "type": "null" }
               ]
             }
           },
+          "required": ["servers"],
           "additionalProperties": true,
           "description": "An absent update preserves DNS intent; null servers select gateway DNS."
         }
@@ -3211,7 +3234,6 @@
       "type": "object",
       "properties": {
         "gateway": {
-          "default": null,
           "anyOf": [{ "$ref": "#/$defs/GatewayId" }, { "type": "null" }]
         },
         "dns": {
@@ -3219,6 +3241,7 @@
           "anyOf": [{ "$ref": "#/$defs/OutboundDnsUpdate" }, { "type": "null" }]
         }
       },
+      "required": ["gateway"],
       "additionalProperties": true
     }
   },
@@ -4438,7 +4461,7 @@
           "properties": {
             "fqdn": { "type": "string" },
             "acme": {
-              "default": null,
+              "description": "Omitted keeps the stored authority; `null` selects the server's own root CA.",
               "anyOf": [{ "$ref": "#/$defs/AcmeProvider" }, { "type": "null" }]
             },
             "gateway": { "$ref": "#/$defs/GatewayId" },
@@ -6027,7 +6050,6 @@
           "properties": {
             "package": { "$ref": "#/$defs/PackageId" },
             "gateway": {
-              "default": null,
               "anyOf": [{ "$ref": "#/$defs/GatewayId" }, { "type": "null" }]
             },
             "dns": {
@@ -6038,7 +6060,7 @@
               ]
             }
           },
-          "required": ["package"],
+          "required": ["package", "gateway"],
           "additionalProperties": true
         },
         "PackageId": { "type": "string" },
@@ -6047,13 +6069,13 @@
           "type": "object",
           "properties": {
             "servers": {
-              "default": null,
               "anyOf": [
                 { "type": "array", "items": { "type": "string" } },
                 { "type": "null" }
               ]
             }
           },
+          "required": ["servers"],
           "additionalProperties": true,
           "description": "An absent update preserves DNS intent; null servers select gateway DNS."
         }
@@ -6062,7 +6084,6 @@
       "properties": {
         "package": { "$ref": "#/$defs/PackageId" },
         "gateway": {
-          "default": null,
           "anyOf": [{ "$ref": "#/$defs/GatewayId" }, { "type": "null" }]
         },
         "dns": {
@@ -6070,7 +6091,7 @@
           "anyOf": [{ "$ref": "#/$defs/OutboundDnsUpdate" }, { "type": "null" }]
         }
       },
-      "required": ["package"],
+      "required": ["package", "gateway"],
       "additionalProperties": true
     }
   },
@@ -6660,7 +6681,7 @@
           "properties": {
             "fqdn": { "type": "string" },
             "acme": {
-              "default": null,
+              "description": "Omitted keeps the stored authority; `null` selects the server's own root CA.",
               "anyOf": [{ "$ref": "#/$defs/AcmeProvider" }, { "type": "null" }]
             },
             "gateway": { "$ref": "#/$defs/GatewayId" },
@@ -6680,7 +6701,7 @@
       "properties": {
         "fqdn": { "type": "string" },
         "acme": {
-          "default": null,
+          "description": "Omitted keeps the stored authority; `null` selects the server's own root CA.",
           "anyOf": [{ "$ref": "#/$defs/AcmeProvider" }, { "type": "null" }]
         },
         "gateway": { "$ref": "#/$defs/GatewayId" },
@@ -8590,36 +8611,30 @@
     "name": "server.registries.add",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "allOf": [
-        {
-          "type": "object",
-          "properties": {
-            "format": {
-              "default": null,
-              "anyOf": [{ "$ref": "#/$defs/IoFormat" }, { "type": "null" }]
-            }
-          },
-          "additionalProperties": true
-        },
-        { "type": "object", "properties": {}, "additionalProperties": true },
-        { "$ref": "#/$defs/ConnectRegistryParams" }
-      ],
       "$defs": {
-        "IoFormat": {
-          "type": "string",
-          "enum": ["json", "json-pretty", "yaml", "cbor", "toml", "toml-pretty"]
-        },
         "ConnectRegistryParams": {
           "type": "object",
           "properties": {
             "url": { "type": "string" },
-            "name": { "default": null, "type": ["string", "null"] }
+            "name": {
+              "description": "Omitted keeps a connected registry's name; `null` shows the registry's own.",
+              "type": ["string", "null"]
+            }
           },
           "required": ["url"],
           "additionalProperties": true
         }
       },
-      "type": "object"
+      "type": "object",
+      "properties": {
+        "url": { "type": "string" },
+        "name": {
+          "description": "Omitted keeps a connected registry's name; `null` shows the registry's own.",
+          "type": ["string", "null"]
+        }
+      },
+      "required": ["url"],
+      "additionalProperties": true
     }
   },
   {
@@ -8814,17 +8829,28 @@
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$defs": {
-        "KeyboardOptions": {
+        "SetKeyboardParams": {
           "type": "object",
           "properties": {
             "layout": { "type": "string" },
-            "keymap": { "default": null, "type": ["string", "null"] },
-            "model": { "default": null, "type": ["string", "null"] },
-            "variant": { "default": null, "type": ["string", "null"] },
+            "keymap": {
+              "description": "Omitted keeps the stored keymap; `null` clears it.",
+              "type": ["string", "null"]
+            },
+            "model": {
+              "description": "Omitted keeps the stored model; `null` clears it.",
+              "type": ["string", "null"]
+            },
+            "variant": {
+              "description": "Omitted keeps the stored variant; `null` clears it.",
+              "type": ["string", "null"]
+            },
             "options": {
-              "default": [],
-              "type": "array",
-              "items": { "type": "string" }
+              "description": "Omitted keeps the stored options; `[]` clears them.",
+              "anyOf": [
+                { "type": "array", "items": { "type": "string" } },
+                { "type": "null" }
+              ]
             }
           },
           "required": ["layout"],
@@ -8834,13 +8860,24 @@
       "type": "object",
       "properties": {
         "layout": { "type": "string" },
-        "keymap": { "default": null, "type": ["string", "null"] },
-        "model": { "default": null, "type": ["string", "null"] },
-        "variant": { "default": null, "type": ["string", "null"] },
+        "keymap": {
+          "description": "Omitted keeps the stored keymap; `null` clears it.",
+          "type": ["string", "null"]
+        },
+        "model": {
+          "description": "Omitted keeps the stored model; `null` clears it.",
+          "type": ["string", "null"]
+        },
+        "variant": {
+          "description": "Omitted keeps the stored variant; `null` clears it.",
+          "type": ["string", "null"]
+        },
         "options": {
-          "default": [],
-          "type": "array",
-          "items": { "type": "string" }
+          "description": "Omitted keeps the stored options; `[]` clears them.",
+          "anyOf": [
+            { "type": "array", "items": { "type": "string" } },
+            { "type": "null" }
+          ]
         }
       },
       "required": ["layout"],
@@ -8916,15 +8953,15 @@
           "type": "object",
           "properties": {
             "enabled": {
-              "default": false,
-              "description": "Whether StartOS should run NUT monitoring.",
-              "type": "boolean"
+              "type": "boolean",
+              "description": "Whether StartOS should run NUT monitoring."
             },
             "settings": {
-              "description": "Retained server or client settings, including while monitoring is disabled.",
-              "anyOf": [{ "$ref": "#/$defs/NutSettings" }, { "type": "null" }]
+              "anyOf": [{ "$ref": "#/$defs/NutSettings" }, { "type": "null" }],
+              "description": "Retained server or client settings, including while monitoring is disabled."
             }
           },
+          "required": ["enabled", "settings"],
           "additionalProperties": true,
           "description": "Stored NUT configuration and its independent enabled state."
         },
@@ -8939,17 +8976,17 @@
                   "description": "Serve and monitor a UPS connected directly to this StartOS host."
                 },
                 "device": { "$ref": "#/$defs/NutDevice" },
-                "listenAll": { "default": false, "type": "boolean" },
-                "remoteUsername": {
-                  "default": null,
-                  "type": ["string", "null"]
-                },
-                "remotePassword": {
-                  "default": null,
-                  "type": ["string", "null"]
-                }
+                "listenAll": { "type": "boolean" },
+                "remoteUsername": { "type": ["string", "null"] },
+                "remotePassword": { "type": ["string", "null"] }
               },
-              "required": ["mode", "device"]
+              "required": [
+                "mode",
+                "device",
+                "listenAll",
+                "remoteUsername",
+                "remotePassword"
+              ]
             },
             {
               "type": "object",
@@ -8973,6 +9010,7 @@
                 "mode",
                 "upsName",
                 "host",
+                "port",
                 "monitorUsername",
                 "monitorPassword"
               ]
@@ -8985,19 +9023,28 @@
           "properties": {
             "driver": { "type": "string" },
             "port": { "type": "string" },
-            "vendorId": { "default": null, "type": ["string", "null"] },
-            "productId": { "default": null, "type": ["string", "null"] },
-            "serial": { "default": null, "type": ["string", "null"] },
-            "bus": { "default": null, "type": ["string", "null"] },
+            "vendorId": { "type": ["string", "null"] },
+            "productId": { "type": ["string", "null"] },
+            "serial": { "type": ["string", "null"] },
+            "bus": { "type": ["string", "null"] },
             "busPort": {
-              "default": null,
               "description": "Pins devices without a serial number to the selected USB port.",
               "type": ["string", "null"]
             },
-            "vendor": { "default": null, "type": ["string", "null"] },
-            "product": { "default": null, "type": ["string", "null"] }
+            "vendor": { "type": ["string", "null"] },
+            "product": { "type": ["string", "null"] }
           },
-          "required": ["driver", "port"],
+          "required": [
+            "driver",
+            "port",
+            "vendorId",
+            "productId",
+            "serial",
+            "bus",
+            "busPort",
+            "vendor",
+            "product"
+          ],
           "additionalProperties": true,
           "description": "A UPS detected on USB, with the driver settings that address it."
         }
@@ -9014,117 +9061,46 @@
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$defs": {
-        "SmtpValue": {
-          "allOf": [
-            {
-              "type": "object",
-              "properties": {
-                "host": { "type": "string" },
-                "server": { "type": "string" },
-                "port": {
-                  "type": "integer",
-                  "minimum": -9007199254740991,
-                  "maximum": 9007199254740991
-                },
-                "from": { "type": "string" },
-                "login": { "type": "string" },
-                "username": { "type": "string" },
-                "password": { "type": ["string", "null"] },
-                "security": { "$ref": "#/$defs/SmtpSecurity" }
-              },
-              "required": ["port", "from"],
-              "additionalProperties": true
-            },
-            {
-              "anyOf": [
-                {
-                  "type": "object",
-                  "properties": { "host": { "type": "string" } },
-                  "required": ["host"],
-                  "additionalProperties": true
-                },
-                {
-                  "type": "object",
-                  "properties": { "server": { "type": "string" } },
-                  "required": ["server"],
-                  "additionalProperties": true
-                }
-              ]
-            },
-            {
-              "anyOf": [
-                {
-                  "type": "object",
-                  "properties": { "login": { "type": "string" } },
-                  "required": ["login"],
-                  "additionalProperties": true
-                },
-                {
-                  "type": "object",
-                  "properties": { "username": { "type": "string" } },
-                  "required": ["username"],
-                  "additionalProperties": true
-                }
-              ]
-            }
-          ]
-        },
-        "SmtpSecurity": { "type": "string", "enum": ["starttls", "tls"] }
-      },
-      "allOf": [
-        {
+        "SetSmtpParams": {
           "type": "object",
           "properties": {
             "host": { "type": "string" },
-            "server": { "type": "string" },
             "port": {
               "type": "integer",
               "minimum": -9007199254740991,
               "maximum": 9007199254740991
             },
             "from": { "type": "string" },
-            "login": { "type": "string" },
             "username": { "type": "string" },
-            "password": { "type": ["string", "null"] },
+            "password": {
+              "description": "Omitted keeps the stored password; `null` clears it.",
+              "type": ["string", "null"]
+            },
             "security": { "$ref": "#/$defs/SmtpSecurity" }
           },
-          "required": ["port", "from"],
+          "required": ["host", "port", "from", "username", "security"],
           "additionalProperties": true
         },
-        {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": { "host": { "type": "string" } },
-              "required": ["host"],
-              "additionalProperties": true
-            },
-            {
-              "type": "object",
-              "properties": { "server": { "type": "string" } },
-              "required": ["server"],
-              "additionalProperties": true
-            }
-          ]
+        "SmtpSecurity": { "type": "string", "enum": ["starttls", "tls"] }
+      },
+      "type": "object",
+      "properties": {
+        "host": { "type": "string" },
+        "port": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
         },
-        {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": { "login": { "type": "string" } },
-              "required": ["login"],
-              "additionalProperties": true
-            },
-            {
-              "type": "object",
-              "properties": { "username": { "type": "string" } },
-              "required": ["username"],
-              "additionalProperties": true
-            }
-          ]
-        }
-      ],
-      "type": "object"
+        "from": { "type": "string" },
+        "username": { "type": "string" },
+        "password": {
+          "description": "Omitted keeps the stored password; `null` clears it.",
+          "type": ["string", "null"]
+        },
+        "security": { "$ref": "#/$defs/SmtpSecurity" }
+      },
+      "required": ["host", "port", "from", "username", "security"],
+      "additionalProperties": true
     }
   },
   {
@@ -10214,14 +10190,13 @@
             "id": { "$ref": "#/$defs/SharedVolumeId" },
             "packageId": { "$ref": "#/$defs/PackageId" },
             "grant": {
-              "default": null,
               "anyOf": [
                 { "$ref": "#/$defs/SharedVolumeGrant" },
                 { "type": "null" }
               ]
             }
           },
-          "required": ["id", "packageId"],
+          "required": ["id", "packageId", "grant"],
           "additionalProperties": true
         },
         "SharedVolumeId": {
@@ -10241,11 +10216,10 @@
         "id": { "$ref": "#/$defs/SharedVolumeId" },
         "packageId": { "$ref": "#/$defs/PackageId" },
         "grant": {
-          "default": null,
           "anyOf": [{ "$ref": "#/$defs/SharedVolumeGrant" }, { "type": "null" }]
         }
       },
-      "required": ["id", "packageId"],
+      "required": ["id", "packageId", "grant"],
       "additionalProperties": true
     }
   },

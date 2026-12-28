@@ -144,8 +144,18 @@ pub(crate) fn info_value(index: &Model<FullIndex>) -> Result<Value, Error> {
 #[command(rename_all = "kebab-case")]
 #[serde(rename_all = "camelCase")]
 pub struct SetTrustSignersParams {
-    #[arg(value_name = "SIGNER", help = "help.arg.registry-trust-signers", num_args = 0..)]
+    #[arg(
+        value_name = "SIGNER",
+        help = "help.arg.registry-trust-signers",
+        num_args = 1..,
+        required_unless_present = "clear",
+        conflicts_with = "clear"
+    )]
     pub signers: Vec<Guid>,
+    #[arg(long, help = "help.arg.clear-registry-trust-signers")]
+    #[serde(skip)]
+    #[visit(ts(skip))]
+    pub clear: bool,
 }
 
 rpc_toolkit::reflect_ts!(SetTrustSignersParams);
@@ -383,18 +393,33 @@ mod tests {
     }
 
     #[test]
-    fn cli_trust_signers_accepts_a_selection_or_no_signers_to_clear() {
+    fn cli_trust_signers_require_a_selection_or_clear() {
         let signer = Guid::new();
         let params =
             SetTrustSignersParams::try_parse_from(["set-trust-signers", signer.as_ref()]).unwrap();
-        assert_eq!(params.signers, vec![signer]);
+        assert_eq!(params.signers, vec![signer.clone()]);
+        assert_eq!(
+            serde_json::to_value(&params).unwrap(),
+            serde_json::json!({ "signers": [signer] })
+        );
+        let params =
+            SetTrustSignersParams::try_parse_from(["set-trust-signers", "--clear"]).unwrap();
+        assert!(params.signers.is_empty());
+        assert_eq!(
+            serde_json::to_value(&params).unwrap(),
+            serde_json::json!({ "signers": [] })
+        );
+        assert!(SetTrustSignersParams::try_parse_from(["set-trust-signers"]).is_err());
         assert!(
-            SetTrustSignersParams::try_parse_from(["set-trust-signers"])
-                .unwrap()
-                .signers
-                .is_empty()
+            SetTrustSignersParams::try_parse_from([
+                "set-trust-signers",
+                signer.as_ref(),
+                "--clear"
+            ])
+            .is_err()
         );
         assert!(SetTrustSignersParams::try_parse_from(["set-trust-signers", "invalid"]).is_err());
+        assert!(imbl_value::from_value::<SetTrustSignersParams>(imbl_value::json!({})).is_err());
     }
 
     fn proposed_signers(index: &FullIndex) -> BTreeMap<Guid, SignerInfo> {

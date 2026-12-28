@@ -45,10 +45,16 @@ project structure, conventions, build process, or product context.
 ## Adding an RPC endpoint
 
 1. Define serializable request and response types.
-2. Choose a handler type (`from_fn_async` for most cases).
-3. Write the async handler.
-4. Register it in the appropriate `ParentHandler` tree with its CLI binding: `with_call_remote::<CliContext>()` (`ContainerCliContext` for service effects), or `no_cli()` beside a same-named `no_ts()` CLI handler that gathers input locally, such as a password prompt. An effect whose parameters have no flag form fronts its RPC with `service::effects::forward_stdin`, which reads them as JSON on stdin. Add its `about.*`/`help.arg.*` keys and run `make manpages`. A server-side handler declares its worst-case `mcp::Effect` inline with `.with_metadata(EFFECT, Effect::<Read|Write|Destructive>.into())`; the MCP tests fail for a cataloged method without one.
-5. Derive `visit_rs::VisitFields` for reachable parameter/result structs or `visit_rs::VisitVariants` for enums and add an adjacent `rpc_toolkit::reflect_ts!` consumer bridge. Register standalone shared DTOs with `rpc_toolkit::ts_export!` beside their declarations. Read the [TypeScript guide](../rpc-toolkit/docs/typescript.md) for local type selectors and explicit storage opacity.
+2. A command that changes stored state never changes a field the caller leaves out: omission keeps the stored value or is an error, and clearing is explicit.
+   - A flag-built command keeps an omitted field; `null` (`[]` for a list) clears it on the wire and `--clear-<field>` on the CLI. A CLI struct converts into the RPC struct (`CliSetSmtpParams`, `net gateway edit`), whose scalar field reads `Option<Option<T>>` through `util::serde::deserialize_some`.
+   - A command taking a whole value as JSON requires every key, and `null` clears: `#[serde(deserialize_with = "Option::deserialize")]` with a `visit(wire …)` hint (`input_wire` only where the output shape differs), and no `#[serde(default)]` (`registry/info.rs`, `NutConfig`).
+   - A boolean takes a value: `#[arg(long, action = clap::ArgAction::Set)]`, never presence.
+   - `add` refuses an entry that already exists, unless callers rely on it as an upsert; that upsert keeps the omitted fields of an existing entry.
+   - A single-value setter requires the value or `--clear` (`SetDefaultLocaleParams`).
+3. Choose a handler type (`from_fn_async` for most cases).
+4. Write the async handler.
+5. Register it in the appropriate `ParentHandler` tree with its CLI binding: `with_call_remote::<CliContext>()` (`ContainerCliContext` for service effects), or `no_cli()` beside a same-named `no_ts()` CLI handler that gathers input locally, such as a password prompt, or converts its flags. An effect whose parameters have no flag form fronts its RPC with `service::effects::forward_stdin`, which reads them as JSON on stdin. Add its `about.*`/`help.arg.*` keys and run `make manpages`. A server-side handler declares its worst-case `mcp::Effect` inline with `.with_metadata(EFFECT, Effect::<Read|Write|Destructive>.into())`; the MCP tests fail for a cataloged method without one.
+6. Derive `visit_rs::VisitFields` for reachable parameter/result structs or `visit_rs::VisitVariants` for enums and add an adjacent `rpc_toolkit::reflect_ts!` consumer bridge. Register standalone shared DTOs with `rpc_toolkit::ts_export!` beside their declarations. Read the [TypeScript guide](../rpc-toolkit/docs/typescript.md) for local type selectors and explicit storage opacity.
 
 See [rpc-toolkit.md](rpc-toolkit.md) for handler patterns.
 

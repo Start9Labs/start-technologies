@@ -5,9 +5,10 @@
 //! `table ip6 startos`, mirroring the v4 forward path — the destination is
 //! always the client's own GUA, so a client can only ever expose itself.
 
+use std::collections::btree_map::Entry;
 use std::net::{Ipv6Addr, SocketAddrV6};
 
-use crate::net::forward::nft_rule_v6;
+use crate::net::forward::{NftChainRule, nft_rules_v6};
 use crate::net::transport::Transport;
 use crate::prelude::*;
 use crate::tunnel::context::TunnelContext;
@@ -84,29 +85,47 @@ pub async fn apply_pinhole(
     transport: Transport,
 ) -> Result<(), Error> {
     let (dnat, accept) = pinhole_rules(gua, external_port, internal_port, count, &transport);
-    let comment = tag(gua, external_port, transport);
-    if let Some(dnat) = dnat {
-        nft_rule_v6("prerouting", &comment, false, false, &dnat).await?;
-        nft_rule_v6("forward", &comment, false, false, &accept).await?;
-    } else {
-        nft_rule_v6("forward", &comment, false, false, &accept).await?;
-        nft_rule_v6("prerouting", &comment, true, false, "").await?;
-    }
-    Ok(())
+    reconcile_pinhole_rules(
+        gua,
+        external_port,
+        transport,
+        dnat.as_deref(),
+        Some(&accept),
+    )
+    .await
 }
 
-/// Remove every nft rule for the pinhole at `[gua]:external_port` (undo is by
-/// comment tag, so it needs no rule text and covers both the pinhole and remap
-/// shapes).
 pub async fn remove_pinhole_rules(
     gua: Ipv6Addr,
     external_port: u16,
     transport: Transport,
 ) -> Result<(), Error> {
-    let comment = tag(gua, external_port, transport);
-    nft_rule_v6("prerouting", &comment, true, false, "").await?;
-    nft_rule_v6("forward", &comment, true, false, "").await?;
-    Ok(())
+    reconcile_pinhole_rules(gua, external_port, transport, None, None).await
+}
+
+async fn reconcile_pinhole_rules(
+    gua: Ipv6Addr,
+    external_port: u16,
+    transport: Transport,
+    dnat: Option<&str>,
+    accept: Option<&str>,
+) -> Result<(), Error> {
+    nft_rules_v6(
+        &tag(gua, external_port, transport),
+        &[
+            NftChainRule {
+                chain: "prerouting",
+                body: dnat,
+                prepend: false,
+            },
+            NftChainRule {
+                chain: "forward",
+                body: accept,
+                prepend: false,
+            },
+        ],
+    )
+    .await
 }
 
 /// The client holding `gua`. The server's own address belongs to no client.
@@ -140,8 +159,13 @@ pub async fn may_auto_forward_gua(ctx: &TunnelContext, gua: Ipv6Addr) -> bool {
     })
 }
 
-/// Returns whether the pinhole is enabled. An existing entry keeps its owner
-/// and enabled state.
+enum PinholeWrite {
+    Created,
+    Renewed { enabled: bool },
+}
+
+/// Administrators can create pinholes; only PCP can renew them.
+/// A renewal preserves ownership, label, and enabled state.
 fn upsert_pinhole(
     pinholes: &mut Pinholes6,
     key: PinholeAddress,
@@ -149,37 +173,55 @@ fn upsert_pinhole(
     count: u16,
     label: Option<String>,
     auto: bool,
-) -> Result<bool, Error> {
+) -> Result<PinholeWrite, Error> {
     if let Some(conflict) = pinholes.overlapping(key.clone(), count) {
         return Err(Error::new(
             eyre!("{key} overlaps an existing pinhole at {conflict}"),
             ErrorKind::InvalidRequest,
         ));
     }
-    let pinhole = pinholes.0.entry(key.clone()).or_insert_with(|| Pinhole {
-        label: auto.then(|| "PCP".to_string()),
-        enabled: true,
-        count,
-        internal_port: None,
-        auto,
-    });
-    if pinhole.auto != auto
-        && (pinhole.internal_port(key.port()) != internal_port || pinhole.count != count)
-    {
-        return Err(Error::new(
-            eyre!("{key} is held by a different mapping"),
+    let external_port = key.port();
+    let remap = (internal_port != external_port).then_some(internal_port);
+    match pinholes.0.entry(key) {
+        Entry::Vacant(entry) => {
+            entry.insert(Pinhole {
+                label: label.or_else(|| auto.then(|| "PCP".to_owned())),
+                enabled: true,
+                count,
+                internal_port: remap,
+                auto,
+            });
+            Ok(PinholeWrite::Created)
+        }
+        Entry::Occupied(entry) if !auto => Err(Error::new(
+            eyre!(t!(
+                "tunnel.forward.pinhole.already-exists",
+                key = entry.key()
+            )),
             ErrorKind::InvalidRequest,
-        ));
+        )),
+        Entry::Occupied(mut entry) => {
+            let pinhole = entry.get();
+            if !pinhole.auto
+                && (pinhole.internal_port(external_port) != internal_port || pinhole.count != count)
+            {
+                return Err(Error::new(
+                    eyre!("{} is held by a different mapping", entry.key()),
+                    ErrorKind::InvalidRequest,
+                ));
+            }
+            let pinhole = entry.get_mut();
+            pinhole.internal_port = remap;
+            pinhole.count = count;
+            Ok(PinholeWrite::Renewed {
+                enabled: pinhole.enabled,
+            })
+        }
     }
-    pinhole.internal_port = (internal_port != key.port()).then_some(internal_port);
-    pinhole.count = count;
-    if label.is_some() {
-        pinhole.label = label;
-    }
-    Ok(pinhole.enabled)
 }
 
-/// Persists a pinhole and installs its rules if it is enabled.
+/// A manual reservation retained despite a storage error still reconciles the firewall.
+/// A failed installation attempts to release its new reservation.
 pub async fn add_pinhole(
     ctx: &TunnelContext,
     gua: Ipv6Addr,
@@ -195,18 +237,33 @@ pub async fn add_pinhole(
         SocketAddrV6::new(gua, external_port, 0, 0),
         transport.clone(),
     );
-    let enabled = ctx
+    let saved = ctx
         .db
         .mutate(|db| {
             db.as_pinholes6_mut()
-                .mutate(|ph| upsert_pinhole(ph, key, internal_port, count, label, auto))
+                .mutate(|ph| upsert_pinhole(ph, key.clone(), internal_port, count, label, auto))
         })
-        .await
-        .result?;
-    if enabled {
-        apply_pinhole(gua, external_port, internal_port, count, transport).await?;
+        .await;
+    let write = match &saved.result {
+        Ok(write) => write,
+        Err(_) if !auto && saved.is_applied() => &PinholeWrite::Created,
+        Err(_) => return saved.result.map(drop),
+    };
+    if matches!(write, PinholeWrite::Renewed { enabled: false }) {
+        return Ok(());
     }
-    Ok(())
+    if let Err(error) = apply_pinhole(gua, external_port, internal_port, count, transport).await {
+        if matches!(write, PinholeWrite::Created) {
+            ctx.db
+                .mutate(|db| db.as_pinholes6_mut().remove(&key).map(drop))
+                .await
+                .result
+                .log_err();
+        }
+        saved.result.log_err();
+        return Err(error);
+    }
+    saved.result.map(drop)
 }
 
 /// Enable or disable a pinhole, installing or tearing down its nft rules to match.
@@ -264,6 +321,7 @@ pub async fn set_pinhole_label(
     label: Option<String>,
     transport: Transport,
 ) -> Result<(), Error> {
+    let _guard = ctx.forward_write_lock.lock().await;
     ctx.db
         .mutate(|db| {
             db.as_pinholes6_mut().mutate(|ph| {
@@ -425,10 +483,11 @@ mod tests {
                 .await
                 .unwrap();
             let script = std::fs::read_to_string(output).unwrap();
-            assert!(script.len() > 128 * 1024);
-            assert!(script.contains("10000 : 2001:db8::2 . 20000"));
-            assert!(script.contains("18191 : 2001:db8::2 . 28191"));
-            assert!(script.contains("ct status dnat ct state new accept"));
+            let rules = script.rsplit("\n--- transaction ---\n").next().unwrap();
+            assert!(rules.len() > 128 * 1024);
+            assert!(rules.contains("10000 : 2001:db8::2 . 20000"));
+            assert!(rules.contains("18191 : 2001:db8::2 . 28191"));
+            assert!(rules.contains("ct status dnat ct state new accept"));
             return;
         }
 
@@ -439,7 +498,7 @@ mod tests {
             "#!/bin/sh\n\
              if [ \"$1\" = \"-a\" ]; then exit 0; fi\n\
              [ \"$#\" -eq 2 ] && [ \"$1\" = \"-f\" ] && [ \"$2\" = \"-\" ] || exit 1\n\
-             /bin/cat >> \"$STARTOS_TEST_PINHOLE_NFT_INPUT\"\n",
+             { printf '\\n--- transaction ---\\n'; /bin/cat; } >> \"$STARTOS_TEST_PINHOLE_NFT_INPUT\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&nft, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -536,29 +595,90 @@ mod tests {
         pinholes
     }
 
-    fn upsert(pinholes: &mut Pinholes6, internal_port: u16, auto: bool) -> Result<bool, Error> {
+    fn upsert(
+        pinholes: &mut Pinholes6,
+        internal_port: u16,
+        auto: bool,
+    ) -> Result<PinholeWrite, Error> {
         upsert_pinhole(pinholes, KEY.parse().unwrap(), internal_port, 1, None, auto)
     }
 
     #[test]
     fn a_renewal_leaves_a_disabled_pinhole_disabled() {
         let mut pinholes = pinholes(false, true);
-        assert!(!upsert(&mut pinholes, 8443, true).unwrap());
+        assert!(matches!(
+            upsert(&mut pinholes, 8443, true).unwrap(),
+            PinholeWrite::Renewed { enabled: false }
+        ));
         assert!(!pinholes.0[&KEY.parse().unwrap()].enabled);
     }
 
     #[test]
     fn a_device_changes_its_own_internal_port() {
         let mut pinholes = pinholes(true, true);
-        assert!(upsert(&mut pinholes, 9443, true).unwrap());
+        upsert(&mut pinholes, 9443, true).unwrap();
         assert_eq!(pinholes.0[&KEY.parse().unwrap()].internal_port, Some(9443));
     }
 
     #[test]
     fn a_device_renews_a_manual_pinhole_without_owning_it() {
         let mut pinholes = pinholes(true, false);
-        assert!(upsert(&mut pinholes, 8443, true).unwrap());
+        upsert(&mut pinholes, 8443, true).unwrap();
         assert!(!pinholes.0[&KEY.parse().unwrap()].auto);
+    }
+
+    #[test]
+    fn an_administrator_cannot_re_add_an_existing_pinhole() {
+        for auto in [false, true] {
+            let mut pinholes = pinholes(true, auto);
+            assert!(upsert(&mut pinholes, 443, false).is_err());
+            let pinhole = &pinholes.0[&KEY.parse().unwrap()];
+            assert_eq!(pinhole.internal_port, Some(8443));
+            assert_eq!(pinhole.auto, auto);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_nft_install_does_not_reserve_a_pinhole() {
+        const CHILD: &str = "STARTOS_TEST_PINHOLE_WITHOUT_NFT";
+        if std::env::var_os(CHILD).is_some() {
+            let (_dir, ctx) = TunnelContext::for_test(Default::default()).await;
+            let error = add_pinhole(&ctx, GUA, 443, 8443, 1, None, false, Transport::default())
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Network);
+            assert!(
+                ctx.db
+                    .peek()
+                    .await
+                    .as_pinholes6()
+                    .de()
+                    .unwrap()
+                    .0
+                    .is_empty()
+            );
+            return;
+        }
+
+        let empty = tempfile::tempdir().unwrap();
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "tunnel::forward::pinhole::tests::a_failed_nft_install_does_not_reserve_a_pinhole",
+                "--exact",
+                "--nocapture",
+            ])
+            .env("PATH", empty.path())
+            .env(CHILD, "1")
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
     }
 
     #[test]

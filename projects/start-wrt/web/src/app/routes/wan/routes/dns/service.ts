@@ -32,7 +32,7 @@ export class DnsService extends FormService<DnsForm> {
 
   async store(data: DnsForm): Promise<void> {
     if (data.mode === 'isp') {
-      await this.api.wanDnsSet({ mode: 'isp' })
+      await this.api.wanDnsSet({ mode: 'isp', servers: null })
     } else {
       await this.api.wanDnsSet({
         mode: 'custom',

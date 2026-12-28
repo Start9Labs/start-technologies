@@ -4,13 +4,21 @@
 .SH NAME
 start\-tunnel\-http\-redirect\-set\-enabled \- Turn the port\-80 HTTP→HTTPS redirect on or off for a public IPv4
 .SH SYNOPSIS
-\fBstart\-tunnel http\-redirect set\-enabled\fR [\fB\-\-enabled\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIIP\fR>
+\fBstart\-tunnel http\-redirect set\-enabled\fR <\fB\-\-enabled\fR> [\fB\-h\fR|\fB\-\-help\fR] <\fIIP\fR>
 .SH DESCRIPTION
 Turn the port\-80 HTTP→HTTPS redirect on or off for a public IPv4
 .SH OPTIONS
 .TP
-\fB\-\-enabled\fR
+\fB\-\-enabled\fR \fI<ENABLED>\fR
 
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+true
+.IP \(bu 2
+false
+.RE
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

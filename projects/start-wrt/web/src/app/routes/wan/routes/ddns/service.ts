@@ -26,11 +26,11 @@ export class DdnsService extends FormService<DdnsForm> {
     await this.api.wanDdnsSet({
       enabled: data.enabled,
       provider: data.provider,
-      hostname: data.fields.hostname || undefined,
-      username: data.fields.username || undefined,
-      password: data.fields.password || undefined,
-      token: data.fields.token || undefined,
-      zone: data.fields.zone || undefined,
+      hostname: data.fields.hostname || null,
+      username: data.fields.username || null,
+      password: data.fields.password || null,
+      token: data.fields.token || null,
+      zone: data.fields.zone || null,
     })
   }
 }

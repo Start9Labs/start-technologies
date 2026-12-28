@@ -524,9 +524,14 @@ pub fn server<C: Context>() -> ParentHandler<C> {
             "set-smtp",
             from_fn_async(system::set_system_smtp)
                 .with_metadata(EFFECT, Effect::Destructive.into())
+                .no_cli(),
+        )
+        .subcommand(
+            "set-smtp",
+            from_fn_async(system::cli_set_system_smtp)
+                .no_ts()
                 .no_display()
-                .with_about("about.set-smtp")
-                .with_call_remote::<CliContext>(),
+                .with_about("about.set-smtp"),
         )
         .subcommand(
             "test-smtp",
@@ -613,9 +618,14 @@ pub fn server<C: Context>() -> ParentHandler<C> {
             "set-keyboard",
             from_fn_async(system::set_keyboard)
                 .with_metadata(EFFECT, Effect::Destructive.into())
+                .no_cli(),
+        )
+        .subcommand(
+            "set-keyboard",
+            from_fn_async(system::cli_set_keyboard)
+                .no_ts()
                 .no_display()
-                .with_about("about.set-keyboard")
-                .with_call_remote::<CliContext>(),
+                .with_about("about.set-keyboard"),
         )
         .subcommand(
             "set-language",

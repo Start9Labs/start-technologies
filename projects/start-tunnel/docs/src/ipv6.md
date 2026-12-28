@@ -61,8 +61,8 @@ start-tunnel subnet 10.59.0.0/24 set-ipv6 --prefix 2001:db8:abcd::/64
 ```
 
 Or set the **IPv6 Prefix** field in the subnet's Add/Edit dialog in the web UI.
-To turn IPv6 back off for a subnet, run the command with no `--prefix` argument
-(or clear the field in the UI).
+To turn IPv6 back off for a subnet, run the command with `--clear` in place of
+`--prefix` (or clear the field in the UI).
 
 Once set, StartTunnel re-renders the WireGuard configs of that subnet's devices
 to include an IPv6 address. Reconnect (or re-download the config) on each device

@@ -1,4 +1,4 @@
-use super::{KeyboardOptions, SetLanguageParams};
+use super::{KeyboardOptions, SetKeyboardParams, SetLanguageParams};
 
 fn language(language: &str) -> SetLanguageParams {
     SetLanguageParams {
@@ -50,6 +50,26 @@ fn keyboard_accepts_xkb_names() {
     }
     .validate()
     .unwrap();
+}
+
+#[test]
+fn keyboard_updates_keep_omissions_and_clear_explicit_values() {
+    let stored = KeyboardOptions {
+        layout: "latam".into(),
+        keymap: Some("la".into()),
+        model: Some("pc105".into()),
+        variant: Some("altgr-intl".into()),
+        options: vec!["compose:ralt".into()],
+    };
+    let request = serde_json::json!({ "layout": "us", "variant": null, "options": [] });
+    let params: SetKeyboardParams = serde_json::from_value(request.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&params).unwrap(), request);
+    let updated = params.apply(Some(stored));
+    assert_eq!(&*updated.layout, "us");
+    assert_eq!(updated.keymap.as_deref(), Some("la"));
+    assert_eq!(updated.model.as_deref(), Some("pc105"));
+    assert_eq!(updated.variant, None);
+    assert!(updated.options.is_empty());
 }
 
 #[test]

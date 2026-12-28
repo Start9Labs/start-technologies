@@ -617,14 +617,11 @@ export const SetAutoPortForwardParams: z.ZodObject<{
 export const SetDeviceWanParams: z.ZodObject<{
   subnet: z.ZodString
   ip: z.ZodString
-  wanIp: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  wanIp: z.ZodNullable<z.ZodString>
 }> = /* @__PURE__ */ object({
   subnet: z.string(),
   ip: z.string(),
-  wanIp: z
-    .string()
-    .nullable()
-    .default(() => null),
+  wanIp: z.string().nullable(),
 }).meta({
   id: 'SetDeviceWanParams',
 })
@@ -670,31 +667,22 @@ export const SetSubnetIpv6Params: z.ZodObject<{
    * The routed IPv6 prefix delegated to this subnet (e.g. a /64 from Hetzner,
    * a /56 from Linode). `null` disables IPv6 on the subnet.
    */
-  prefix: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  prefix: z.ZodNullable<z.ZodString>
 }> = /* @__PURE__ */ object({
   /**
    * The routed IPv6 prefix delegated to this subnet (e.g. a /64 from Hetzner,
    * a /56 from Linode). `null` disables IPv6 on the subnet.
    */
-  prefix: z
-    .string()
-    .nullable()
-    .default(() => null)
-    .meta({
-      description:
-        'The routed IPv6 prefix delegated to this subnet (e.g. a /64 from Hetzner,\na /56 from Linode). `null` disables IPv6 on the subnet.',
-    }),
+  prefix: z.string().nullable().meta({
+    description:
+      'The routed IPv6 prefix delegated to this subnet (e.g. a /64 from Hetzner,\na /56 from Linode). `null` disables IPv6 on the subnet.',
+  }),
 }).meta({
   id: 'SetSubnetIpv6Params',
 })
 export const SetSubnetWanParams: z.ZodObject<{
-  wanIp: z.ZodDefault<z.ZodNullable<z.ZodString>>
-}> = /* @__PURE__ */ object({
-  wanIp: z
-    .string()
-    .nullable()
-    .default(() => null),
-}).meta({
+  wanIp: z.ZodNullable<z.ZodString>
+}> = /* @__PURE__ */ object({ wanIp: z.string().nullable() }).meta({
   id: 'SetSubnetWanParams',
 })
 export const ShowConfigParams: z.ZodObject<{
@@ -1235,17 +1223,14 @@ export const TransportWire: z.ZodUnion<
   })
 export const UpdatePortForwardLabelParams: z.ZodObject<{
   source: typeof ForwardAddress
-  label: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  label: z.ZodNullable<z.ZodString>
   /**
    * Label a single SNI route on `source`; omit to label the DNAT forward.
    */
   hostname: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   source: ForwardAddress,
-  label: z
-    .string()
-    .nullable()
-    .default(() => null),
+  label: z.string().nullable(),
   /**
    * Label a single SNI route on `source`; omit to label the DNAT forward.
    */
@@ -1464,15 +1449,12 @@ export const SetPinholeEnabledParams: z.ZodObject<{
 export const UpdatePinholeLabelParams: z.ZodObject<{
   gua: z.ZodString
   externalPort: z.ZodInt
-  label: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  label: z.ZodNullable<z.ZodString>
   transport: z.ZodCodec<z.ZodOptional<typeof Transport>, typeof Transport>
 }> = /* @__PURE__ */ object({
   gua: z.string(),
   externalPort: z.int(),
-  label: z
-    .string()
-    .nullable()
-    .default(() => null),
+  label: z.string().nullable(),
   transport: wire(Transport.optional(), Transport),
 }).meta({
   id: 'UpdatePinholeLabelParams',

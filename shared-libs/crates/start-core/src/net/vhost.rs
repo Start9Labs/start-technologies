@@ -54,6 +54,7 @@ use crate::net::utils::{
 use crate::net::web_server::{Accept, AcceptStream, ExtractVisitor, TcpMetadata, extract};
 use crate::notifications::NotificationLevel;
 use crate::prelude::*;
+use crate::util::GeneralGuard;
 use crate::util::collections::EqSet;
 use crate::util::future::NonDetachingJoinHandle;
 use crate::util::io::ReadWriter;
@@ -79,6 +80,16 @@ pub struct PassthroughInfo {
 
 rpc_toolkit::reflect_ts!(PassthroughInfo);
 rpc_toolkit::ts_export!(PassthroughInfo, namespaces = [""]);
+
+fn passthrough_hostname(hostname: &str) -> InternedString {
+    InternedString::intern(hostname.to_ascii_lowercase())
+}
+
+impl PassthroughInfo {
+    fn matches(&self, hostname: &str, listen_port: u16) -> bool {
+        self.listen_port == listen_port && self.hostname.eq_ignore_ascii_case(hostname)
+    }
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize, Parser, VisitFields)]
 #[group(skip)]
@@ -194,39 +205,16 @@ async fn add_passthrough(
         private_ip,
     }: AddPassthroughParams,
 ) -> Result<(), Error> {
-    let hostname = InternedString::intern(hostname.to_ascii_lowercase());
-    let public_gateways: BTreeSet<GatewayId> = public_gateway.into_iter().collect();
-    let private_ips: BTreeSet<IpAddr> = private_ip.into_iter().collect();
-    ctx.net_controller.vhost.add_passthrough(
-        hostname.clone(),
-        listen_port,
-        backend,
-        public_gateways.clone(),
-        private_ips.clone(),
-    )?;
-    ctx.db
-        .mutate(|db| {
-            let pts = db
-                .as_public_mut()
-                .as_server_info_mut()
-                .as_network_mut()
-                .as_passthroughs_mut();
-            let mut vec: Vec<PassthroughInfo> = pts.de()?;
-            vec.retain(|p| {
-                !(p.hostname.eq_ignore_ascii_case(&hostname) && p.listen_port == listen_port)
-            });
-            vec.push(PassthroughInfo {
-                hostname,
-                listen_port,
-                backend,
-                public_gateways,
-                private_ips,
-            });
-            pts.ser(&vec)
+    ctx.net_controller
+        .vhost
+        .create_passthrough(PassthroughInfo {
+            hostname,
+            listen_port,
+            backend,
+            public_gateways: public_gateway.into_iter().collect(),
+            private_ips: private_ip.into_iter().collect(),
         })
         .await
-        .result?;
-    Ok(())
 }
 
 async fn remove_passthrough(
@@ -238,23 +226,8 @@ async fn remove_passthrough(
 ) -> Result<(), Error> {
     ctx.net_controller
         .vhost
-        .remove_passthrough(&hostname, listen_port);
-    ctx.db
-        .mutate(|db| {
-            let pts = db
-                .as_public_mut()
-                .as_server_info_mut()
-                .as_network_mut()
-                .as_passthroughs_mut();
-            let mut vec: Vec<PassthroughInfo> = pts.de()?;
-            vec.retain(|p| {
-                !(p.hostname.eq_ignore_ascii_case(&hostname) && p.listen_port == listen_port)
-            });
-            pts.ser(&vec)
-        })
+        .delete_passthrough(&hostname, listen_port)
         .await
-        .result?;
-    Ok(())
 }
 
 fn list_passthrough(ctx: RpcContext) -> Result<Vec<PassthroughInfo>, Error> {
@@ -263,9 +236,7 @@ fn list_passthrough(ctx: RpcContext) -> Result<Vec<PassthroughInfo>, Error> {
 
 struct PassthroughHandle {
     _rc: Arc<()>,
-    backend: SocketAddr,
-    public: BTreeSet<GatewayId>,
-    private: BTreeSet<IpAddr>,
+    info: PassthroughInfo,
 }
 
 pub struct VHostController {
@@ -276,6 +247,7 @@ pub struct VHostController {
     branding: CertBranding,
     max_proxy_conns_per_target: usize,
     servers: SyncMutex<BTreeMap<u16, VHostServer<VHostBindListener>>>,
+    passthrough_write: tokio::sync::Mutex<()>,
     passthrough_handles: SyncMutex<BTreeMap<(InternedString, u16), PassthroughHandle>>,
     port_map: PortMapController,
     /// Per-owner set of `(ext_ip, ext_port, hostname)` upstream port maps this
@@ -305,19 +277,15 @@ impl VHostController {
             branding,
             max_proxy_conns_per_target,
             servers: SyncMutex::new(BTreeMap::new()),
+            passthrough_write: tokio::sync::Mutex::new(()),
             passthrough_handles: SyncMutex::new(BTreeMap::new()),
             port_map,
             port_mappings: SyncMutex::new(BTreeMap::new()),
             challenge_binds: SyncMutex::new(BTreeMap::new()),
         };
-        for pt in passthroughs {
-            if let Err(e) = controller.add_passthrough(
-                pt.hostname,
-                pt.listen_port,
-                pt.backend,
-                pt.public_gateways,
-                pt.private_ips,
-            ) {
+        for mut pt in passthroughs {
+            pt.hostname = passthrough_hostname(&pt.hostname);
+            if let Err(e) = controller.install_passthrough(pt) {
                 tracing::warn!("failed to restore passthrough: {e}");
             }
         }
@@ -414,24 +382,86 @@ impl VHostController {
         )
     }
 
-    pub fn add_passthrough(
+    /// Rejects a duplicate without changing the saved or live route.
+    async fn create_passthrough(&self, mut info: PassthroughInfo) -> Result<(), Error> {
+        let _writer = self.passthrough_write.lock().await;
+        info.hostname = passthrough_hostname(&info.hostname);
+        let hostname = info.hostname.clone();
+        let listen_port = info.listen_port;
+        let mut entries = self
+            .db
+            .peek()
+            .await
+            .as_public()
+            .as_server_info()
+            .as_network()
+            .as_passthroughs()
+            .de()?;
+        ensure_code!(
+            !entries
+                .iter()
+                .any(|entry| entry.matches(&hostname, listen_port)),
+            ErrorKind::InvalidRequest,
+            "{}",
+            t!(
+                "net.vhost.passthrough-exists",
+                hostname = hostname,
+                port = listen_port
+            )
+        );
+        self.install_passthrough(info.clone())?;
+        let rollback = GeneralGuard::new(|| self.uninstall_passthrough(&hostname, listen_port));
+        entries.push(info);
+        let saved = self
+            .db
+            .mutate(|db| {
+                db.as_public_mut()
+                    .as_server_info_mut()
+                    .as_network_mut()
+                    .as_passthroughs_mut()
+                    .ser(&entries)
+            })
+            .await;
+        if saved.is_applied() {
+            rollback.drop_without_action();
+        }
+        saved.result
+    }
+
+    async fn delete_passthrough(
         &self,
-        hostname: InternedString,
-        port: u16,
-        backend: SocketAddr,
-        public: BTreeSet<GatewayId>,
-        private: BTreeSet<IpAddr>,
+        hostname: &InternedString,
+        listen_port: u16,
     ) -> Result<(), Error> {
-        let hostname = InternedString::intern(hostname.to_ascii_lowercase());
+        let _writer = self.passthrough_write.lock().await;
+        let saved = self
+            .db
+            .mutate(|db| {
+                let entries = db
+                    .as_public_mut()
+                    .as_server_info_mut()
+                    .as_network_mut()
+                    .as_passthroughs_mut();
+                let mut saved = entries.de()?;
+                saved.retain(|entry| !entry.matches(hostname, listen_port));
+                entries.ser(&saved)
+            })
+            .await;
+        if saved.is_applied() {
+            self.uninstall_passthrough(hostname, listen_port);
+        }
+        saved.result
+    }
+
+    fn install_passthrough(&self, info: PassthroughInfo) -> Result<(), Error> {
         let target = ProxyTarget {
-            // A TLS passthrough is domain (SNI) based, i.e. dual-stack public: it is
-            // public on its gateways' bare IPv4 and on each of their GUAs.
-            public_v4: public.clone(),
+            // TLS passthrough is public on the gateways' bare IPv4 and GUAs.
+            public_v4: info.public_gateways.clone(),
             public_v6: BTreeSet::new(),
-            public_v6_gateways: public.clone(),
-            private: private.clone(),
+            public_v6_gateways: info.public_gateways.clone(),
+            private: info.private_ips.clone(),
             acme: None,
-            addr: backend,
+            addr: info.backend,
             // A manual passthrough is not a container the box gateways.
             addr_v6: None,
             proxy: None,
@@ -442,40 +472,30 @@ impl VHostController {
             // source-preserving egress would strand the backend's replies.
             preserve_source_ip: false,
         };
-        let rc = self.add(Some(hostname.clone()), port, DynVHostTarget::new(target))?;
+        let rc = self.add(
+            Some(info.hostname.clone()),
+            info.listen_port,
+            DynVHostTarget::new(target),
+        )?;
         self.passthrough_handles.mutate(|h| {
             h.insert(
-                (hostname, port),
-                PassthroughHandle {
-                    _rc: rc,
-                    backend,
-                    public,
-                    private,
-                },
+                (info.hostname.clone(), info.listen_port),
+                PassthroughHandle { _rc: rc, info },
             );
         });
         Ok(())
     }
 
-    pub fn remove_passthrough(&self, hostname: &InternedString, port: u16) {
-        let hostname = &InternedString::intern(hostname.to_ascii_lowercase());
+    fn uninstall_passthrough(&self, hostname: &InternedString, port: u16) {
+        let hostname = passthrough_hostname(hostname);
         self.passthrough_handles
             .mutate(|h| h.remove(&(hostname.clone(), port)));
-        self.gc(Some(hostname.clone()), port);
+        self.gc(Some(hostname), port);
     }
 
     pub fn list_passthrough(&self) -> Vec<PassthroughInfo> {
-        self.passthrough_handles.peek(|h| {
-            h.iter()
-                .map(|((hostname, port), handle)| PassthroughInfo {
-                    hostname: hostname.clone(),
-                    listen_port: *port,
-                    backend: handle.backend,
-                    public_gateways: handle.public.clone(),
-                    private_ips: handle.private.clone(),
-                })
-                .collect()
-        })
+        self.passthrough_handles
+            .peek(|handles| handles.values().map(|handle| handle.info.clone()).collect())
     }
 
     pub fn dump_table(
@@ -2502,6 +2522,64 @@ async fn copy_bidirectional_hangs_without_keepalive_when_peer_idle() {
     );
 
     proxy.abort();
+}
+
+#[tokio::test]
+async fn duplicate_passthroughs_do_not_replace_the_saved_or_live_target() {
+    let db = TypedPatchDb::<Database>::load_unchecked(patch_db::PatchDb::in_memory());
+    db.put(
+        &patch_db::json_ptr::ROOT,
+        &imbl_value::json!({"public": {"serverInfo": {"network": {"passthroughs": []}}}}),
+    )
+    .await
+    .unwrap();
+    let interfaces = Watch::new(OrdMap::new());
+    let vhost = VHostController::new(
+        db.clone(),
+        Arc::new(NetworkInterfaceController::with_test_interfaces(
+            db.clone(),
+            interfaces.clone(),
+        )),
+        Arc::new(tokio_rustls::rustls::crypto::ring::default_provider()),
+        CertBranding::start_os("test"),
+        Vec::new(),
+        1,
+        PortMapController::new(interfaces),
+    );
+    let first = PassthroughInfo {
+        hostname: "EXAMPLE.com".into(),
+        listen_port: 443,
+        backend: "192.0.2.10:443".parse().unwrap(),
+        public_gateways: BTreeSet::new(),
+        private_ips: BTreeSet::new(),
+    };
+    let replacement = PassthroughInfo {
+        hostname: "example.com".into(),
+        backend: "192.0.2.11:443".parse().unwrap(),
+        ..first.clone()
+    };
+    vhost.create_passthrough(first.clone()).await.unwrap();
+    assert!(vhost.create_passthrough(replacement.clone()).await.is_err());
+    let stored = db
+        .peek()
+        .await
+        .as_public()
+        .as_server_info()
+        .as_network()
+        .as_passthroughs()
+        .de()
+        .unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].backend, first.backend);
+    let live = vhost.list_passthrough();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].backend, first.backend);
+    vhost
+        .delete_passthrough(&first.hostname, first.listen_port)
+        .await
+        .unwrap();
+    vhost.create_passthrough(replacement.clone()).await.unwrap();
+    assert_eq!(vhost.list_passthrough()[0].backend, replacement.backend);
 }
 
 #[cfg(test)]

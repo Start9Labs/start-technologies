@@ -33,11 +33,11 @@ The **HTTP Redirect (80 → 443)** section on the `Settings` page lists every pu
 # Show the redirect status of every public IPv4
 start-tunnel http-redirect list
 
-# Turn the redirect off for one address (omit --enabled)
-start-tunnel http-redirect set-enabled 203.0.113.10
+# Turn the redirect off for one address
+start-tunnel http-redirect set-enabled 203.0.113.10 --enabled false
 
 # Turn it back on
-start-tunnel http-redirect set-enabled 203.0.113.10 --enabled
+start-tunnel http-redirect set-enabled 203.0.113.10 --enabled true
 ```
 
 See the [CLI reference](./cli-reference.md#http-redirects) for details.

@@ -16,9 +16,7 @@
 //! no anti-replay state, so a captured signature replays within `TSIG_FUDGE`.
 //! That's bounded to records the sending device may already mutate and is
 //! idempotent (the client re-asserts every few minutes), so it's accepted as a
-//! limitation rather than tracked. Manual CRUD via [`DnsInjector::upsert`] /
-//! [`DnsInjector::delete`] is an admin path and bypasses both the authorizer and
-//! TSIG.
+//! limitation rather than tracked. Manual changes bypass authorization and TSIG.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -48,6 +46,10 @@ pub struct InjectedRecord {
 }
 
 impl InjectedRecord {
+    fn same_rdata(&self, other: &Self) -> bool {
+        self.rtype == other.rtype && self.rdata == other.rdata
+    }
+
     /// Render to the text form gateways persist and show; `source` is `None`
     /// for a manual record.
     pub fn to_parts(&self) -> (String, String, String, u32, Option<IpAddr>) {
@@ -244,20 +246,21 @@ impl DnsInjector {
         (self.on_change)(self.list());
     }
 
-    /// Manually add or replace a record (admin action; skips authorization).
-    pub fn upsert(&self, record: InjectedRecord) {
-        let changed = self.records.mutate(|RecordStore(m)| {
+    /// Manually add a record (admin action; skips authorization). Returns false,
+    /// changing nothing, when the name already holds that type and data.
+    pub fn insert(&self, record: InjectedRecord) -> bool {
+        let added = self.records.mutate(|RecordStore(m)| {
             let v = m.entry(LowerName::from(&record.name)).or_default();
-            if v.contains(&record) {
+            if v.iter().any(|r| r.same_rdata(&record)) {
                 return false;
             }
-            v.retain(|r| !(r.rtype == record.rtype && r.rdata == record.rdata));
             v.push(record);
             true
         });
-        if changed {
+        if added {
             self.notify();
         }
+        added
     }
 
     /// Manually delete records for a name (optionally a single type).
@@ -384,7 +387,7 @@ impl DnsInjector {
                         };
                         let v = store.0.entry(key).or_default();
                         if !v.contains(&record) {
-                            v.retain(|r| !(r.rtype == record.rtype && r.rdata == record.rdata));
+                            v.retain(|r| !r.same_rdata(&record));
                             v.push(record);
                             changed = true;
                         }
@@ -592,7 +595,7 @@ mod tests {
     #[tokio::test]
     async fn held_name_is_nodata_not_forwarded() {
         let inj = injector();
-        inj.upsert(
+        inj.insert(
             InjectedRecord::from_parts(
                 "scrunge.goop",
                 "A",
@@ -613,6 +616,31 @@ mod tests {
             !inj.contains_name(&fqdn("nope.goop")),
             "unknown name -> handler forwards"
         );
+    }
+
+    #[tokio::test]
+    async fn a_manual_record_is_not_added_twice() {
+        let inj = injector();
+        let record = |ttl, source| {
+            InjectedRecord::from_parts("scrunge.goop", "A", "10.59.0.2", ttl, source).unwrap()
+        };
+        let device = IpAddr::V4(Ipv4Addr::new(10, 59, 0, 3));
+        assert!(inj.insert(record(60, device)));
+        assert!(!inj.insert(record(300, IpAddr::V4(Ipv4Addr::UNSPECIFIED))));
+        assert_eq!(inj.list(), [record(60, device)]);
+        assert!(
+            inj.insert(
+                InjectedRecord::from_parts(
+                    "scrunge.goop",
+                    "A",
+                    "10.59.0.4",
+                    300,
+                    IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+                )
+                .unwrap()
+            )
+        );
+        assert_eq!(inj.list().len(), 2);
     }
 
     #[test]

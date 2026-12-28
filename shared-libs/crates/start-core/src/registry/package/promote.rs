@@ -233,7 +233,8 @@ pub async fn cli_promote(
             }
             destination_readers = Some(registered);
         }
-        let reader_keys: Vec<_> = readers.into_iter().map(|r| r.key).collect();
+        let reader_keys = (asset.private.is_some() && source_readers.is_some())
+            .then(|| readers.into_iter().map(|r| r.key).collect::<Vec<_>>());
         let commitment = &asset.commitment;
         let signature = ctx
             .id_key()?
@@ -250,7 +251,7 @@ pub async fn cli_promote(
                 signatures: &asset.signatures,
                 commitment,
                 private: asset.private.as_ref(),
-                readers: &reader_keys,
+                readers: reader_keys.as_deref(),
             })?,
         )
         .await?;

@@ -131,6 +131,7 @@ make test                    # all tests, one suite after another (CI runs them 
 make start-core-test         # Rust (shared-libs/crates/start-core)
 make start-sdk-test          # SDK
 make backup-fs-test          # backup-fs library tests except the /dev/fuse suite
+make patch-db-test           # patch-db, json-patch and json-ptr
 make container-runtime-test  # container runtime
 make start-os-scripts-test   # StartOS shell scripts (projects/start-os/build/tests)
 make bash-completion-test    # completion staging and lazy loading (requires bash-completion)

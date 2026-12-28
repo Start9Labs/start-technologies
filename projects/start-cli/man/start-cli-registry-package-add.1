@@ -4,7 +4,7 @@
 .SH NAME
 start\-cli\-registry\-package\-add \- Add package to registry index
 .SH SYNOPSIS
-\fBstart\-cli registry package add\fR [\fB\-\-url\fR] [\fB\-\-no\-verify\fR] [\fB\-\-private\fR] [\fB\-\-reader\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIFILE\fR>
+\fBstart\-cli registry package add\fR [\fB\-\-url\fR] [\fB\-\-no\-verify\fR] [\fB\-\-private\fR] [\fB\-\-reader\fR] [\fB\-\-clear\-readers\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIFILE\fR>
 .SH DESCRIPTION
 Add package to registry index
 .SH OPTIONS
@@ -20,6 +20,9 @@ Host the s9pk encrypted with a key derived from your identity, visible only to a
 .TP
 \fB\-\-reader\fR \fI<READERS>\fR
 Registered reader key allowed to see the private s9pk, in PEM or DER Base64 format
+.TP
+\fB\-\-clear\-readers\fR
+Remove every reader key from the private s9pk
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

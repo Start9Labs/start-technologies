@@ -12,6 +12,7 @@ const {
   BehaviorSubject,
   Observable,
   filter,
+  firstValueFrom,
   map,
   of,
   throwError,
@@ -1488,6 +1489,86 @@ test('StartOS generated UPS contracts preserve the selected USB location', () =>
   }
 })
 
+test('StartOS outbound gateway schemas distinguish omitted DNS from a reset', () => {
+  const { load } = harness()
+  for (const file of ['types.schemas.ts', 'rpc/start-os.schemas.ts']) {
+    const { SetDefaultOutboundParams, SetOutboundGatewayParams } = load(
+      `shared-libs/ts-modules/start-core/lib/osBindings/${file}`,
+    )
+    for (const [schema, target] of [
+      [SetDefaultOutboundParams, {}],
+      [SetOutboundGatewayParams, { package: 'pkg' }],
+    ]) {
+      assert.equal(schema.safeParse(target).success, false)
+      const update = { ...target, gateway: 'eth0' }
+      assert.equal(schema.parse(update).dns, null)
+      assert.equal(schema.safeParse({ ...update, dns: {} }).success, false)
+      assert.equal(
+        schema.parse({ ...update, dns: { servers: null } }).dns.servers,
+        null,
+      )
+    }
+  }
+})
+
+test('Tunnel label schemas still accept an omitted DNAT hostname', () => {
+  const { load } = harness()
+  for (const file of ['tunnel/types.schemas.ts', 'rpc/tunnel.schemas.ts']) {
+    const { UpdatePortForwardLabelParams } = load(
+      `shared-libs/ts-modules/start-core/lib/osBindings/${file}`,
+    )
+    const source = '203.0.113.10:443'
+    assert.equal(
+      UpdatePortForwardLabelParams.safeParse({ source }).success,
+      false,
+    )
+    const clear = UpdatePortForwardLabelParams.parse({ source, label: null })
+    assert.equal(clear.label, null)
+    assert.equal(clear.hostname, null)
+  }
+})
+
+test('Tunnel DNS mock rejects a duplicate until the live record is removed', async () => {
+  const { load } = harness()
+  const service = new (load(
+    'projects/start-tunnel/web/src/app/services/api/mock-api.service.ts',
+  ).MockApiService)()
+  const record = {
+    subnet: '10.59.1.0/24',
+    name: 'example.test',
+    type: 'AAAA',
+    value: '2001:db8::10',
+    ttl: 60,
+  }
+  const getRecords = async () => {
+    const { value } = await firstValueFrom(service.watchDb$())
+    return value.wg.subnets[record.subnet].dnsRecords
+  }
+
+  await service.rpc.dns.add(record)
+  await assert.rejects(
+    service.rpc.dns.add({
+      ...record,
+      name: 'EXAMPLE.test.',
+      value: '2001:0db8:0:0:0:0:0:10',
+      ttl: 300,
+    }),
+    /already has/,
+  )
+  assert.equal((await getRecords())[0].ttl, 60)
+
+  await service.rpc.dns.add({ ...record, value: '2001:db8::20' })
+  assert.equal((await getRecords()).length, 2)
+  await service.rpc.dns.remove({
+    subnet: record.subnet,
+    name: record.name,
+    type: record.type,
+  })
+  assert.equal((await getRecords()).length, 0)
+  await service.rpc.dns.add(record)
+  assert.equal((await getRecords()).length, 1)
+})
+
 test('StartOS trust mock rejects whole batches and imports the requested trust atomically', async () => {
   const ids = [
     'MCowBQYDK2VwAyEAqPjOeMD2CB3UEASoICgfJlfrO5ygjOSBCCNRyDBs75A=',
@@ -2354,6 +2435,7 @@ test('WRT mock mutations resolve nullable partial profile queries into full LAN 
     outbound: 'wan',
     lan_access: { other_profiles: [{ fullname: 'Existing', vlan_tag: null }] },
     wan_access: { blacklist: [] },
+    dns_override: [],
     access_to_new_profiles: false,
     owns_lan: false,
   }
@@ -2382,6 +2464,51 @@ test('WRT mock mutations resolve nullable partial profile queries into full LAN 
     }),
     /Profile not found/,
   )
+})
+
+test('WRT mock static WAN follows the IPv4 form validator before writing', async () => {
+  const { load } = harness(wrtMockOverrides())
+  const { MockApiService } = load(
+    'projects/start-wrt/web/src/app/services/api/mock-api.service.ts',
+  )
+  const { CustomValidators } = load(
+    'projects/start-wrt/web/src/app/utils/validators.ts',
+  )
+  const mock = Object.create(MockApiService.prototype)
+  mock.logActivity = () => {}
+  mock.mockWanIpv4 = { carrier: true, device: 'eth1' }
+  const config = {
+    mode: 'static',
+    address: '192.0.2.10',
+    netmask: '255.255.255.0',
+    gateway: '192.0.2.1',
+    username: null,
+    password: null,
+    device: null,
+  }
+  await mock.wanIpv4Set(config)
+  const value = '192.0.2.001'
+  assert.equal(CustomValidators.ipv4()({ value })?.ipv4, true)
+  await assert.rejects(
+    mock.wanIpv4Set({ ...config, gateway: value }),
+    error => error.code === 38,
+  )
+  assert.equal((await mock.wanIpv4Get()).gateway, config.gateway)
+  await mock.wanIpv4Set({ ...config, address: `${config.address}/+24` })
+})
+
+test('WRT static WAN keeps the selected prefix at both ends of the range', () => {
+  const { load } = harness(
+    new Map([
+      ['@angular/forms', {}],
+      ['src/app/i18n/validation-errors', { tpl: key => key }],
+    ]),
+  )
+  const { netmaskFromPrefix } = load(
+    'projects/start-wrt/web/src/app/routes/wan/routes/ipv4/utils.ts',
+  )
+  assert.equal(netmaskFromPrefix('/0'), '0.0.0.0')
+  assert.equal(netmaskFromPrefix('/32'), '255.255.255.255')
 })
 
 test('WRT recognises VPN peer rejections through shared RPC errors', () => {
@@ -2436,6 +2563,7 @@ for (const method of ['lanIpv4Set', 'profileUpdate']) {
       lan_access: 'ALL',
       wan_access: 'ALL',
       outbound: 'wan',
+      dns_override: [],
       access_to_new_profiles: true,
     }
     const guest = {

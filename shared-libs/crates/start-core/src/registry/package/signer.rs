@@ -61,7 +61,8 @@ pub struct AddPackageSignerParams {
     pub signer: Guid,
     #[arg(long, help = "help.arg.version-range")]
     pub versions: Option<VersionRange>,
-    #[arg(long, help = "help.arg.merge")]
+    #[arg(long, help = "help.arg.merge", action = clap::ArgAction::Set, default_value_t = false)]
+    #[serde(default)]
     pub merge: bool,
 }
 
@@ -85,23 +86,35 @@ pub async fn add_package_signer(
                 "unknown signer {signer}"
             );
 
-            let versions = versions.unwrap_or_default();
-            db.as_index_mut()
+            let authorized = db
+                .as_index_mut()
                 .as_package_mut()
                 .as_packages_mut()
                 .as_idx_mut(&id)
                 .or_not_found(&id)?
-                .as_authorized_mut()
-                .upsert(&signer, || Ok(VersionRange::None))?
-                .mutate(|existing| {
-                    *existing = if merge {
-                        VersionRange::or(existing.clone(), versions)
-                    } else {
-                        versions
-                    };
-                    Ok(())
-                })?;
-
+                .as_authorized_mut();
+            let versions = match (
+                authorized.as_idx(&signer).map(|v| v.de()).transpose()?,
+                versions,
+            ) {
+                (Some(existing), Some(versions)) if merge => VersionRange::or(existing, versions),
+                (_, Some(versions)) => versions,
+                (Some(existing), None) => existing,
+                (None, None) => {
+                    return Err(Error::new(
+                        eyre!(
+                            "{}",
+                            t!(
+                                "registry.package.signer.versions-required",
+                                signer = signer,
+                                id = id
+                            )
+                        ),
+                        ErrorKind::InvalidRequest,
+                    ));
+                }
+            };
+            authorized.insert(&signer, &versions)?;
             Ok(())
         })
         .await

@@ -183,6 +183,9 @@ whole package Admin. Versions left without s9pks and packages left without versi
 Browsing endpoints, mirrors, and stored-icon references share these checks; the reader directory
 in the full index is admin-only. `package.add` decrypts each URL
 with the submitted keystream before verifying it; `add-mirror` uses the stored keystream.
+Re-adding a listed s9pk requires its stored keystream, adds its URLs, and replaces its readers
+only when the request carries `readers`. A private replacement in the same hardware slot also
+keeps the slot's readers when the request omits `readers`.
 `RegistryAsset` download helpers decrypt through `KeyStreamSource`. StartOS's UI-readable
 `public.registryIndexes` retains the view authorized for the server identity, including private-asset
 keystreams. `package.version.export` returns a version as the requester sees it. Promotion reads it,
@@ -197,6 +200,9 @@ maps. Current clients receive the complete map and select locally with `Localize
 Existing English-only records deserialize unchanged without a migration.
 
 `os.version.add` and an explicit `os.version.edit` release-notes value replace the entire `LocaleString`; promotion preserves it unchanged. `os.version.edit` requires an existing version and changes only supplied metadata fields, preserving assets and authorized signers. Its optional `expectedGitHash` check and metadata changes share one database mutation.
+OS promotion requires matching image provenance on an existing destination version. It checks
+that provenance again with each asset write. A source without a recorded commit matches a
+destination without one. Use the updated CLI and registry together for this check.
 The second positional CLI argument accepts prose or a JSON locale map. Publishers
 require the `<RELEASE_NOTES_OR_JSON>` help marker and reject CLIs requiring `<HEADLINE>`
 before writes.

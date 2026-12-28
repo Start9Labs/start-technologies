@@ -43,7 +43,7 @@ Retrieve the server's public key.
 
 ### `start-tunnel auth key add <KEY> [--name <NAME>] [--user-agent <USER_AGENT>]`
 
-Enroll a device key without a password or the login rate limit. `--name` and `--user-agent` label it in `auth key list`. The web UI shows this command, with its own key and user agent, when too many login attempts block signing in.
+Enroll a device key without a password or the login rate limit. `--name` and `--user-agent` label it in `auth key list`. The web UI shows this command, with its own key and user agent, when too many login attempts block signing in. A key that is already enrolled is refused; remove it with `auth key remove` to enroll it again.
 
 ### `start-tunnel auth key list`
 
@@ -71,18 +71,21 @@ Remove a subnet and all its devices.
 
 Set (or clear) the routed IPv6 prefix delegated to the subnet. Each host on the
 subnet is assigned a globally-routable `/128` out of it. See [IPv6](ipv6.md).
+Pass either `--prefix` or `--clear`.
 
-- `--prefix <PREFIX>` — The routed prefix (e.g. `2001:db8:abcd::/64`). Omit to
-  disable IPv6 on the subnet.
+- `--prefix <PREFIX>` — The routed prefix (e.g. `2001:db8:abcd::/64`).
+- `--clear` — Remove the prefix, disabling IPv6 on the subnet.
 
 ### `start-tunnel subnet <SUBNET> set-wan`
 
 Pin the IPv4 address used for the subnet's egress SNAT and published-port keys.
 Use an address assigned to the StartTunnel host: a public IPv4 on a directly
 connected VPS, or its private local IPv4 behind upstream NAT.
-Individual devices can override it with `device set-wan`.
+Individual devices can override it with `device set-wan`. Pass either
+`--wan-ip` or `--clear`.
 
-- `--wan-ip <IP>` — The address to pin. Omit to go back to the server default.
+- `--wan-ip <IP>` — The address to pin.
+- `--clear` — Remove the pinned address and go back to the server default.
 
 For a host behind NAT, see [Devices › Hosting behind NAT](devices.md#hosting-behind-nat).
 
@@ -115,9 +118,10 @@ Generate a new key pair and preshared key for a device and print its new WireGua
 ### `start-tunnel device set-wan <SUBNET> <IP>`
 
 Pin the device's IPv4 address for egress SNAT and published-port keys, overriding
-its subnet's setting.
+its subnet's setting. Pass either `--wan-ip` or `--clear`.
 
-- `--wan-ip <IP>` — An IPv4 address assigned to the StartTunnel host. Omit to inherit the subnet's setting.
+- `--wan-ip <IP>` — An IPv4 address assigned to the StartTunnel host.
+- `--clear` — Remove the pinned address and inherit the subnet's setting.
 
 ### `start-tunnel device show-config <SUBNET> <IP>`
 
@@ -157,11 +161,11 @@ Remove a port forwarding rule.
 
 Enable or disable a port forwarding rule.
 
-- `--enabled` — Enable the rule
+- `--enabled <true|false>` — Whether the rule is enabled
 
 ### `start-tunnel port-forward update-label <SOURCE> [LABEL]`
 
-Change or clear the label on a port forwarding rule.
+Change the label on a port forwarding rule. Pass `--clear` instead of a label to remove it.
 
 ## HTTP Redirects
 
@@ -177,7 +181,7 @@ Show the port-80 redirect status of every public IPv4: whether it is enabled, an
 
 Turn the port-80 HTTP→HTTPS redirect on or off for a public IPv4. Enabling is rejected if a port-80 forward exists on that IP — delete the forward first.
 
-- `--enabled` — Enable the redirect; omit the flag to turn it off
+- `--enabled <true|false>` — Whether the redirect is on
 
 ## IPv6 Pinholes
 
@@ -199,11 +203,11 @@ Remove a pinhole.
 
 Enable or disable a pinhole.
 
-- `--enabled` — Enable the pinhole
+- `--enabled <true|false>` — Whether the pinhole is enabled
 
 ### `start-tunnel pinhole update-label <GUA> <EXTERNAL_PORT> [LABEL]`
 
-Change or clear the label on a pinhole.
+Change the label on a pinhole. Pass `--clear` instead of a label to remove it.
 
 ## Updates
 

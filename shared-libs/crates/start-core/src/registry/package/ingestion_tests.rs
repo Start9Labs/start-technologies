@@ -188,7 +188,7 @@ async fn registry_cli_filters_signatures_on_upload_mirror_and_promotion() {
         vec![host.join("base").unwrap()],
         false,
         None,
-        Vec::new(),
+        None,
     )
     .await
     .unwrap();
@@ -261,7 +261,7 @@ async fn registry_cli_filters_signatures_on_upload_mirror_and_promotion() {
             vec![host.join("base").unwrap()],
             true,
             None,
-            Vec::new(),
+            None,
         )
         .await
         .is_err()
@@ -387,7 +387,7 @@ async fn private_s9pks_reach_only_their_readers_and_a_source_publisher_promotes_
             hosted.clone(),
             true,
             None,
-            Vec::new()
+            None
         )
         .await
         .is_err()
@@ -398,7 +398,7 @@ async fn private_s9pks_reach_only_their_readers_and_a_source_publisher_promotes_
         hosted.clone(),
         false,
         Some(key.clone()),
-        vec![reader_key.clone()],
+        Some(vec![reader_key.clone()]),
     )
     .await
     .unwrap();
@@ -499,6 +499,21 @@ async fn private_s9pks_reach_only_their_readers_and_a_source_publisher_promotes_
         &stored.package.packages["trust-fixture"].versions[&version.parse().unwrap()].s9pks[0].1;
     assert_eq!(asset.private.as_ref(), Some(&key));
     assert_eq!(asset.readers, stored.readers.keys().cloned().collect());
+    cli_add_package_impl(
+        cli.clone(),
+        local_package().await,
+        hosted.clone(),
+        true,
+        Some(key.clone()),
+        None,
+    )
+    .await
+    .unwrap();
+    let readded = source.db.peek().await.as_index().de().unwrap();
+    let readded =
+        &readded.package.packages["trust-fixture"].versions[&version.parse().unwrap()].s9pks[0].1;
+    assert_eq!(readded.readers, asset.readers);
+    assert_eq!(readded.urls, asset.urls);
 
     cli_promote(
         cli.clone(),
@@ -678,8 +693,12 @@ async fn registry_rejects_readers_of_public_or_unknown_keys_before_fetching() {
         iv: crate::util::serde::Base64([6; 16]),
     };
     for (private, readers, kind) in [
-        (None, vec![known.clone()], ErrorKind::InvalidRequest),
-        (Some(keystream), vec![known, unknown], ErrorKind::NotFound),
+        (None, Some(vec![known.clone()]), ErrorKind::InvalidRequest),
+        (
+            Some(keystream),
+            Some(vec![known, unknown]),
+            ErrorKind::NotFound,
+        ),
     ] {
         let error = add_package(
             ctx.clone(),
@@ -805,7 +824,7 @@ async fn registry_rejects_endorsements_signed_for_a_different_actual_bound() {
                     signature: signature.clone(),
                     signatures: local_package().await.signatures().await.unwrap(),
                     private: None,
-                    readers: Vec::new(),
+                    readers: None,
                 }
             )
             .await
@@ -866,7 +885,7 @@ async fn registry_validates_every_package_url_without_importing_remote_endorseme
                     signature: signature.clone(),
                     signatures: Default::default(),
                     private: None,
-                    readers: Vec::new(),
+                    readers: None,
                 }
             )
             .await
@@ -895,7 +914,7 @@ async fn registry_validates_every_package_url_without_importing_remote_endorseme
             signature,
             signatures: Default::default(),
             private: None,
-            readers: Vec::new(),
+            readers: None,
         },
     )
     .await
@@ -922,8 +941,16 @@ async fn removing_registry_signers_or_keys_prunes_stored_package_signatures() {
     let (publisher, mut info) = version_info_signed_by(1);
     let (retired, retired_info) = version_info_signed_by(2);
     let (removed, removed_info) = version_info_signed_by(3);
-    info.merge_with(retired_info, true).unwrap();
-    info.merge_with(removed_info, true).unwrap();
+    info.merge_with(
+        retired_info,
+        crate::registry::package::index::MergeAccess::Submitted { readers: true },
+    )
+    .unwrap();
+    info.merge_with(
+        removed_info,
+        crate::registry::package::index::MergeAccess::Submitted { readers: true },
+    )
+    .unwrap();
     let temp = tempfile::tempdir().unwrap();
     let ctx = context(temp.path().into(), publisher.clone()).await;
     let id: crate::PackageId = "test".parse().unwrap();
@@ -1113,4 +1140,80 @@ async fn package_signers_act_only_within_their_version_range() {
         .package
         .packages;
     assert!(!packages.contains_key(&id));
+}
+
+#[tokio::test]
+async fn package_signer_add_keeps_an_omitted_range_and_requires_one_for_a_new_signer() {
+    use exver::VersionRange;
+
+    use crate::registry::package::signer::{AddPackageSignerParams, add_package_signer};
+
+    async fn authorized(
+        ctx: &RegistryContext,
+        id: &crate::PackageId,
+    ) -> BTreeMap<Guid, VersionRange> {
+        ctx.db
+            .peek()
+            .await
+            .as_index()
+            .as_package()
+            .as_packages()
+            .as_idx(id)
+            .unwrap()
+            .as_authorized()
+            .de()
+            .unwrap()
+    }
+
+    let key = AnyVerifyingKey::Ed25519(SigningKey::from_bytes(&[16; 32]).verifying_key());
+    let temp = tempfile::tempdir().unwrap();
+    let ctx = context(temp.path().join("registry"), key.clone()).await;
+    let id: crate::PackageId = "test".parse().unwrap();
+    let signer = ctx
+        .db
+        .mutate(|db| {
+            let signer = db.as_index().as_signers().get_signer(&key)?;
+            db.as_index_mut()
+                .as_package_mut()
+                .as_packages_mut()
+                .insert(&id, &Default::default())?;
+            Ok(signer)
+        })
+        .await
+        .result
+        .unwrap();
+    let add = |versions: Option<&str>, merge: bool| {
+        add_package_signer(
+            ctx.clone(),
+            AddPackageSignerParams {
+                id: id.clone(),
+                signer: signer.clone(),
+                versions: versions.map(|v| v.parse().unwrap()),
+                merge,
+            },
+        )
+    };
+
+    assert_eq!(
+        add(None, false).await.unwrap_err().kind,
+        ErrorKind::InvalidRequest
+    );
+    assert!(authorized(&ctx, &id).await.is_empty());
+
+    let first: VersionRange = ">=1.0.0".parse().unwrap();
+    add(Some(">=1.0.0"), false).await.unwrap();
+    add(None, true).await.unwrap();
+    assert_eq!(authorized(&ctx, &id).await[&signer], first);
+
+    add(Some("<0.5.0"), true).await.unwrap();
+    assert_eq!(
+        authorized(&ctx, &id).await[&signer],
+        VersionRange::or(first, "<0.5.0".parse().unwrap())
+    );
+
+    add(Some(">=2.0.0"), false).await.unwrap();
+    assert_eq!(
+        authorized(&ctx, &id).await[&signer],
+        ">=2.0.0".parse::<VersionRange>().unwrap()
+    );
 }

@@ -29,7 +29,7 @@ The six Rust crates are members of the monorepo root Cargo workspace:
 ```bash
 cargo build -p patch-db                  # core crate (also -p json-patch / json-ptr / patch-db-macro / …)
 cargo build -p patch-db --features debug # with tracing support
-cargo test -p patch-db                   # core tests (uses proptest); also -p json-ptr / -p json-patch
+make patch-db-test                       # core, json-patch and json-ptr tests (uses proptest)
 
 cd shared-libs/crates/patch-db/client && npm install && npm run build   # TypeScript client → dist/
 cd shared-libs/crates/patch-db/client && npm run check                  # type-check only

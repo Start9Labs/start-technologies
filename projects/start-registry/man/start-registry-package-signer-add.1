@@ -12,8 +12,18 @@ Add package signer
 \fB\-\-versions\fR \fI<VERSIONS>\fR
 Version range constraint
 .TP
-\fB\-\-merge\fR
-Merge with existing version range instead of replacing
+\fB\-\-merge\fR \fI<MERGE>\fR [default: false]
+Whether to merge the versions into the existing range instead of replacing it
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+true
+.IP \(bu 2
+false
+.RE
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

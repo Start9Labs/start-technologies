@@ -117,9 +117,9 @@ else if (args.includes('promote')) {
   const value = read(channel)
   const item = value.versions[${JSON.stringify(VERSION)}]
   if (flag('--expected-git-hash') !== item.gitHash) throw new Error('metadata hash mismatch')
-  item.gitHash = flag('--git-hash')
+  if (args.includes('--git-hash')) item.gitHash = flag('--git-hash')
   item.releaseNotes = JSON.parse(args.at(-2))
-  item.security = args.includes('--security')
+  if (args.includes('--security')) item.security = flag('--security') === 'true'
   write(channel, value)
 } else throw new Error('unexpected start-cli args: ' + args.join(' '))
 `,

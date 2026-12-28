@@ -1,7 +1,10 @@
+use std::net::Ipv4Addr;
+use std::str::FromStr;
+
 use rpc_toolkit::{from_fn_async_local, ParentHandler};
 use serde::{Deserialize, Serialize};
 use uciedit::openwrt::{
-    DdnsService, InterfaceProto, NetworkDevice, NetworkInterface, UciSystemDns,
+    DdnsService, InterfaceProto, Ipv4Address, NetworkDevice, NetworkInterface, UciSystemDns,
 };
 use uciedit::{dump_all, parse_all, read_all, Arena, TypedSection};
 
@@ -66,11 +69,24 @@ rpc_toolkit::reflect_ts!(WanIpv4Response);
 #[derive(Debug, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct WanIpv4SetRequest {
     pub mode: WanIpv4Mode,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub address: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub netmask: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub gateway: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub username: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub password: Option<String>,
+    /// PPPoE's device. Null keeps the WAN interface's device.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub device: Option<String>,
 }
 rpc_toolkit::reflect_ts!(WanIpv4SetRequest);
@@ -109,14 +125,30 @@ rpc_toolkit::reflect_ts!(WanIpv6Response);
 #[derive(Debug, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct WanIpv6SetRequest {
     pub mode: WanIpv6Mode,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub address: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub prefix: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub gateway: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub ip6prefix: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub ip6prefixlen: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub ip4prefixlen: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub border_relay: Option<String>,
     /// Static mode: LAN prefix pool for sub-delegation, e.g. "2001:db8:abcd::/48"
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub lan_prefix: Option<String>,
 }
 rpc_toolkit::reflect_ts!(WanIpv6SetRequest);
@@ -142,6 +174,8 @@ rpc_toolkit::reflect_ts!(WanMacResponse);
 #[derive(Debug, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct WanMacSetRequest {
     pub strategy: MacStrategy,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub mac: Option<String>,
 }
 rpc_toolkit::reflect_ts!(WanMacSetRequest);
@@ -166,6 +200,11 @@ rpc_toolkit::reflect_ts!(WanDnsResponse);
 #[derive(Debug, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct WanDnsSetRequest {
     pub mode: DnsMode,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(
+        input_wire = "Option<Vec<DnsServer>>",
+        type_attributes(visit::input_wire)
+    )]
     pub servers: Option<Vec<DnsServer>>,
 }
 rpc_toolkit::reflect_ts!(WanDnsSetRequest);
@@ -199,10 +238,20 @@ rpc_toolkit::reflect_ts!(WanDdnsResponse);
 pub struct WanDdnsSetRequest {
     pub enabled: bool,
     pub provider: DdnsProvider,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub hostname: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub username: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub password: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub token: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
     pub zone: Option<String>,
 }
 rpc_toolkit::reflect_ts!(WanDdnsSetRequest);
@@ -394,6 +443,16 @@ pub async fn ipv4_set<C: CtrlContext>(
     ctx: C,
     DeserializeStdin(req): DeserializeStdin<WanIpv4SetRequest>,
 ) -> Result<(), Error> {
+    let (address, netmask) = match req.mode {
+        WanIpv4Mode::Static => {
+            parse_field::<Ipv4Addr>("gateway", &req.gateway)?;
+            (
+                parse_field::<Ipv4Address>("address", &req.address)?,
+                parse_field::<Ipv4Addr>("netmask", &req.netmask)?,
+            )
+        }
+        WanIpv4Mode::Dhcp | WanIpv4Mode::Pppoe => (None, None),
+    };
     let mut retries = 4;
     loop {
         let arena = Arena::new();
@@ -416,8 +475,8 @@ pub async fn ipv4_set<C: CtrlContext>(
                         }
                         WanIpv4Mode::Static => {
                             iface.proto = InterfaceProto::STATIC;
-                            iface.ipaddr = req.address.as_ref().and_then(|a| a.parse().ok());
-                            iface.netmask = req.netmask.as_ref().and_then(|n| n.parse().ok());
+                            iface.ipaddr = address;
+                            iface.netmask = netmask;
                             iface.gateway = req.gateway.clone();
                             iface.username = None;
                             iface.password = None;
@@ -491,6 +550,16 @@ pub async fn ipv4_set<C: CtrlContext>(
             }
         }
     }
+}
+
+fn parse_field<T: FromStr>(name: &str, value: &Option<String>) -> Result<Option<T>, Error> {
+    value
+        .as_deref()
+        .map(|v| {
+            v.parse()
+                .map_err(|_| Error::new(eyre!("invalid {name}: {v}"), ErrorKind::InvalidRequest))
+        })
+        .transpose()
 }
 
 // ── IPv6 handlers ───────────────────────────────────────────
@@ -825,17 +894,26 @@ pub async fn mac_set<C: CtrlContext>(
     ctx: C,
     DeserializeStdin(req): DeserializeStdin<WanMacSetRequest>,
 ) -> Result<(), Error> {
+    let mac = match (req.strategy, req.mac) {
+        (MacStrategy::Router, _) => None,
+        (MacStrategy::Custom, Some(mac)) if !mac.is_empty() => Some(mac),
+        (MacStrategy::Custom, _) => {
+            return Err(Error::new(
+                eyre!("a custom MAC strategy requires a MAC address"),
+                ErrorKind::InvalidRequest,
+            ));
+        }
+    };
     let mut retries = 4;
     loop {
         let arena = Arena::new();
         let mut cfgs = parse_all(ctx.uci_root(), &arena, &["network"]).await?;
 
-        // Find the WAN interface's device name
         let mut wan_device_name: Option<String> = None;
         for section in &cfgs["network"].sections {
             if section.name().as_deref() == Some(WAN_INTERFACE) {
                 if let Some(iface) = section.get_typed::<NetworkInterface>()? {
-                    wan_device_name = Some(iface.device.clone());
+                    wan_device_name = Some(iface.device);
                 }
             }
         }
@@ -846,36 +924,27 @@ pub async fn mac_set<C: CtrlContext>(
             )
         })?;
 
-        // Set macaddr on the device section, creating it if needed
         let mut found = false;
         for section in &mut cfgs["network"].sections {
             if let Some(mut device) = section.get_typed::<NetworkDevice>().ok().flatten() {
                 if device.name == dev_name {
-                    match req.strategy {
-                        MacStrategy::Custom => {
-                            device.macaddr = req.mac.clone();
-                        }
-                        MacStrategy::Router => {
-                            device.macaddr = None;
-                        }
-                    }
+                    device.macaddr = mac.clone();
                     section.set(&device)?;
                     found = true;
                     break;
                 }
             }
         }
-        if !found {
-            if req.strategy == MacStrategy::Custom {
-                let device = NetworkDevice {
+        if let Some(macaddr) = mac.as_ref().filter(|_| !found) {
+            cfgs["network"].append(
+                &NetworkDevice {
                     name: dev_name,
                     ty: None,
                     ports: vec![],
-                    macaddr: req.mac.clone(),
-                };
-                cfgs["network"].append(&device, None)?;
-            }
-            // Router strategy with no device section = already using hardware default
+                    macaddr: Some(macaddr.clone()),
+                },
+                None,
+            )?;
         }
 
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
@@ -932,6 +1001,17 @@ pub async fn dns_set<C: CtrlContext>(
     ctx: C,
     DeserializeStdin(req): DeserializeStdin<WanDnsSetRequest>,
 ) -> Result<(), Error> {
+    let custom_servers = match (&req.mode, req.servers.as_deref()) {
+        (DnsMode::Isp, _) => None,
+        (DnsMode::Custom, Some(servers)) if !servers.is_empty() => Some(servers),
+        (DnsMode::Custom, _) => {
+            return Err(Error::new(
+                eyre!("custom DNS requires at least one server"),
+                ErrorKind::InvalidRequest,
+            ));
+        }
+    };
+    let peerdns = if custom_servers.is_some() { "0" } else { "1" };
     let mut retries = 4;
     loop {
         let arena = Arena::new();
@@ -942,46 +1022,27 @@ pub async fn dns_set<C: CtrlContext>(
         )
         .await?;
 
-        // Remove existing system_dns section
         cfgs["startwrt"]
             .sections
             .retain(|s| s.name().as_deref() != Some("system_dns"));
+        if let Some(servers) = custom_servers {
+            cfgs["startwrt"].append(
+                &UciSystemDns {
+                    servers: dns::serialize_dns_server_list(servers),
+                },
+                Some("system_dns"),
+            )?;
+        }
 
-        match req.mode {
-            DnsMode::Custom => {
-                let servers = req.servers.clone().unwrap_or_default();
-                cfgs["startwrt"].append(
-                    &UciSystemDns {
-                        servers: dns::serialize_dns_server_list(&servers),
-                    },
-                    Some("system_dns"),
-                )?;
-
-                // Set peerdns=0 on WAN/WAN6 to prevent ISP DNS from appearing in resolvfile
-                for section in &mut cfgs["network"].sections {
-                    let name = section.name();
-                    let n = name.as_deref();
-                    if n == Some(WAN_INTERFACE) || n == Some(WAN6_INTERFACE) {
-                        if let Some(mut iface) = section.get_typed::<NetworkInterface>()? {
-                            iface.peerdns = Some("0".to_string());
-                            iface.dns = vec![];
-                            section.set(&iface)?;
-                        }
-                    }
-                }
-            }
-            DnsMode::Isp => {
-                // Restore peerdns=1 on WAN/WAN6
-                for section in &mut cfgs["network"].sections {
-                    let name = section.name();
-                    let n = name.as_deref();
-                    if n == Some(WAN_INTERFACE) || n == Some(WAN6_INTERFACE) {
-                        if let Some(mut iface) = section.get_typed::<NetworkInterface>()? {
-                            iface.peerdns = Some("1".to_string());
-                            iface.dns = vec![];
-                            section.set(&iface)?;
-                        }
-                    }
+        for section in &mut cfgs["network"].sections {
+            if matches!(
+                section.name().as_deref(),
+                Some(WAN_INTERFACE | WAN6_INTERFACE)
+            ) {
+                if let Some(mut iface) = section.get_typed::<NetworkInterface>()? {
+                    iface.peerdns = Some(peerdns.to_string());
+                    iface.dns.clear();
+                    section.set(&iface)?;
                 }
             }
         }
@@ -2729,5 +2790,76 @@ config service 'wan'
         assert!(!raw.contains("use_api_check"));
         assert!(!raw.contains("Bearer"));
         assert!(raw.contains("option interface 'wan'"));
+    }
+
+    #[test]
+    fn set_requests_require_every_key() {
+        assert!(serde_json::from_str::<WanMacSetRequest>(r#"{"strategy":"router"}"#).is_err());
+        assert!(
+            serde_json::from_str::<WanMacSetRequest>(r#"{"strategy":"router","mac":null}"#).is_ok()
+        );
+        assert!(serde_json::from_str::<WanDnsSetRequest>(r#"{"mode":"isp"}"#).is_err());
+        assert!(serde_json::from_str::<WanIpv4SetRequest>(
+            r#"{"mode":"dhcp","address":null,"netmask":null,"gateway":null,"username":null,"password":null}"#
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn custom_settings_without_a_value_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_network(dir.path());
+        setup_startwrt(dir.path());
+        let ctx = TestContext(dir.path().to_path_buf());
+
+        assert!(mac_set(
+            ctx.clone(),
+            DeserializeStdin(WanMacSetRequest {
+                strategy: MacStrategy::Custom,
+                mac: None,
+            }),
+        )
+        .await
+        .is_err());
+        assert!(dns_set(
+            ctx,
+            DeserializeStdin(WanDnsSetRequest {
+                mode: DnsMode::Custom,
+                servers: Some(vec![]),
+            }),
+        )
+        .await
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn ipv4_static_rejects_unparsable_addresses() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_network(dir.path());
+        let before = std::fs::read_to_string(dir.path().join("network")).unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        let request = |address: &str, netmask: &str, gateway: &str| WanIpv4SetRequest {
+            mode: WanIpv4Mode::Static,
+            address: Some(address.into()),
+            netmask: Some(netmask.into()),
+            gateway: Some(gateway.into()),
+            username: None,
+            password: None,
+            device: None,
+        };
+        for req in [
+            request("10.0.0.300", "255.255.255.0", "10.0.0.1"),
+            request("10.0.0.2", "255.255.255", "10.0.0.1"),
+            request("10.0.0.2", "255.255.255.0", "gateway"),
+        ] {
+            let err = ipv4_set(ctx.clone(), DeserializeStdin(req))
+                .await
+                .unwrap_err();
+            assert_eq!(err.kind, ErrorKind::InvalidRequest);
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("network")).unwrap(),
+            before
+        );
     }
 }

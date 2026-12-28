@@ -2,7 +2,10 @@ use std::collections::BTreeSet;
 
 use clap::Parser;
 use imbl_value::InternedString;
-use rpc_toolkit::{Context, Empty, HandlerArgs, HandlerExt, ParentHandler, from_fn_async};
+use itertools::Itertools;
+use rpc_toolkit::{
+    Context, Empty, HandlerArgs, HandlerExt, ParentHandler, from_fn_async, from_fn_async_local,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::GatewayId;
@@ -108,9 +111,15 @@ pub fn address_api<C: Context, Kind: HostApiKind>()
                                 .with_metadata(EFFECT, Effect::Destructive.into())
                                 .with_metadata("sync_db", Value::Bool(true))
                                 .with_inherited(|_, a| a)
+                                .no_cli(),
+                        )
+                        .subcommand(
+                            "add",
+                            from_fn_async_local(cli_add_public_domain::<Kind>)
+                                .no_ts()
+                                .with_inherited(|_, a| a)
                                 .no_display()
-                                .with_about("about.add-public-domain-to-host")
-                                .with_call_remote::<CliContext>(),
+                                .with_about("about.add-public-domain-to-host"),
                         )
                         .subcommand(
                             "remove",
@@ -220,22 +229,69 @@ pub fn address_api<C: Context, Kind: HostApiKind>()
         )
 }
 
-#[derive(Deserialize, Serialize, Parser, VisitFields)]
-#[group(skip)]
+#[derive(Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct AddPublicDomainParams {
+    pub fqdn: InternedString,
+    /// Omitted keeps the stored authority; `null` selects the server's own root CA.
+    #[serde(
+        default,
+        deserialize_with = "crate::util::serde::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[visit(wire = "Option<AcmeProvider>", type_attributes(visit::wire))]
+    pub acme: Option<Option<AcmeProvider>>,
+    pub gateway: GatewayId,
+    pub internal_port: u16,
+}
+
+rpc_toolkit::reflect_ts!(AddPublicDomainParams);
+rpc_toolkit::ts_export!(AddPublicDomainParams, namespaces = [""]);
+
+#[derive(Deserialize, Serialize, Parser)]
+#[group(skip)]
+#[serde(rename_all = "camelCase")]
+#[command(rename_all = "kebab-case")]
+pub struct CliAddPublicDomainParams {
     #[arg(help = "help.arg.fqdn")]
     pub fqdn: InternedString,
     #[arg(long, help = "help.arg.acme-provider")]
     pub acme: Option<AcmeProvider>,
+    #[arg(long, conflicts_with = "acme", help = "help.arg.clear-domain-acme")]
+    pub clear_acme: bool,
     #[arg(help = "help.arg.gateway-id")]
     pub gateway: GatewayId,
     #[arg(help = "help.arg.internal-port")]
     pub internal_port: u16,
 }
 
-rpc_toolkit::reflect_ts!(AddPublicDomainParams);
-rpc_toolkit::ts_export!(AddPublicDomainParams, namespaces = [""]);
+async fn cli_add_public_domain<Kind: HostApiKind>(
+    HandlerArgs {
+        context,
+        parent_method,
+        method,
+        params,
+        mut raw_params,
+        ..
+    }: HandlerArgs<CliContext, CliAddPublicDomainParams, Kind::Inheritance>,
+) -> Result<(), Error> {
+    if let Value::Object(raw) = &mut raw_params {
+        raw.remove("clearAcme");
+        if params.acme.is_none() {
+            raw.remove("acme");
+        }
+    }
+    if params.clear_acme {
+        raw_params["acme"] = Value::Null;
+    }
+    context
+        .call_remote::<RpcContext>(
+            &parent_method.into_iter().chain(method).join("."),
+            raw_params,
+        )
+        .await?;
+    Ok(())
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
@@ -458,18 +514,19 @@ impl Model<Host> {
     }
 }
 
+/// Returns the external port and the authority the domain is configured with.
 fn configure_public_domain<Kind: HostApiKind>(
     db: &mut DatabaseModel,
     params: &AddPublicDomainParams,
     inheritance: &Kind::Inheritance,
-) -> Result<u16, Error> {
+) -> Result<(u16, Option<AcmeProvider>), Error> {
     let AddPublicDomainParams {
         fqdn,
         acme,
         gateway,
         internal_port,
     } = params;
-    if let Some(acme) = acme {
+    if let Some(Some(acme)) = acme {
         if !db
             .as_public()
             .as_server_info()
@@ -487,10 +544,16 @@ fn configure_public_domain<Kind: HostApiKind>(
         }
     }
 
-    let is_new = !Kind::host_for(inheritance, db)?
+    let stored = Kind::host_for(inheritance, db)?
         .as_public_domains()
-        .keys()?
-        .contains(fqdn);
+        .as_idx(fqdn)
+        .map(|domain| domain.de())
+        .transpose()?;
+    let is_new = stored.is_none();
+    let acme = match acme {
+        Some(acme) => acme.clone(),
+        None => stored.and_then(|domain| domain.acme),
+    };
 
     Kind::host_for(inheritance, db)?
         .as_public_domains_mut()
@@ -524,7 +587,7 @@ fn configure_public_domain<Kind: HostApiKind>(
     })?;
 
     host.update_addresses(&hostname, &gateways, &available_ports)?;
-    Ok(ext_port)
+    Ok((ext_port, acme))
 }
 
 pub async fn add_public_domain<Kind: HostApiKind>(
@@ -534,17 +597,12 @@ pub async fn add_public_domain<Kind: HostApiKind>(
 ) -> Result<AddPublicDomainRes, Error> {
     // Browser hostnames are lowercased; domain matching is byte-for-byte.
     params.fqdn = InternedString::intern(params.fqdn.to_ascii_lowercase());
-    let ext_port = ctx
+    let (ext_port, authority) = ctx
         .db
         .mutate(|db| configure_public_domain::<Kind>(db, &params, &inheritance))
         .await
         .result?;
-    let AddPublicDomainParams {
-        fqdn,
-        acme: authority,
-        gateway,
-        ..
-    } = params;
+    let AddPublicDomainParams { fqdn, gateway, .. } = params;
 
     let ctx2 = ctx.clone();
     let fqdn2 = fqdn.clone();
@@ -837,11 +895,19 @@ mod test {
     }
 
     fn add_domain(db: &mut DatabaseModel, internal_port: u16) -> Result<u16, Error> {
+        add_domain_with(db, internal_port, None).map(|(port, _)| port)
+    }
+
+    fn add_domain_with(
+        db: &mut DatabaseModel,
+        internal_port: u16,
+        acme: Option<Option<AcmeProvider>>,
+    ) -> Result<(u16, Option<AcmeProvider>), Error> {
         configure_public_domain::<ForPackage>(
             db,
             &AddPublicDomainParams {
                 fqdn: InternedString::intern(FQDN),
-                acme: None,
+                acme,
                 gateway: gw("wg1"),
                 internal_port,
             },
@@ -1046,6 +1112,33 @@ mod test {
         let off = &host.bindings[&7070].addresses;
         assert!(off.gua_wan.is_empty());
         assert!(!off.enabled().contains(&domain(false, 7070, "wg1")));
+    }
+
+    #[test]
+    fn readding_a_domain_keeps_its_authority_unless_given() {
+        let mut host = Host::default();
+        host.bindings.insert(8080, single(8080, Some(8443)));
+        let mut db = database(host);
+        let provider: AcmeProvider = "letsencrypt".parse().unwrap();
+        db.as_public_mut()
+            .as_server_info_mut()
+            .as_network_mut()
+            .as_acme_mut()
+            .insert(
+                &provider,
+                &crate::db::model::public::AcmeSettings {
+                    contact: Vec::new(),
+                },
+            )
+            .unwrap();
+        let mut authority = |acme| add_domain_with(&mut db, 8080, acme).unwrap().1;
+        assert_eq!(
+            authority(Some(Some(provider.clone()))),
+            Some(provider.clone())
+        );
+        assert_eq!(authority(None), Some(provider));
+        assert_eq!(authority(Some(None)), None);
+        assert_eq!(authority(None), None);
     }
 
     #[test]

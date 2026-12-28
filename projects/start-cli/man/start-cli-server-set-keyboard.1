@@ -4,7 +4,7 @@
 .SH NAME
 start\-cli\-server\-set\-keyboard \- Set the keyboard layout
 .SH SYNOPSIS
-\fBstart\-cli server set\-keyboard\fR [\fB\-k\fR|\fB\-\-keymap\fR] [\fB\-m\fR|\fB\-\-model\fR] [\fB\-v\fR|\fB\-\-variant\fR] [\fB\-o\fR|\fB\-\-option\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fILAYOUT\fR>
+\fBstart\-cli server set\-keyboard\fR [\fB\-k\fR|\fB\-\-keymap\fR] [\fB\-\-clear\-keymap\fR] [\fB\-m\fR|\fB\-\-model\fR] [\fB\-\-clear\-model\fR] [\fB\-v\fR|\fB\-\-variant\fR] [\fB\-\-clear\-variant\fR] [\fB\-o\fR|\fB\-\-option\fR] [\fB\-\-clear\-options\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fILAYOUT\fR>
 .SH DESCRIPTION
 Set the keyboard layout
 .SH OPTIONS
@@ -12,14 +12,26 @@ Set the keyboard layout
 \fB\-k\fR, \fB\-\-keymap\fR \fI<KEYMAP>\fR
 Console keymap for vconsole
 .TP
+\fB\-\-clear\-keymap\fR
+Remove the console keymap
+.TP
 \fB\-m\fR, \fB\-\-model\fR \fI<MODEL>\fR
 Keyboard model
+.TP
+\fB\-\-clear\-model\fR
+Remove the keyboard model
 .TP
 \fB\-v\fR, \fB\-\-variant\fR \fI<VARIANT>\fR
 Keyboard layout variant
 .TP
+\fB\-\-clear\-variant\fR
+Remove the keyboard layout variant
+.TP
 \fB\-o\fR, \fB\-\-option\fR \fI<OPTIONS>\fR
 Additional keyboard option
+.TP
+\fB\-\-clear\-options\fR
+Remove every additional keyboard option
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

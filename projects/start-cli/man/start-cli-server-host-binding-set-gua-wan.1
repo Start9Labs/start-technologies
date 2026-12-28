@@ -4,7 +4,7 @@
 .SH NAME
 start\-cli\-server\-host\-binding\-set\-gua\-wan \- Expose an IPv6 global\-unicast address to the WAN (or revert it to LAN\-only) for a binding
 .SH SYNOPSIS
-\fBstart\-cli server host binding set\-gua\-wan\fR <\fB\-\-address\fR> [\fB\-\-wan\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIINTERNAL_PORT\fR>
+\fBstart\-cli server host binding set\-gua\-wan\fR <\fB\-\-address\fR> <\fB\-\-wan\fR> [\fB\-h\fR|\fB\-\-help\fR] <\fIINTERNAL_PORT\fR>
 .SH DESCRIPTION
 Expose an IPv6 global\-unicast address to the WAN (or revert it to LAN\-only) for a binding
 .SH OPTIONS
@@ -12,8 +12,18 @@ Expose an IPv6 global\-unicast address to the WAN (or revert it to LAN\-only) fo
 \fB\-\-address\fR \fI<ADDRESS>\fR
 One of the binding\*(Aqs addresses (IP, <name>.local or domain), with :port when it serves several ports; a JSON HostnameInfo also works
 .TP
-\fB\-\-wan\fR
+\fB\-\-wan\fR \fI<WAN>\fR
 Expose the IPv6 GUA to the WAN (false = LAN\-only)
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+true
+.IP \(bu 2
+false
+.RE
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

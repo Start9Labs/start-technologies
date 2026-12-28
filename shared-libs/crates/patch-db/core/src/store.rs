@@ -252,10 +252,20 @@ impl Store {
         Ok(())
     }
     pub(crate) async fn apply(&mut self, patch: DiffPatch) -> Result<Option<Arc<Revision>>, Error> {
+        let mut revision = None;
+        self.apply_patch(patch, &mut revision).await?;
+        Ok(revision)
+    }
+
+    async fn apply_patch(
+        &mut self,
+        patch: DiffPatch,
+        revision: &mut Option<Arc<Revision>>,
+    ) -> Result<(), Error> {
         use tokio::io::AsyncWriteExt;
 
         if (patch.0).0.is_empty() {
-            return Ok(None);
+            return Ok(());
         }
 
         struct TentativeUpdated<'a> {
@@ -285,6 +295,7 @@ impl Store {
         tracing::trace!("Attempting to apply patch: {:?}", patch);
 
         let mut updated = TentativeUpdated::new(self, &patch)?;
+        let mut compaction_result = Ok(());
 
         if let Some(storage) = &mut updated.store.storage {
             let patch_bin = serde_cbor::to_vec(&*patch)?;
@@ -292,9 +303,10 @@ impl Store {
                 let mut committed = false;
                 let res = updated.store.compress(&mut committed).await;
                 if committed {
-                    updated.undo.take();
+                    compaction_result = res;
+                } else {
+                    res?;
                 }
-                res?;
             } else {
                 if storage.file.stream_position().await? != storage.file_cursor {
                     storage.file.set_len(storage.file_cursor).await?;
@@ -312,11 +324,13 @@ impl Store {
         drop(updated.undo.take());
         drop(updated);
 
-        let id = self.revision;
-        let res = Arc::new(Revision { id, patch });
-        self.broadcast.send(&res, &self.persistent);
-
-        Ok(Some(res))
+        let applied = Arc::new(Revision {
+            id: self.revision,
+            patch,
+        });
+        self.broadcast.send(&applied, &self.persistent);
+        *revision = Some(applied);
+        compaction_result
     }
 }
 
@@ -360,9 +374,15 @@ impl Drop for Store {
 #[must_use]
 pub struct MutateResult<T, E> {
     pub result: Result<T, E>,
+    /// The retained revision, even if compaction returned an error after committing it.
     pub revision: Option<Arc<Revision>>,
 }
 impl<T, E> MutateResult<T, E> {
+    /// Whether the mutation succeeded or retained a revision despite an error.
+    pub fn is_applied(&self) -> bool {
+        self.result.is_ok() || self.revision.is_some()
+    }
+
     pub fn map_result<T0, E0, F: FnOnce(Result<T, E>) -> Result<T0, E0>>(
         self,
         f: F,
@@ -610,7 +630,8 @@ impl PatchDb {
         F: FnOnce(Value) -> Result<(Value, T), E> + UnwindSafe,
         E: From<Error>,
     {
-        async {
+        let mut revision = None;
+        let result = async {
             let mut store = self.store.write().await;
             let old = store.persistent.clone();
             let (new, res) = std::panic::catch_unwind(move || f(old)).map_err(|e| {
@@ -621,11 +642,11 @@ impl PatchDb {
                 )
             })??;
             let diff = diff(&store.persistent, &new);
-            let rev = store.apply(diff).await?;
-            Ok(((new, res), rev))
+            store.apply_patch(diff, &mut revision).await?;
+            Ok((new, res))
         }
-        .await
-        .into()
+        .await;
+        MutateResult { result, revision }
     }
     pub async fn run_idempotent<F, Fut, T, E>(&self, f: F) -> Result<(Value, T), E>
     where
@@ -739,4 +760,53 @@ impl<T: HasModel + DeserializeOwned + Serialize, E: From<Error>> TypedPatchDb<T,
             Self::load(db).await
         }
     }
+}
+
+#[tokio::test]
+async fn compaction_errors_distinguish_rollback_from_a_retained_revision() {
+    use crate::test::{cleanup_db, unique_db_path};
+
+    let path = unique_db_path("compaction-rewrite-error");
+    let temporary_backup = Path::new(&path).with_extension("bak.tmp");
+    let _ = tokio::fs::remove_dir(&temporary_backup).await;
+    cleanup_db(&path).await;
+    let db = PatchDb::open(&path).await.unwrap();
+    let read_only_path = Path::new(&path).with_extension("readonly");
+    drop(File::create(&read_only_path).await.unwrap());
+    let read_only_file = File::open(&read_only_path).await.unwrap();
+    tokio::fs::remove_file(&read_only_path).await.unwrap();
+    {
+        let mut store = db.store.write().await;
+        store.revision = 4095;
+        store.storage.as_mut().unwrap().file =
+            FdLock::lock(read_only_file, fd_lock_rs::LockType::Shared, false).unwrap();
+    }
+    let mut subscriber = db.subscribe(ROOT.to_owned()).await;
+    tokio::fs::create_dir(&temporary_backup).await.unwrap();
+    let replace_root = |_| Ok::<_, Error>((Value::Bool(true), ()));
+    let rejected = db.apply_function(replace_root).await;
+    assert!(matches!(&rejected.result, Err(Error::IO(_))));
+    assert!(!rejected.is_applied());
+    assert!(rejected.revision.is_none());
+    assert_eq!(db.dump(&ROOT).await.value, Value::Null);
+    assert!(matches!(
+        subscriber.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+    tokio::fs::remove_dir(&temporary_backup).await.unwrap();
+
+    let outcome = db.apply_function(replace_root).await;
+    assert!(matches!(&outcome.result, Err(Error::IO(_))));
+    assert!(outcome.is_applied());
+    let revision = outcome.revision.unwrap().id;
+    assert_eq!(revision, 4096);
+    assert_eq!(subscriber.try_recv().unwrap().id, revision);
+    assert_eq!(db.dump(&ROOT).await.value, Value::Bool(true));
+    db.close().await;
+
+    let reopened = PatchDb::open(&path).await.unwrap();
+    assert_eq!(reopened.sequence().await, revision);
+    assert_eq!(reopened.dump(&ROOT).await.value, Value::Bool(true));
+    reopened.close().await;
+    cleanup_db(&path).await;
 }

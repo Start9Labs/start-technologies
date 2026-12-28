@@ -54,7 +54,7 @@ Retrieve the server's public key.
 
 ### `start-cli auth key add <KEY> [--name <NAME>] [--user-agent <USER_AGENT>]`
 
-Enroll a device key without a password or the login rate limit. `--name` and `--user-agent` label it in `auth key list`. The web UI shows this command, with its own key and user agent, when too many login attempts block signing in.
+Enroll a device key without a password or the login rate limit. `--name` and `--user-agent` label it in `auth key list`. A key that is already enrolled is refused. The web UI shows this command, with its own key and user agent, when too many login attempts block signing in.
 
 ### `start-cli auth key list`
 
@@ -177,7 +177,8 @@ Configure SMTP for email notifications.
 - `--port <PORT>` — SMTP port (required)
 - `--from <EMAIL>` — Sender address (required)
 - `--username <USER>` — Auth username (required)
-- `--password <PASS>` — Auth password
+- `--password <PASS>` — Auth password; omitted keeps the saved one
+- `--clear-password` — Remove the saved password
 - `--security <MODE>` — `starttls` or `tls` (required)
 
 ### `start-cli server test-smtp`
@@ -196,17 +197,28 @@ Send a test email to verify SMTP configuration.
 
 Remove SMTP configuration and credentials.
 
+### `start-cli server set-nut`
+
+Replace the [UPS Monitor](ups-monitor.md) configuration. Pass the complete configuration as JSON on stdin (`start-cli server set-nut < nut.json`), including `enabled` and `settings`. Use `null` for unset values. Keep the configuration private if it contains passwords.
+
 ### `start-cli server set-language <LANGUAGE>`
 
 Set the system display language.
 
-### `start-cli server set-keyboard <KEYBOARD>`
+### `start-cli server set-keyboard <LAYOUT>`
 
-Set the keyboard layout.
+Set the keyboard layout. A setting left out keeps its saved value.
 
-### `start-cli server set-echoip-urls [URLS...]`
+- `-k, --keymap <KEYMAP>` / `--clear-keymap` — Console keymap
+- `-m, --model <MODEL>` / `--clear-model` — Keyboard model
+- `-v, --variant <VARIANT>` / `--clear-variant` — Layout variant
+- `-o, --option <OPTION>` / `--clear-options` — Additional keyboard option; repeat for several
+
+### `start-cli server set-echoip-urls <URLS>...`
 
 Set the Echo IP service URLs used for external IP detection.
+
+- `--clear` — Remove every URL instead
 
 ### `start-cli server governor [SET]`
 
@@ -225,7 +237,7 @@ on Librem Mini v2 systems when no preference is saved and the setting is availab
 
 Enable or disable ZRAM compressed swap.
 
-- `--enable` — Enable zram
+- `--enable <true|false>` — Whether zram is on (required)
 
 ### `start-cli server registries list`
 
@@ -237,7 +249,8 @@ List the registries this server's Marketplace is connected to, with their names.
 
 Connect a registry. The keys it offers that the server doesn't already have become trusted for packages; prints their IDs. See [Trusted Keys](trusted-keys.md#keys-from-registries).
 
-- `--name <NAME>` — Name to show for the registry instead of its own
+- `--name <NAME>` — Name to show for the registry instead of its own; omitted keeps a connected registry's name
+- `--clear-name` — Show the registry's own name
 
 ### `start-cli server registries remove <URL>`
 
@@ -294,7 +307,8 @@ Remove a private domain from the server host.
 
 Add a public domain to the server host.
 
-- `--acme <PROVIDER>` — ACME provider for certificate
+- `--acme <PROVIDER>` — ACME provider for certificate; omitted keeps the authority of a domain already added
+- `--clear-acme` — Use the server's own Root CA
 
 ### `start-cli server host address domain public remove <FQDN>`
 
@@ -402,9 +416,11 @@ Show the installed version of a package.
 
 Cancel a pending install or download.
 
-### `start-cli package set-outbound-gateway <PACKAGE> [GATEWAY]`
+### `start-cli package set-outbound-gateway <PACKAGE> <GATEWAY>`
 
 Override the outbound gateway for a specific service, taking precedence over the system-wide default.
+
+- `--clear` — Remove the override instead
 
 ### `start-cli package action run <PACKAGE_ID> <ACTION_ID> <INPUT>`
 
@@ -454,7 +470,8 @@ Remove a private domain from a service host.
 
 Add a public domain to a service host.
 
-- `--acme <PROVIDER>` — ACME provider for certificate
+- `--acme <PROVIDER>` — ACME provider for certificate; omitted keeps the authority of a domain already added
+- `--clear-acme` — Use the server's own Root CA
 
 ### `start-cli package host address domain public remove <FQDN>`
 
@@ -567,6 +584,8 @@ Rename a gateway.
 
 Set the system-wide default outbound gateway, used by every service without its own override.
 
+- `--clear` — Select the outbound gateway automatically instead
+
 ### `start-cli net gateway set-secure <GATEWAY> [SECURE]`
 
 Mark a gateway's network as trusted, so services' non-SSL addresses are offered on it. See [Secure Gateways](gateways.md#secure-gateways).
@@ -593,9 +612,11 @@ Test port connectivity through a gateway.
 
 Remove a gateway from the system.
 
-### `start-cli net dns set-static [SERVERS...]`
+### `start-cli net dns set-static <GATEWAY> <SERVERS>...`
 
-Set static DNS server addresses.
+Set static DNS server addresses for a gateway.
+
+- `--clear` — Use the DNS servers the gateway provides instead
 
 ### `start-cli net dns query <FQDN>`
 
@@ -621,7 +642,8 @@ Generate an SSL certificate signed by the system Root CA. The command outputs th
 Initialize ACME (Let's Encrypt) certificate provisioning.
 
 - `--provider <PROVIDER>` — ACME provider identifier or URL (required)
-- `--contact <EMAIL>` — Contact email for the certificate authority
+- `--contact <EMAIL>` — Contact email for the certificate authority; omitted keeps the provider's saved contacts
+- `--clear-contact` — Remove the saved contacts
 
 ### `start-cli net acme remove`
 
@@ -660,7 +682,7 @@ Display the port forwarding table.
 
 ### `start-cli net vhost add-passthrough`
 
-Add an SSL passthrough vhost.
+Add an SSL passthrough vhost. A hostname and listen port that already have one are refused; remove it first.
 
 - `--hostname <HOST>` — Hostname (required)
 - `--listen-port <PORT>` — Listen port (required)
@@ -757,7 +779,7 @@ Set the WiFi country code (ISO 3166-1 alpha-2).
 
 Enable or disable WiFi.
 
-- `--enabled` — Enable WiFi
+- `--enabled <true|false>` — Whether WiFi is on (required)
 
 ## Notifications
 
@@ -1014,7 +1036,11 @@ Over RPC, pass `null` in the setter's `defaultLocale` field to clear it; a value
 
 ### `start-cli registry info set-trust-signers [SIGNER...]`
 
-Select which existing signers the registry offers to StartOS servers for package trust. Run it without signer IDs to clear the selection. See [Trusted Keys](trusted-keys.md#keys-from-registries) for how StartOS treats offered keys.
+Select which existing signers the registry offers to StartOS servers for package trust. Supply either signer IDs or `--clear`, but not both.
+
+- `--clear` — Offer no signers
+
+See [Trusted Keys](trusted-keys.md#keys-from-registries) for how StartOS treats offered keys.
 
 ### Registry Admin Management
 
@@ -1071,10 +1097,13 @@ List all packages and categories.
 
 ### `start-cli registry package add <FILE>`
 
-Add a package to the registry from a local s9pk file.
+Add a package to the registry from a local s9pk file. Re-adding the same s9pk appends URLs; use `remove-mirror` to remove an old URL.
 
 - `--url <URL>` — URL of the package
 - `--no-verify` — Skip signature verification
+- `--private` — Index an encrypted s9pk
+- `--reader <KEY>` — Replace the reader list with the supplied keys (repeatable; requires `--private`)
+- `--clear-readers` — Clear the reader list (requires `--private`)
 
 ### `start-cli registry package remove <ID> <VERSION>`
 
@@ -1152,8 +1181,8 @@ Manage cryptographic signers authorized for packages.
 
 Authorize a signer for a package.
 
-- `--versions <RANGE>` — Version range to authorize
-- `--merge` — Merge with existing range instead of replacing
+- `--versions <RANGE>` — Version range to authorize; required for a signer the package does not authorize yet, and an omitted range keeps the stored one
+- `--merge <true|false>` — Merge with the existing range instead of replacing it
 
 ### `start-cli registry package signer remove <ID> <SIGNER>`
 
@@ -1177,7 +1206,10 @@ List all OS versions.
 
 ### `start-cli registry os version add <VERSION> <RELEASE_NOTES> <SOURCE_VERSION>`
 
-Register a new OS version.
+Register an OS version or update its release metadata. Re-registering keeps its existing assets and leaves the recorded commit and security flag unchanged unless supplied.
+
+- `--git-hash <GIT_HASH>` — Commit that produced the images
+- `--security <true|false>` — Whether the release includes security fixes
 
 ### `start-cli registry os version get`
 

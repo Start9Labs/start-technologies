@@ -144,6 +144,18 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
+          NOTES=$(jq -r '.releaseNotes' "$RUNNER_TEMP/release-notes.json")
+          security=$(< "$RUNNER_TEMP/release-security")
+          add_help=$(start-cli registry os version add --help)
+          SECURITY_ARGS=()
+          if [[ "$add_help" == *'--security <SECURITY>'* ]]; then
+            SECURITY_ARGS=(--security "$security")
+          elif [[ "$add_help" != *'--security'* ]]; then
+            echo '::error::start-cli cannot set OS security metadata.'
+            exit 1
+          elif [ "$security" = true ]; then
+            SECURITY_ARGS=(--security)
+          fi
           registered="$(
             start-cli --registry="$REGISTRY" registry os index | jq -er --arg version "$VERSION" '
               .versions | objects | .[$version] | if . == null then "absent" else (.gitHash // "") end
@@ -153,9 +165,6 @@ jobs:
             echo "v$VERSION is registered for ${registered:-an unrecorded commit}; removing it before registering $COMMIT."
             start-cli --registry="$REGISTRY" registry os version remove "$VERSION"
           fi
-          NOTES=$(jq -r '.releaseNotes' "$RUNNER_TEMP/release-notes.json")
-          SECURITY_ARGS=()
-          if [ "$(cat "$RUNNER_TEMP/release-security")" = true ]; then SECURITY_ARGS+=(--security); fi
           start-cli --registry="$REGISTRY" registry os version add \
             --git-hash "$COMMIT" "${SECURITY_ARGS[@]}" \
             "$VERSION" "$NOTES" ">=0.3.5 <=${VERSION}"

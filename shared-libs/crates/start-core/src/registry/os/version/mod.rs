@@ -14,7 +14,7 @@ use crate::context::CliContext;
 use crate::prelude::*;
 use crate::registry::context::RegistryContext;
 use crate::registry::device_info::DeviceInfo;
-use crate::registry::os::index::OsVersionInfo;
+use crate::registry::os::index::{OsVersionBuild, OsVersionInfo};
 use crate::registry::upstream::WRITES_INDEX;
 use crate::s9pk::git_hash::GitHash;
 use crate::s9pk::manifest::LocaleString;
@@ -87,9 +87,13 @@ pub struct AddVersionParams {
     pub git_hash: Option<GitHash>,
     #[arg(long, help = "help.arg.expected-os-git-hash")]
     pub expected_git_hash: Option<GitHash>,
-    #[arg(long, help = "help.arg.os-security")]
-    #[serde(default)]
-    pub security: bool,
+    #[arg(long, help = "help.arg.os-security", action = clap::ArgAction::Set)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security: Option<bool>,
+    /// Requires matching image provenance if the version already exists.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_build: Option<OsVersionBuild>,
     #[arg(skip)]
     #[visit(ts(skip))]
     #[serde(rename = "__Auth_signer")]
@@ -107,7 +111,8 @@ impl AddVersionParams {
             source_version: info.source_version.clone(),
             git_hash: info.git_hash.clone(),
             expected_git_hash: None,
-            security: info.security,
+            security: Some(info.security),
+            expected_build: None,
             signer: None,
         }
     }
@@ -122,6 +127,7 @@ pub async fn add_version(
         git_hash,
         expected_git_hash,
         security,
+        expected_build,
         signer,
     }: AddVersionParams,
 ) -> Result<(), Error> {
@@ -130,19 +136,22 @@ pub async fn add_version(
             let signer = signer
                 .map(|s| db.as_index().as_signers().get_signer(&s))
                 .transpose()?;
-            db.as_index_mut()
-                .as_os_mut()
-                .as_versions_mut()
+            let versions = db.as_index_mut().as_os_mut().as_versions_mut();
+            let existing = expected_build.is_some() && versions.contains_key(&version)?;
+            versions
                 .upsert(&version, || Ok(OsVersionInfo::default()))?
-                .mutate(|i| {
-                    if let Some(expected) = expected_git_hash {
-                        i.require_git_hash(&expected)?;
+                .mutate(|info| {
+                    if let (true, Some(build)) = (existing, expected_build) {
+                        info.require_build(build.git_hash.as_ref())?;
                     }
-                    i.release_notes = release_notes;
-                    i.source_version = source_version;
-                    i.git_hash = git_hash;
-                    i.security = security;
-                    i.authorized.extend(signer);
+                    info.update_release_metadata(
+                        Some(release_notes),
+                        Some(source_version),
+                        git_hash,
+                        expected_git_hash,
+                        security,
+                    )?;
+                    info.authorized.extend(signer);
                     Ok(())
                 })
         })
@@ -196,22 +205,13 @@ pub async fn edit_version(
                 .as_idx_mut(&version)
                 .or_not_found(&version)?
                 .mutate(|info| {
-                    if let Some(expected) = expected_git_hash {
-                        info.require_git_hash(&expected)?;
-                    }
-                    if let Some(release_notes) = release_notes {
-                        info.release_notes = release_notes;
-                    }
-                    if let Some(source_version) = source_version {
-                        info.source_version = source_version;
-                    }
-                    if let Some(git_hash) = git_hash {
-                        info.git_hash = Some(git_hash);
-                    }
-                    if let Some(security) = security {
-                        info.security = security;
-                    }
-                    Ok(())
+                    info.update_release_metadata(
+                        release_notes,
+                        source_version,
+                        git_hash,
+                        expected_git_hash,
+                        security,
+                    )
                 })
         })
         .await
@@ -384,6 +384,7 @@ mod tests {
             "--git-hash",
             "0123456789abcdef",
             "--security",
+            "true",
         ])
         .unwrap();
         let value = to_value(&params).unwrap();
@@ -393,17 +394,32 @@ mod tests {
         assert_eq!(value["security"].as_bool(), Some(true));
         let params: AddVersionParams = from_value(value).unwrap();
         assert_eq!(params.git_hash.as_deref(), Some("0123456789abcdef"));
-        assert!(params.security);
+        assert_eq!(params.security, Some(true));
+        assert!(
+            AddVersionParams::try_parse_from(["add", "0.4.0.5", "Notes", "*", "--security"])
+                .is_err()
+        );
     }
 
     #[test]
-    fn legacy_publication_defaults_to_no_security_metadata() {
-        let params: AddVersionParams = from_value(json!({
+    fn publication_without_metadata_leaves_it_out_of_the_request() {
+        let cli = AddVersionParams::try_parse_from(["add", "0.4.0.5", "Notes", ">=0.4.0"]).unwrap();
+        assert!(cli.git_hash.is_none());
+        assert!(cli.security.is_none());
+        assert!(to_value(&cli).unwrap().get("security").is_none());
+        let rpc: AddVersionParams = from_value(json!({
             "version": "0.4.0.5", "releaseNotes": "Notes", "sourceVersion": ">=0.4.0",
         }))
         .unwrap();
-        assert!(params.git_hash.is_none());
-        assert!(!params.security);
+        assert!(rpc.git_hash.is_none());
+        assert!(rpc.security.is_none());
+        let explicit: AddVersionParams = from_value(json!({
+            "version": "0.4.0.5", "releaseNotes": "Notes", "sourceVersion": ">=0.4.0",
+            "security": false,
+        }))
+        .unwrap();
+        assert_eq!(explicit.security, Some(false));
+        assert_eq!(to_value(&explicit).unwrap()["security"], json!(false));
     }
 
     #[test]

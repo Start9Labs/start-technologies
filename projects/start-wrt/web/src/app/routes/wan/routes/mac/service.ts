@@ -22,7 +22,7 @@ export class MacService extends FormService<MacForm> {
   async store(data: MacForm): Promise<void> {
     await this.api.wanMacSet({
       strategy: data.strategy,
-      mac: data.strategy === 'custom' ? data.address.mac : undefined,
+      mac: data.strategy === 'custom' ? data.address.mac : null,
     })
   }
 

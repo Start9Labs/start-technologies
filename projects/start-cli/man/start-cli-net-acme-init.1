@@ -4,7 +4,7 @@
 .SH NAME
 start\-cli\-net\-acme\-init \- Setup ACME certificate acquisition
 .SH SYNOPSIS
-\fBstart\-cli net acme init\fR <\fB\-\-provider\fR> [\fB\-\-contact\fR] [\fB\-h\fR|\fB\-\-help\fR]
+\fBstart\-cli net acme init\fR <\fB\-\-provider\fR> [\fB\-\-contact\fR] [\fB\-\-clear\-contact\fR] [\fB\-h\fR|\fB\-\-help\fR]
 .SH DESCRIPTION
 Setup ACME certificate acquisition
 .SH OPTIONS
@@ -14,6 +14,9 @@ ACME provider identifier or url
 .TP
 \fB\-\-contact\fR \fI<CONTACT>\fR
 Contact email for ACME certificate authority
+.TP
+\fB\-\-clear\-contact\fR
+Remove the authority\*(Aqs contact emails
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
