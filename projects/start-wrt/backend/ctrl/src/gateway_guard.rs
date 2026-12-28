@@ -72,7 +72,10 @@ fn ruleset(cfgs: &Configs, device_present: impl Fn(&str) -> bool) -> String {
     out.push_str("}\n");
     // A table flush removes the revision with the rules it identifies.
     let digest = Sha256::digest(out.as_bytes());
-    out.insert_str(reply_end, &format!("{RULE_COMMENT}{REVISION_TAG}{digest:x}\""));
+    out.insert_str(
+        reply_end,
+        &format!("{RULE_COMMENT}{REVISION_TAG}{digest:x}\""),
+    );
     out
 }
 
