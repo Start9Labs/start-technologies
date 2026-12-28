@@ -5,6 +5,8 @@ import {
   ValidationErrors,
   Validators,
 } from '@angular/forms'
+import { i18nPipe } from 'src/app/i18n/i18n.pipe'
+import { fill } from 'src/app/i18n/validation-errors'
 import { FormRawValue } from 'src/app/services/form.service'
 import { OutboundVpn } from 'src/app/services/api/api.service'
 import { CustomValidators, isValidIpv4 } from 'src/app/utils/validators'
@@ -194,4 +196,38 @@ export function buildChain(vpnLabel: string, allVpns: OutboundVpn[]): string[] {
     current = allVpns.find(v => v.label === current!.target)
   }
   return chain
+}
+
+/** What must change before a VPN can be disabled or deleted, if anything. */
+export function removalBlocker(
+  vpn: OutboundVpn,
+  allVpns: readonly OutboundVpn[],
+  i18n: i18nPipe,
+): string | null {
+  const dependents = allVpns
+    .filter(({ target }) => target === vpn.label)
+    .map(({ label }) => label)
+  if (dependents.length) {
+    return fill(
+      i18n.transform(
+        'In use: first change {vpns} to connect via something else.',
+      ),
+      { vpns: dependents.join(', ') },
+    )
+  }
+  const users = vpnUsers(vpn, i18n)
+  return users.length
+    ? fill(
+        i18n.transform('In use: first select another gateway for {users}.'),
+        { users: users.join(', ') },
+      )
+    : null
+}
+
+/** The router and the profiles whose traffic a VPN carries. */
+export function vpnUsers(vpn: OutboundVpn, i18n: i18nPipe): string[] {
+  return [
+    ...(vpn.used_by_router ? [i18n.transform('Router')] : []),
+    ...vpn.used_by,
+  ]
 }

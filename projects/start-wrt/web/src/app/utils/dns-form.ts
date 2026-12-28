@@ -6,11 +6,6 @@ export const DNS_MODES = ['isp', 'custom'] as const
 
 export type DnsMode = (typeof DNS_MODES)[number]
 
-export const DNS_LABELS: Record<DnsMode, string> = {
-  isp: 'Get from ISP',
-  custom: 'Custom',
-}
-
 export const DNS_VALIDATION_ERRORS = {
   required: 'Required',
   ipv4: 'Enter a valid IPv4 address',
@@ -34,7 +29,7 @@ export function getDnsForm(
 }
 
 export function updateDnsValidators(
-  form: ReturnType<typeof getDnsForm>,
+  form: Pick<ReturnType<typeof getDnsForm>, 'controls'>,
   mode: DnsMode,
   formatValidators: ValidatorFn[],
 ): void {

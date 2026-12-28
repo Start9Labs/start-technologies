@@ -33,6 +33,7 @@ import globeLock from '@taiga-ui/icons/src/globe-lock.svg'
 import globe from '@taiga-ui/icons/src/globe.svg'
 import hardDriveDownload from '@taiga-ui/icons/src/hard-drive-download.svg'
 import hardDriveUpload from '@taiga-ui/icons/src/hard-drive-upload.svg'
+import route from '@taiga-ui/icons/src/route.svg'
 import hatGlasses from '@taiga-ui/icons/src/hat-glasses.svg'
 import inbox from '@taiga-ui/icons/src/inbox.svg'
 import info from '@taiga-ui/icons/src/info.svg'
@@ -100,6 +101,7 @@ export const ICONS = {
   '@tui.hard-drive-download': hardDriveDownload,
   '@tui.hard-drive-upload': hardDriveUpload,
   '@tui.hat-glasses': hatGlasses,
+  '@tui.route': route,
   '@tui.inbox': inbox,
   '@tui.info': info,
   '@tui.lock': lock,

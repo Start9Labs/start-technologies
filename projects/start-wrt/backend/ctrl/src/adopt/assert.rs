@@ -456,7 +456,7 @@ const IPV6_SEED: [(&str, &str); 3] = [
     ("ra_management", "1"),
 ];
 
-/// `profiles` edits the first dnsmasq instance; IPv6 posture is read from `dhcp.lan`.
+/// IPv6 posture is read from `dhcp.lan`.
 fn assert_dhcp<'a>(
     cfgs: &mut Configs<'a>,
     arena: &'a Arena,
@@ -470,8 +470,7 @@ fn assert_dhcp<'a>(
         .sections
         .iter()
         .enumerate()
-        .filter(|(_, s)| s.ty() == "dnsmasq" && !s.name().is_some_and(|n| n.starts_with("dns_")))
-        .map(|(i, _)| i)
+        .filter_map(|(i, s)| crate::profiles::is_main_dnsmasq(s).then_some(i))
         .collect();
     let main = match mains.as_slice() {
         [one] => *one,
@@ -841,7 +840,8 @@ fn assert_admin_policy(
     let before_network = sections_snapshot(&cfgs["network"]);
     let profile =
         crate::profiles::rewrite_admin_egress(&ProfileCtx(wan_v4.to_vec()), cfgs, lan_zone)?;
-    let via = match profile.outbound.as_str() {
+    let gateway = crate::outbound::effective(&cfgs["startwrt"], profile.outbound.as_deref());
+    let via = match gateway.as_str() {
         crate::profiles::DEFAULT_WAN_ZONE => "the WAN".to_string(),
         vpn => format!("VPN '{vpn}'"),
     };

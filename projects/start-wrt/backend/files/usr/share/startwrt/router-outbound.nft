@@ -1,0 +1,38 @@
+# Loaded by the `router_outbound` firewall include, which exists while an outbound
+# VPN is the system gateway. Marks the router's own connections and keeps them off
+# the WAN. The ip rules in `outbound.rs` send marked packets to the VPN.
+#
+# 0x100 marks the router's own traffic. 0x200 marks what must use the WAN's own
+# routes: WireGuard's packets, which keep the socket of the packet inside them and
+# get the mark from the interface `fwmark`; DHCP and NTP; and SmartDNS's WAN
+# upstream sockets, marked by the generated configuration.
+
+chain startwrt_router_outbound {
+	type route hook output priority mangle; policy accept;
+
+	# Stale forwarders cannot reach the WAN listener during a gateway change.
+	ip daddr 127.0.0.1 meta l4proto { tcp, udp } th dport 5300 drop
+	meta mark != 0x0 return
+	oifname { "lo", "br-lan*" } return
+	# Loopback is gone while the network restarts.
+	ip daddr 127.0.0.0/8 drop
+	ct direction reply return
+	fib daddr type != unicast return
+	udp dport { 67, 123, 547 } meta mark set 0x200 return
+	oifname "wg_*" return
+	ip daddr @router_outbound_local oifname != { $wan_devices, "startwrt-none" } return
+
+	meta skuid >= 0 ct mark set ct mark or 0x100
+	# TCP resends unsent data after its program exits. The socket then has no owner,
+	# and a VPN restart drops the connection's mark.
+	meta l4proto tcp ct mark set ct mark or 0x100
+	ct mark and 0x100 == 0x100 meta mark set meta mark or 0x100
+}
+
+# Holds while netifd replaces the ip rules. The output hook keeps the interface
+# from before the mark rerouted the packet; postrouting has the final one.
+chain startwrt_router_outbound_deny {
+	type filter hook postrouting priority filter; policy accept;
+
+	meta mark and 0x100 == 0x100 oifname != { "lo", "br-lan*", "wg_*" } counter drop
+}

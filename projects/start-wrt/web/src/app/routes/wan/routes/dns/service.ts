@@ -2,7 +2,11 @@ import { inject, Injectable } from '@angular/core'
 import { FormService } from 'src/app/services/form.service'
 import { ApiService } from 'src/app/services/api/api.service'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
-import { DnsForm, dnsServersToForm, formToDnsServers } from './utils'
+import {
+  DnsForm,
+  dnsServersToForm,
+  formToDnsServers,
+} from 'src/app/utils/dns-form'
 
 @Injectable()
 export class DnsService extends FormService<DnsForm> {

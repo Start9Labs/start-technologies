@@ -92,6 +92,9 @@ vpn-server              # Inbound WireGuard VPN
   ├─ list / set / delete
   └─ peer-add / peer-delete / peer-rename / peer-set-dns-injection
 
+outbound                # Gateway and DNS of the router's own traffic
+  └─ get / set
+
 vpn-client              # Outbound WireGuard VPN
   ├─ list / create / update / delete
   └─ set-enabled
@@ -172,7 +175,23 @@ Recognises a trunk (a port tagged in a profile VLAN and untagged in none; VLANs 
 ### vpn_server.rs / vpn_client.rs — VPN Management
 
 - **vpn_server**: Inbound WireGuard servers. Each server interface bound to a profile. Manages peer key generation, allowed IPs, and warns before deleting servers that would break peer connectivity.
-- **vpn_client**: Outbound WireGuard clients. Supports VPN chaining (client A routes through client B). Detects cycles and warns before deleting clients that are in use by profiles or other VPN clients.
+- **vpn_client**: Outbound WireGuard clients. Supports VPN chaining (client A routes through client B). Detects cycles, and refuses to disable or delete a client that another VPN client, a profile or the router uses.
+
+### outbound.rs — The System Gateway
+
+The gateway of the router's own connections, which profiles without one of their own follow. `UciProfile::gateway` is the one place a profile's gateway is resolved; nothing else reads the stored `outbound`.
+
+While a VPN is the system gateway, `rewrite_router_policy` writes a firewall include for `router-outbound.nft` and the `router_outbound_*` ip rules. The include marks connections opened by userspace sockets on the router, and every TCP packet, because the kernel resends for programs that have exited, and drops marked packets in postrouting that would leave through anything but a VPN. A packet to a local network is exempt only while its route avoids the WAN zone's devices. Marked traffic goes to the VPN's chain table or is refused; it never consults the main table. A last rule gives unmarked local sockets a route through the VPN where the WAN has none.
+
+`outbound.set` loads the router's WAN deny and the guard of every follower, and confirms that both are live, before it saves the gateway. A rule in the WAN's output chain names the live gateway; the router's deny checks the final egress in postrouting. Startup and a retry repair missing policy. Package removal detaches the includes and rules without clearing the gateway choice.
+
+`vpn-egress.nft` keeps every VPN-routed profile off the WAN. `reconcile_profile_guards` marks both directions on the profile's device and its inbound VPN. The include drops both directions of profile-initiated WAN flows before fw4 accepts or offloads them. WAN-initiated flows still pass.
+
+`profiles.set` loads that guard and refuses the profile's lookups before saving a move from WAN to a VPN. If the guard does not load, nothing is saved. A DNS hold belongs to its logical profile, follows its devices, and survives staging or cancelling another move. Saved holds end after `resolvers::replace`: it stops SmartDNS and dnsmasq, removes their generated configurations, and starts them on the saved settings once no resolver process is left. procd ends and respawns processes after the init command returns, so neither its status nor a list of process IDs would show that. If a resolver does not stop or start, the hold stays until a retry or the next start. SmartDNS generation through activation shares `lock_policy` with gateway and profile changes, including WAN DNS saves.
+
+`DIRECT_WAN_MARK` keeps WireGuard transport, DHCP, NTP and explicit WAN DNS sockets outside the VPN fallback. Only the WAN-bound SmartDNS groups generated for VPN mode set that socket mark. A SmartDNS process left over from WAN mode has no exemption. VPN DNS remains bound to its tunnel. Unmanaged dnsmasq forwards follow the router policy. SmartDNS's `isp` group reads the netifd resolver file; WAN hotplug refreshes it through `startwrt-cli refresh-dns`.
+
+The router's dnsmasq forwards to the system gateway's DNS or to the router's Static DNS. `wan_resolved_names` lists the names that use the WAN's servers regardless. SmartDNS answers from the WAN's servers on port 5300 when the system gateway is WAN and on 5298 when it is a VPN. The VPN policy blocks TCP and UDP to port 5300 before the loopback exemption. Stale forwarders cannot reach the old WAN listener, even if SmartDNS never restarts. WAN link-local resolvers keep their scope. OpenWrt cannot resolve a network name while netifd restarts, so dnsmasq exclusions also name devices. Profile instances exclude `lo`, or they would answer the router. The main instance excludes each profile by network and by device, or it would answer the profile's clients; `attach_lan_to_vlan` updates the device when the Admin LAN moves onto its VLAN. Hotplug refreshes only a managed configuration and stops before package teardown.
 
 ### auth.rs — Authentication
 
@@ -323,7 +342,7 @@ Shared, OpenWrt-native typed sections live in `uciedit/src/openwrt.rs`; feature-
 - Profile errors: `MissingProfile`, `CorruptedProfile`, `LanOwnerExists`, `CannotDeleteLanOwner`
 - Infrastructure errors: `MissingLanBridge`, `MissingWanInterface`, `MissingLanInterface`, `MissingFirewallZone`
 - WiFi errors: `CorruptedWifi`, `UnnamedWirelessInterface`, `UnnamedWirelessDevice`
-- VPN errors: `VpnHasDependents`, `VpnChainCycle`, `VpnPeersWouldBreak`, `VpnDisabled`
+- VPN errors: `VpnHasDependents`, `VpnChainCycle`, `VpnPeersWouldBreak`, `VpnDisabled`, `VpnInUse`
 - Validation: `InvalidValue`, `WanPortWithProfile`, `InvalidTrunkPort`, `DhcpStaticHostsInSubnet`, `SubnetCollision`, `MissingDeviceAddress`, `PublishedPortsUseIpv6`
 - UCI errors: `UciEdit` (any `uciedit` parse, I/O, or write-conflict failure, and failed `uci` CLI calls)
 

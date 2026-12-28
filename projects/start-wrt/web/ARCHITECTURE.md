@@ -80,6 +80,7 @@ src/app/
     ├── wan/                  # WAN config (ipv4, ipv6, mac, dns, ddns)
     ├── published-ports/      # Port forwarding — BEST example of table + dialog pattern
     ├── outbound/             # Outbound VPN (WireGuard clients)
+    ├── outbound-traffic/     # Gateway and DNS of the router's own traffic
     ├── inbound/              # Inbound VPN (WireGuard server + peers)
     ├── ethernet/             # Ethernet port config
     ├── wifi/                 # WiFi (passwords, blackout schedule, settings)

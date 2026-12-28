@@ -1,7 +1,7 @@
 import { Component, computed, inject } from '@angular/core'
 import { TuiBadge, TuiStatus } from '@taiga-ui/kit'
 import { Summary } from 'src/app/components/summary'
-import { buildChain } from 'src/app/routes/outbound/utils'
+import { buildChain, vpnUsers } from 'src/app/routes/outbound/utils'
 import OutboundVPN from 'src/app/routes/outbound/routes/vpn/index'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 import { VPNChain } from './chain'
@@ -62,7 +62,7 @@ const STATUS: Record<
       }
       <label appSummary>
         {{ 'Used by' | i18n }}
-        <span tuiSubtitle>{{ vpn?.used_by?.join(', ') || '-' }}</span>
+        <span tuiSubtitle>{{ users() || '-' }}</span>
       </label>
     </section>
     @if (vpn) {
@@ -90,6 +90,7 @@ const STATUS: Record<
 })
 export class VPNSummary {
   protected readonly parent = inject(OutboundVPN)
+  private readonly i18n = inject(i18nPipe)
   protected readonly statuses = STATUS
   private readonly relativeTime = new Intl.RelativeTimeFormat(
     inject(i18nService).lang.replace('_', '-'),
@@ -104,6 +105,11 @@ export class VPNSummary {
     if (secs < 86400)
       return this.relativeTime.format(-Math.floor(secs / 3600), 'hour')
     return this.relativeTime.format(-Math.floor(secs / 86400), 'day')
+  })
+
+  protected readonly users = computed(() => {
+    const vpn = this.parent.data()
+    return vpn && vpnUsers(vpn, this.i18n).join(', ')
   })
 
   readonly chain = computed(() => {

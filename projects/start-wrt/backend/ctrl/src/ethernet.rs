@@ -338,6 +338,11 @@ pub async fn set<C: CtrlContext>(
     DeserializeStdin(req): DeserializeStdin<EthernetSetRequest>,
 ) -> Result<EthernetSetResult, Error> {
     let EthernetSetRequest { ethernet, preview } = req;
+    let _policy = if preview {
+        None
+    } else {
+        crate::outbound::lock_live_policy(&ctx).await?
+    };
 
     // Snapshot current port→profile mapping so we can detect changes after write.
     let old = if ctx.effectful() {
@@ -407,8 +412,12 @@ pub async fn set<C: CtrlContext>(
     let mut retries = 4;
     loop {
         let arena = Arena::new();
-        let mut cfgs =
-            parse_all(ctx.uci_root(), &arena, &["network", "startwrt", "firewall"]).await?;
+        let mut cfgs = parse_all(
+            ctx.uci_root(),
+            &arena,
+            &["network", "startwrt", "firewall", "dhcp"],
+        )
+        .await?;
         let lookup = profiles::Lookup::parse(ctx.clone(), &cfgs)?;
         let ethernet = Ethernet::<ProfileId> {
             wan_ipv6: ethernet.wan_ipv6,
@@ -443,6 +452,7 @@ pub async fn set<C: CtrlContext>(
         if preview {
             return Ok(EthernetSetResult { leaving_profile });
         }
+        crate::outbound::reconcile_profile_guards(&mut cfgs)?;
         match dump_all(ctx.uci_root(), cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => {
                 retries -= 1;

@@ -38,6 +38,7 @@ import {
   getOutboundVpnForm,
   getSafeTargets,
   OUTBOUND_VALIDATION_ERRORS,
+  removalBlocker,
 } from 'src/app/routes/outbound/utils'
 import { CustomValidators } from 'src/app/utils/validators'
 import { VPNSummary } from './summary'
@@ -134,8 +135,8 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
             type="button"
             appearance="secondary-destructive"
             class="g-delete"
-            [disabled]="dependentVpns().length"
-            [tuiHint]="deleteHint()"
+            [disabled]="!!deleteBlocker()"
+            [tuiHint]="deleteBlocker()"
             (click)="onDelete()"
           >
             {{ 'Delete' | i18n }}
@@ -188,23 +189,9 @@ export default class OutboundVPN {
     () => this.service.data()?.find(v => v.id === this.vpnId) ?? null,
   )
 
-  readonly dependentVpns = computed(() => {
-    const allVpns = this.service.data() ?? []
-    const thisLabel = this.data()?.label
-    if (!thisLabel) return []
-    return allVpns.filter(v => v.target === thisLabel).map(v => v.label)
-  })
-
-  readonly deleteHint = computed(() => {
-    const vpns = this.dependentVpns()
-    return vpns.length
-      ? fill(
-          this.i18n.transform(
-            'To delete this VPN, first change {vpns} to connect via something else.',
-          ),
-          { vpns: vpns.join(', ') },
-        )
-      : null
+  protected readonly deleteBlocker = computed(() => {
+    const vpn = this.data()
+    return vpn && removalBlocker(vpn, this.service.data() ?? [], this.i18n)
   })
 
   readonly targetOptions = computed(() => {
@@ -256,20 +243,8 @@ export default class OutboundVPN {
   }
 
   onDelete() {
-    const usedBy = this.data()?.used_by ?? []
-    const label = usedBy.length
-      ? this.i18n.transform('Delete VPN?')
-      : this.i18n.transform('Are you sure?')
-    const data = usedBy.length
-      ? {
-          content: `${this.i18n.transform('The following profiles currently route through this VPN and will be switched to WAN:')} ${usedBy.join(', ')}.`,
-          yes: this.i18n.transform('Delete'),
-          no: this.i18n.transform('Cancel'),
-        }
-      : undefined
-
     this.dialogs
-      .open(TUI_CONFIRM, { label, data })
+      .open(TUI_CONFIRM, { label: this.i18n.transform('Are you sure?') })
       .pipe(filter(Boolean))
       .subscribe(async () => {
         if (await this.service.remove(this.vpnId)) {

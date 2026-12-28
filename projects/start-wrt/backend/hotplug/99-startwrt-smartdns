@@ -1,6 +1,12 @@
 #!/bin/sh
-# Restart SmartDNS when a device its upstreams bind to comes up.
+CONF=/etc/smartdns/smartdns.conf
+case "$ACTION:$INTERFACE" in
+ifup:wan|ifup:wan6|ifupdate:wan|ifupdate:wan6|ifdown:wan|ifdown:wan6)
+    startwrt-cli refresh-dns 2>/dev/null &
+    exit 0
+    ;;
+esac
 [ "$ACTION" = "ifup" ] && [ -n "$DEVICE" ] || exit 0
-grep -qE -- "-interface $DEVICE( |\$)" /etc/smartdns/smartdns.conf 2>/dev/null && {
+grep -qE -- "-interface $DEVICE( |\$)" "$CONF" 2>/dev/null && {
     /etc/init.d/startwrt-smartdns restart 2>/dev/null &
 }

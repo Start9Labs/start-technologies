@@ -62,12 +62,14 @@ A kill switch protects every VPN-routed profile: both IPv4 and IPv6 fail closed.
 
 A profile routed through a VPN sends its DNS queries through the tunnel, using the first of these that is set:
 
-1. The profile's own custom DNS servers, including DNS-over-HTTPS servers.
+1. The profile's own static DNS servers, including DNS-over-HTTPS servers.
 1. The VPN's **DNS Servers** — from the config file's `DNS =` line, or set on the VPN's detail page.
 1. The custom servers in [WAN Settings](wan.md#dns).
 1. `1.1.1.1` (Cloudflare), by its IPv4 address and its IPv6 address `2606:4700:4700::1111`. The profile's DNS column then shows **Fallback (1.1.1.1)**.
 
-Like the rest of the profile's traffic, these queries fail closed: if the tunnel goes down, DNS stops rather than falling back to your WAN. They never go to your ISP's DNS servers.
+The router's own lookups follow the same order when a VPN is its gateway, starting with the static servers on the [Outbound Traffic](outbound-traffic.md#dns) page.
+
+Like the rest of the traffic, these queries fail closed: if the tunnel goes down, DNS stops rather than falling back to your WAN. They never go to your ISP's DNS servers.
 
 ## VPN Detail Page
 
@@ -80,36 +82,33 @@ Click a VPN label in the table to open its detail page, which shows:
   - **Disabled** — The VPN is turned off.
 - **Last handshake** — How long ago the tunnel last completed a handshake with the VPN server, or **Never**. Shown while the VPN is enabled.
 - **Connection Path** — The encrypted tunnels this VPN's traffic travels through, drawn as pipes. Each tunnel starts at the router and ends at its VPN server, and a VPN that connects via another runs its tunnel inside that VPN's. Traffic routed here leaves for the Internet from this VPN's server.
-- **Used by** — Which [Security Profiles](security-profiles.md) currently route their traffic through this VPN. Check this before making changes to understand the impact.
+- **Used by** — Whether the router, and which [Security Profiles](security-profiles.md), currently route their traffic through this VPN. Check this before making changes to understand the impact.
 - **Label** — Edit the display name.
 - **Connects via** — Change what this VPN connects via (Internet or another VPN). Only choices that would not create a circular chain are offered.
 - **MTU** — The tunnel's packet size limit. Leave it blank to use the largest MTU that fits, shown in the field and described under [VPN Chaining](#vpn-chaining). Lower it — down to a minimum of 1280 — only if the VPN connects but sites won't load. An MTU in the imported config file is kept only when it is smaller than what fits.
 
-To delete a VPN, click "Delete" on its detail page. If any Security Profiles route through the VPN, you will be asked to confirm — those profiles will switch to the regular WAN connection.
+To delete a VPN, click "Delete" on its detail page. You cannot delete a VPN while the router or a profile uses it as a gateway. Select another gateway for them first.
 
 > [!NOTE]
 > You cannot delete a VPN while other VPNs connect via it. Change their **Connects via** first.
 
 ## Enabling and Disabling
 
-Each VPN has an enable/disable toggle in the table view. Disabling a VPN switches every profile that routes through it to the WAN (direct Internet), after you confirm. Those profiles stay on the WAN until you select the VPN again under their **Outbound Routing**. A disabled VPN is not offered when choosing a [Security Profile's](security-profiles.md) outbound routing, nor under another VPN's **Connects via** — re-enable it first.
+Each VPN has an enable/disable toggle in the table view. You cannot disable a VPN while the router or a profile uses it as a gateway: traffic assigned to a VPN never moves to your WAN unless you select the WAN. A disabled VPN is not offered as a gateway, nor under another VPN's **Connects via** — re-enable it first.
 
 > [!NOTE]
 > You cannot disable a VPN while other VPNs connect via it. Change their **Connects via** first.
 
-## Assigning VPNs to Profiles
+## Routing Traffic Through a VPN
 
-By default, all [Security Profiles](security-profiles.md) use the router's default gateway (your ISP) for Internet traffic. You can override this per profile:
+Adding a VPN does not route anything through it. Select it as a gateway:
 
-1. Navigate to `Security Profiles` and select "Edit" from the profile's actions menu.
-
-1. Under **Outbound Routing**, select a VPN client.
-
-1. Click "Save".
+- **For the router and every profile that follows it** — on the [Outbound Traffic](outbound-traffic.md) page.
+- **For one profile** — under **Gateway** on the **WAN / Internet** tab when you edit the [Security Profile](security-profiles.md).
 
 This lets you route different profiles through different VPNs. For example:
 
 - **Admin** profile routes through Mullvad
 - **Children** profile routes through a DNS-filtering VPN
 - **Guest** profile routes through Proton
-- **Smart Devices** profile uses the default gateway (no VPN)
+- **Smart Devices** profile uses the WAN (no VPN)

@@ -2042,10 +2042,11 @@ pub(crate) async fn reload_wifi_if_netifd_ready() -> Result<(), Error> {
 
 /// Restarts netifd, which brings every radio up a few seconds later, then
 /// reapplies the blackout state once that setup has begun.
-pub(crate) async fn restart_network() {
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/network").arg("restart"))
-            .await;
+pub(crate) async fn restart_network() -> Result<(), Error> {
+    let restarted = crate::run_init_script(Path::new("/etc/init.d/network"), "restart").await;
+    if let Err(e) = &restarted {
+        tracing::error!("{e}");
+    }
     let uci_root = Path::new("/etc/config");
     let applied = async {
         let _lock = lock_radios().await?;
@@ -2058,6 +2059,7 @@ pub(crate) async fn restart_network() {
     if let Err(e) = applied {
         tracing::warn!("blackout apply after network restart failed: {e}");
     }
+    restarted
 }
 
 /// Waits up to 10 s for netifd to start bringing every enabled radio up.

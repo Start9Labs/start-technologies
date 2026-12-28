@@ -2449,7 +2449,14 @@ export const OutboundVpn: z.ZodObject<{
   label: z.ZodString
   target: z.ZodString
   enabled: z.ZodBoolean
+  /**
+   * The profiles whose traffic this VPN carries.
+   */
   used_by: z.ZodArray<z.ZodString>
+  /**
+   * Whether this VPN is the system gateway.
+   */
+  used_by_router: z.ZodBoolean
   /**
    * True when the VPN's WireGuard interface has at least one IPv6 address;
    * false means profiles routed through this VPN will have IPv6 disabled
@@ -2480,7 +2487,18 @@ export const OutboundVpn: z.ZodObject<{
   label: z.string(),
   target: z.string(),
   enabled: z.boolean(),
-  used_by: z.array(z.string()),
+  /**
+   * The profiles whose traffic this VPN carries.
+   */
+  used_by: z.array(z.string()).meta({
+    description: 'The profiles whose traffic this VPN carries.',
+  }),
+  /**
+   * Whether this VPN is the system gateway.
+   */
+  used_by_router: z.boolean().meta({
+    description: 'Whether this VPN is the system gateway.',
+  }),
   /**
    * True when the VPN's WireGuard interface has at least one IPv6 address;
    * false means profiles routed through this VPN will have IPv6 disabled
@@ -2597,7 +2615,15 @@ export const ProfileSetRequest: z.ZodIntersection<
   z.ZodIntersection<
     z.ZodObject<{
       gateway_ip: z.ZodString
-      outbound: z.ZodString
+      /**
+       * "wan", an outbound VPN's interface, or null for the system gateway.
+       */
+      outbound: z.ZodDefault<z.ZodNullable<z.ZodString>>
+      /**
+       * "wan" or the outbound VPN that carries this profile's traffic. Ignored in
+       * requests.
+       */
+      gateway: z.ZodDefault<z.ZodString>
       lan_access: z.ZodUnion<
         readonly [
           z.ZodLiteral<'ALL'>,
@@ -2619,7 +2645,28 @@ export const ProfileSetRequest: z.ZodIntersection<
     z.intersection(
       object({
         gateway_ip: z.string(),
-        outbound: z.string(),
+        /**
+         * "wan", an outbound VPN's interface, or null for the system gateway.
+         */
+        outbound: z
+          .string()
+          .nullable()
+          .default(() => null)
+          .meta({
+            description:
+              '"wan", an outbound VPN\'s interface, or null for the system gateway.',
+          }),
+        /**
+         * "wan" or the outbound VPN that carries this profile's traffic. Ignored in
+         * requests.
+         */
+        gateway: z
+          .string()
+          .default(() => '')
+          .meta({
+            description:
+              '"wan" or the outbound VPN that carries this profile\'s traffic. Ignored in\nrequests.',
+          }),
         lan_access: z.union([
           z.literal('ALL'),
           z.literal('SAME_PROFILE'),
@@ -2835,6 +2882,42 @@ export const SetupStatusRes: z.ZodObject<{
   }),
 }).meta({
   id: 'SetupStatusRes',
+})
+
+/**
+ * The router's outbound settings.
+ */
+export const SystemOutbound: z.ZodObject<{
+  /**
+   * "wan" or an outbound VPN's interface. Profiles without a gateway of their
+   * own use it too.
+   */
+  gateway: z.ZodString
+  /**
+   * Servers for the router's own lookups, reached through `gateway`. Empty
+   * uses the gateway's DNS. Profiles never use them.
+   */
+  dns: z.ZodArray<typeof DnsServer>
+}> = /* @__PURE__ */ object({
+  /**
+   * "wan" or an outbound VPN's interface. Profiles without a gateway of their
+   * own use it too.
+   */
+  gateway: z.string().meta({
+    description:
+      '"wan" or an outbound VPN\'s interface. Profiles without a gateway of their\nown use it too.',
+  }),
+  /**
+   * Servers for the router's own lookups, reached through `gateway`. Empty
+   * uses the gateway's DNS. Profiles never use them.
+   */
+  dns: z.array(DnsServer).meta({
+    description:
+      "Servers for the router's own lookups, reached through `gateway`. Empty\nuses the gateway's DNS. Profiles never use them.",
+  }),
+}).meta({
+  id: 'SystemOutbound',
+  description: "The router's outbound settings.",
 })
 export const UciFile: z.ZodObject<{
   sections: z.ZodArray<typeof Section>
@@ -3947,6 +4030,32 @@ export const Api = {
         },
       },
     },
+    outbound: {
+      _PARAMS: /* @__PURE__ */ empty,
+      _CHILDREN: {
+        get: {
+          _PARAMS: /* @__PURE__ */ z.intersection(
+            z.intersection(
+              object({ format: IoFormat.nullable().default(() => null) }),
+              empty,
+            ),
+            empty,
+          ),
+          _RETURN: /* @__PURE__ */ SystemOutbound,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+        set: {
+          _PARAMS: /* @__PURE__ */ SystemOutbound.meta({
+            description:
+              'A clap-compatible wrapper that reads the inner value as JSON from stdin\ninstead of from CLI args. Used for commands that take complex structured\ninput (entire profile objects, etc.).\n\nThis is a thin wrapper around `startos::util::serde::StdinDeserializable`\nthat adds a `CommandFactory` impl so it can be used directly as a handler\n`Params` type (rather than flattened inside a `#[derive(Parser)]` struct,\nwhich is how startos uses its version).',
+          }),
+          _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+      },
+    },
     profiles: {
       _PARAMS: /* @__PURE__ */ empty,
       _CHILDREN: {
@@ -3960,7 +4069,28 @@ export const Api = {
               .intersection(
                 object({
                   gateway_ip: z.string(),
-                  outbound: z.string(),
+                  /**
+                   * "wan", an outbound VPN's interface, or null for the system gateway.
+                   */
+                  outbound: z
+                    .string()
+                    .nullable()
+                    .default(() => null)
+                    .meta({
+                      description:
+                        '"wan", an outbound VPN\'s interface, or null for the system gateway.',
+                    }),
+                  /**
+                   * "wan" or the outbound VPN that carries this profile's traffic. Ignored in
+                   * requests.
+                   */
+                  gateway: z
+                    .string()
+                    .default(() => '')
+                    .meta({
+                      description:
+                        '"wan" or the outbound VPN that carries this profile\'s traffic. Ignored in\nrequests.',
+                    }),
                   lan_access: z.union([
                     z.literal('ALL'),
                     z.literal('SAME_PROFILE'),
@@ -4018,7 +4148,28 @@ export const Api = {
           _RETURN: /* @__PURE__ */ z.intersection(
             object({
               gateway_ip: z.string(),
-              outbound: z.string(),
+              /**
+               * "wan", an outbound VPN's interface, or null for the system gateway.
+               */
+              outbound: z
+                .string()
+                .nullable()
+                .default(() => null)
+                .meta({
+                  description:
+                    '"wan", an outbound VPN\'s interface, or null for the system gateway.',
+                }),
+              /**
+               * "wan" or the outbound VPN that carries this profile's traffic. Ignored in
+               * requests.
+               */
+              gateway: z
+                .string()
+                .default(() => '')
+                .meta({
+                  description:
+                    '"wan" or the outbound VPN that carries this profile\'s traffic. Ignored in\nrequests.',
+                }),
               lan_access: z.union([
                 z.literal('ALL'),
                 z.literal('SAME_PROFILE'),

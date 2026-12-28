@@ -13,6 +13,7 @@ import { AutomaticPortUsesTable } from './automatic-table'
 import { isGua, PublishedPortDialogResult, PublishedPortDisplay } from './types'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 import { confirmVpnExposedPort } from 'src/app/services/vpn-exposed-port'
+import { WAN } from 'src/app/utils/gateway'
 
 @Component({
   template: `
@@ -130,10 +131,10 @@ export default class PublishedPorts {
       const map = new Map<string, string>()
       for (const p of profiles) {
         if (p.owns_lan) this.defaultProfile.set(p.fullname)
-        if (p.outbound !== 'wan') {
+        if (p.gateway !== WAN) {
           map.set(
             p.fullname.toLowerCase(),
-            vpnLabels.get(p.outbound) ?? p.outbound,
+            vpnLabels.get(p.gateway) ?? p.gateway,
           )
         }
       }

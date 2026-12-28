@@ -183,6 +183,19 @@ IPv6 ermöglicht es, dass Ihre Geräte ohne NAT direkt aus dem Internet erreichb
 Die Präfixlänge bestimmt die Größe des IPv6-Adressraums Ihres LAN. Wählen Sie einen Wert von /48 bis /64, der nicht kürzer als das von Ihrem Anbieter delegierte Präfix ist. Die Zusammenfassung zeigt diese Größe als **Delegiertes Präfix** (**Keine**, wenn kein Präfix delegiert wurde).
 
 Bei einer /56-Delegation können Sie beispielsweise /56, /60 oder /64 für Ihr LAN verwenden; bei einer /64-Delegation verwenden Sie /64. Für die meisten Heimnetzwerke wird ein /64-Präfix empfohlen.`,
+  '/outbound-traffic': `## Ausgehender Datenverkehr
+
+Legt fest, wie der Router für seinen eigenen Datenverkehr, etwa die Suche nach Updates und deren Download, das Internet erreicht. Profile mit „System-Gateway verwenden“ folgen demselben Gateway.
+
+### Gateway
+
+„WAN“ ist Ihre normale Internetverbindung. Wählen Sie ein VPN, um diesen Datenverkehr darüber zu senden, sowohl die DNS-Abfragen als auch die Verbindungen. Fällt das VPN aus, wird der Datenverkehr angehalten, statt über das WAN zu laufen.
+
+Die Zeitsynchronisierung und die eigene Verbindung des VPN zu seinem Server nutzen immer das WAN, weil das VPN beides braucht, bevor es sich verbinden kann.
+
+### DNS
+
+„Gateway-DNS verwenden“ löst Namen über die DNS-Server des ausgewählten Gateways auf. „Statisch“ verwendet bis zu drei eigene Server für die Abfragen des Routers. Profile verwenden diese statischen Server nie.`,
   '/outbound': `## Ausgehende VPNs
 
 Ausgehende VPNs leiten Ihren Internetverkehr durch verschlüsselte Tunnel zu entfernten Servern und verbessern so Privatsphäre und Sicherheit.
@@ -203,7 +216,7 @@ Leiten Sie ein VPN durch ein anderes für zusätzliche Privatsphäre. Ihr Datenv
 Laden Sie eine WireGuard-Konfigurationsdatei von Ihrem VPN-Anbieter (Mullvad, ProtonVPN, IVPN usw.) hoch, um einen neuen VPN-Client zu erstellen.`,
   '/outbound/vpn': `## Ausgehende VPNs
 
-<details><summary>Bezeichnung</summary> Ein einprägsamer Name zur Identifizierung dieser VPN-Verbindung. Verwenden Sie etwas Aussagekräftiges wie „Mullvad Schweden“ oder „Arbeits-VPN“. </details> <details><summary>Verbindet sich über</summary> Wie dieses VPN seinen eigenen VPN-Server erreicht:<ul><li><b>Internet:</b> Direkt über das Internet.</li><li><b>Ein weiteres VPN:</b> Durch den Tunnel des anderen VPN, für zusätzliche Privatsphäre. Ihr Datenverkehr wird mehrfach verschlüsselt, läuft über mehrere Server und gelangt dann vom Server dieses VPN ins Internet.</li></ul><b>Hinweis:</b> Das Verketten von VPNs erhöht die Latenz und kann die Geschwindigkeit verringern. </details> <details><summary>DNS-Server</summary> Resolver, die über dieses VPN geroutete Profile ohne eigene DNS-Server durch den Tunnel erreichen. Leer lassen, um die benutzerdefinierten DNS-Server des Systems durch den Tunnel zu nutzen – oder, wenn das System das DNS Ihres Internetanbieters verwendet, dessen Server außerhalb des Tunnels. </details> <details><summary>Verbindungspfad</summary> Zeigt die verschlüsselten Tunnel, durch die Ihr Datenverkehr auf dem Weg ins Internet läuft. Jeder Tunnel beginnt am Router und endet an seinem VPN-Server. Wenn dieses VPN über ein anderes verbindet, verläuft sein Tunnel innerhalb des anderen: Der Server jenes VPN öffnet den äußeren Tunnel und leitet den inneren an den Server dieses VPN weiter, wo Ihr Datenverkehr ins Internet gelangt.</details>`,
+<details><summary>Bezeichnung</summary> Ein einprägsamer Name zur Identifizierung dieser VPN-Verbindung. Verwenden Sie etwas Aussagekräftiges wie „Mullvad Schweden“ oder „Arbeits-VPN“. </details> <details><summary>Verbindet sich über</summary> Wie dieses VPN seinen eigenen VPN-Server erreicht:<ul><li><b>Internet:</b> Direkt über das Internet.</li><li><b>Ein weiteres VPN:</b> Durch den Tunnel des anderen VPN, für zusätzliche Privatsphäre. Ihr Datenverkehr wird mehrfach verschlüsselt, läuft über mehrere Server und gelangt dann vom Server dieses VPN ins Internet.</li></ul><b>Hinweis:</b> Das Verketten von VPNs erhöht die Latenz und kann die Geschwindigkeit verringern. </details> <details><summary>DNS-Server</summary> Resolver, die über dieses VPN geroutete Profile ohne eigene DNS-Server durch den Tunnel erreichen. Leer lassen, um die benutzerdefinierten DNS-Server des Systems durch den Tunnel zu nutzen – oder, wenn das System das DNS Ihres Internetanbieters verwendet, 1.1.1.1 (Cloudflare) durch den Tunnel. </details> <details><summary>Verbindungspfad</summary> Zeigt die verschlüsselten Tunnel, durch die Ihr Datenverkehr auf dem Weg ins Internet läuft. Jeder Tunnel beginnt am Router und endet an seinem VPN-Server. Wenn dieses VPN über ein anderes verbindet, verläuft sein Tunnel innerhalb des anderen: Der Server jenes VPN öffnet den äußeren Tunnel und leitet den inneren an den Server dieses VPN weiter, wo Ihr Datenverkehr ins Internet gelangt.</details>`,
   '/outbound/dialog': `## Ausgehende VPNs
 
 VPN-Clients stellen eine ausgehende Verbindung zu einem VPN-Server her und ermöglichen es Geräten, Daten so zu senden und zu empfangen, als wären sie direkt mit dem privaten Netzwerk verbunden. Verbirgt Ihre IP-Adresse, umgeht geografische Beschränkungen und schützt sensible Daten in öffentlichen Wi-Fi-Netzwerken.
@@ -233,11 +246,11 @@ Ein aussagekräftiger Name für das Sicherheitsprofil, etwa „Gast“ oder „I
 
 ### DNS
 
-Welche DNS-Server Geräte in diesem Profil verwenden – die des Systems („System“), die eigenen benutzerdefinierten Server des Profils („Benutzerdefiniert“) oder, beim Routing durch ein VPN, die des VPN („VPN“). „Ausweich-DNS (1.1.1.1)“ bedeutet, dass ein über ein VPN geroutetes Profil weder eigene DNS-Server noch solche des VPN oder des Systems hat und Namen daher durch den Tunnel mit 1.1.1.1 (Cloudflare) auflöst.
+Welche DNS-Server Geräte in diesem Profil verwenden – die des WAN („WAN“), die eigenen des Profils („Statisch“) oder die des VPN („VPN“), wenn ein VPN das Gateway ist. „Ausweich-DNS (1.1.1.1)“ bedeutet, dass weder das Profil noch sein VPN noch das WAN Server festlegt und ein Profil hinter einem VPN Namen daher durch den Tunnel mit 1.1.1.1 (Cloudflare) auflöst.
 
 ### Ausgehend
 
-Wie der Datenverkehr von diesem Profil ins Internet gelangt – direkt („Direkt“) oder durch einen Ihrer VPN-Clients (nach Name angezeigt).
+Das Gateway, über das der Datenverkehr dieses Profils das Internet erreicht – das WAN oder einer Ihrer VPN-Clients (mit Namen angezeigt). „(System)“ bedeutet, dass das Profil dem System-Gateway folgt, das unter „Ausgehender Datenverkehr“ festgelegt ist.
 
 ### LAN-Zugriff
 
@@ -266,9 +279,9 @@ Steuert, mit welchen anderen Profilen dieses Profil im lokalen Netzwerk kommuniz
 
 Wenn der LAN-Zugriff auf „Whitelist“ gesetzt ist, gewährt das Aktivieren dieser Option auch Zugriff auf alle künftig erstellten Profile – nützlich für Admin-Profile, die alle Netzwerksegmente erreichen sollen.
 
-### Ausgehendes Routing
+### Gateway
 
-Wählen Sie, wie der Datenverkehr von diesem Profil ins Internet gelangt. Wählen Sie „Direkt“ für normalen Internetzugriff oder „VPN“, um den gesamten Datenverkehr des Profils durch einen Ihrer VPN-Clients zu leiten.
+Worüber der Internetverkehr dieses Profils läuft. „System-Gateway verwenden“ folgt der Seite „Ausgehender Datenverkehr“. Wählen Sie „WAN“ oder ein VPN, um diesem Profil ein eigenes Gateway zu geben. Fällt ein ausgewähltes VPN aus, wird der Datenverkehr angehalten, statt über das WAN zu laufen.
 
 ### WAN-Zugriff
 
@@ -282,7 +295,7 @@ Dieser Abschnitt ist deaktiviert, wenn der WAN-Zugriff auf „Keiner“ gesetzt 
 
 ### DNS
 
-Wählen Sie, ob dieses Profil die DNS-Server des Systems oder eigene verwendet. Wählen Sie „Benutzerdefiniert“, um bis zu drei DNS-Server anzugeben, jeweils mit optionaler DoH-Verschlüsselung (DNS over HTTPS) für sichere Abfragen.`,
+„Gateway-DNS verwenden“ löst Namen über die DNS-Server des Gateways dieses Profils auf. Wählen Sie „Statisch“, um bis zu drei DNS-Server anzugeben, jeweils mit optionaler DoH-Verschlüsselung (DNS over HTTPS) für sichere Abfragen.`,
   '/profiles/blackout': `## Profile – Sperrzeiten
 
 Eine Sperrzeit blockiert während des angegebenen Zeitraums den WAN-Zugriff (Internet) für alle Geräte in diesem Profil. Außerhalb der Sperrzeiten gelten die normalen WAN-Zugriffsregeln des Profils.

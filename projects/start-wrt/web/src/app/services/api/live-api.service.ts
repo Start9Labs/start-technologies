@@ -61,6 +61,7 @@ import {
   WanIpv6SetRequest,
   WanMacResponse,
   WanMacSetRequest,
+  SystemOutbound,
   WanDnsResponse,
   WanDnsSetRequest,
   WanDdnsResponse,
@@ -419,6 +420,14 @@ export class LiveApiService extends ApiService {
 
   async wanMacSet(params: WanMacSetRequest): Promise<null> {
     return this.rpc.request({ method: 'wan.mac-set', params })
+  }
+
+  async outboundGet(): Promise<SystemOutbound> {
+    return this.rpc.request({ method: 'outbound.get', params: {} })
+  }
+
+  async outboundSet(params: SystemOutbound): Promise<null> {
+    return this.rpc.request({ method: 'outbound.set', params })
   }
 
   async wanDnsGet(): Promise<WanDnsResponse> {

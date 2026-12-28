@@ -183,6 +183,19 @@ IPv6 allows your devices to be directly reachable from the internet without NAT,
 The prefix length determines the size of your LAN's IPv6 address space. Choose a value from /48 to /64, no shorter than the prefix your ISP delegated. The summary shows that size as **Delegated Prefix** (**None** without a delegation).
 
 For example, on a /56 delegation, you can use /56, /60, or /64 for your LAN; on a /64 delegation, use /64. A /64 prefix is recommended for most home networks.`,
+  '/outbound-traffic': `## Outbound Traffic
+
+Chooses how the router reaches the internet for its own traffic, such as update checks and downloads. Profiles set to "Use system gateway" follow the same gateway.
+
+### Gateway
+
+"WAN" is your regular internet connection. Select a VPN to send this traffic through it, both the DNS lookups and the connections. If the VPN goes down, the traffic stops instead of moving to the WAN.
+
+Time sync and the VPN's own connection to its server always use the WAN, because the VPN needs both before it can connect.
+
+### DNS
+
+"Use gateway DNS" resolves through the DNS servers of the selected gateway. "Static" uses up to three servers of your own for the router's lookups. Profiles never use these static servers.`,
   '/outbound': `## Outbound VPNs
 
 Outbound VPNs route your internet traffic through encrypted tunnels to remote servers, enhancing privacy and security.
@@ -203,7 +216,7 @@ Route one VPN through another for additional privacy. Your traffic passes throug
 Upload a WireGuard configuration file from your VPN provider (Mullvad, ProtonVPN, IVPN, etc.) to create a new VPN client.`,
   '/outbound/vpn': `## Outbound VPNs
 
-<details><summary>Label</summary> A friendly name to identify this VPN connection. Use something descriptive like "Mullvad Sweden" or "Work VPN". </details> <details><summary>Connects via</summary> How this VPN reaches its own VPN server:<ul><li><b>Internet:</b> Directly over the internet.</li><li><b>Another VPN:</b> Through the other VPN's tunnel, for extra privacy. Your traffic is encrypted multiple times and passes through multiple servers, then leaves for the internet from this VPN's server.</li></ul><b>Note:</b> Chaining VPNs increases latency and may reduce speeds. </details> <details><summary>DNS Servers</summary> Resolvers reached through the tunnel by profiles routed through this VPN that have no DNS servers of their own. Leave blank to use the system's custom DNS servers through the tunnel — or, when the system uses your ISP's DNS, your ISP's servers outside it. </details> <details><summary>Connection Path</summary> Shows the encrypted tunnels your traffic travels through on its way to the internet. Each tunnel starts at the router and ends at its VPN server. When this VPN connects through another, its tunnel runs inside the other one: that VPN's server opens the outer tunnel and passes the inner one on to this VPN's server, where your traffic leaves for the internet.</details>`,
+<details><summary>Label</summary> A friendly name to identify this VPN connection. Use something descriptive like "Mullvad Sweden" or "Work VPN". </details> <details><summary>Connects via</summary> How this VPN reaches its own VPN server:<ul><li><b>Internet:</b> Directly over the internet.</li><li><b>Another VPN:</b> Through the other VPN's tunnel, for extra privacy. Your traffic is encrypted multiple times and passes through multiple servers, then leaves for the internet from this VPN's server.</li></ul><b>Note:</b> Chaining VPNs increases latency and may reduce speeds. </details> <details><summary>DNS Servers</summary> Resolvers reached through the tunnel by profiles routed through this VPN that have no DNS servers of their own. Leave blank to use the system's custom DNS servers through the tunnel — or, when the system uses your ISP's DNS, 1.1.1.1 (Cloudflare) through it. </details> <details><summary>Connection Path</summary> Shows the encrypted tunnels your traffic travels through on its way to the internet. Each tunnel starts at the router and ends at its VPN server. When this VPN connects through another, its tunnel runs inside the other one: that VPN's server opens the outer tunnel and passes the inner one on to this VPN's server, where your traffic leaves for the internet.</details>`,
   '/outbound/dialog': `## Outbound VPNs
 
 VPN clients create an outbound connection to a VPN server, allowing devices to send and receive data as if they were directly connected to the private network. Masks your IP address, bypasses geographic restrictions, and protects sensitive data on public Wi-Fi networks.
@@ -233,11 +246,11 @@ A descriptive name for the security profile, such as "Guest" or "IoT Devices".
 
 ### DNS
 
-Which DNS servers devices in this profile use — the system's ("System"), the profile's own custom servers ("Custom"), or, when routing through a VPN, the VPN's ("VPN"). "Fallback (1.1.1.1)" means a VPN-routed profile has no DNS servers of its own, its VPN's, or the system's, so it resolves through the tunnel with 1.1.1.1 (Cloudflare).
+Which DNS servers devices in this profile use — the WAN's ("WAN"), the profile's own ("Static"), or the VPN's ("VPN") when a VPN is its gateway. "Fallback (1.1.1.1)" means neither the profile, its VPN nor the WAN has servers set, so a profile on a VPN resolves through the tunnel with 1.1.1.1 (Cloudflare).
 
 ### Outbound
 
-How traffic from this profile reaches the internet — directly ("Direct"), or through one of your VPN clients (shown by name).
+The gateway that carries this profile's traffic to the internet — the WAN, or one of your VPN clients (shown by name). "(System)" means the profile follows the system gateway, set under Outbound Traffic.
 
 ### LAN Access
 
@@ -266,9 +279,9 @@ Controls which other profiles this profile can communicate with on the local net
 
 When LAN access is set to "Whitelist", enabling this also grants access to any profiles created in the future — useful for admin profiles that should reach all network segments.
 
-### Outbound Routing
+### Gateway
 
-Choose how traffic from this profile reaches the internet. Select "Direct" for normal internet access, or "VPN" to route all of the profile's traffic through one of your VPN clients.
+What carries this profile's internet traffic. "Use system gateway" follows the Outbound Traffic page. Select "WAN" or a VPN to give this profile its own gateway. If a selected VPN goes down, the traffic stops instead of moving to the WAN.
 
 ### WAN Access
 
@@ -282,7 +295,7 @@ This section is disabled when WAN access is set to "None" — the internet is al
 
 ### DNS
 
-Choose whether this profile uses the system's DNS servers or its own. Select "Custom" to specify up to three DNS servers, each with optional DoH (DNS over HTTPS) encryption for secure lookups.`,
+"Use gateway DNS" resolves through the DNS servers of this profile's gateway. Select "Static" to specify up to three DNS servers, each with optional DoH (DNS over HTTPS) encryption for secure lookups.`,
   '/profiles/blackout': `## Profiles – Blackout times
 
 A blackout window blocks WAN (internet) access for all devices on this profile during the specified time period. The profile's normal WAN access rules apply outside of blackout windows.

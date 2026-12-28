@@ -55,12 +55,16 @@ import type {
   SecurityProfile,
   WanAccess,
 } from 'src/app/services/api/api.service'
+import { gatewayLabel, WAN } from 'src/app/utils/gateway'
 import { CustomValidators } from 'src/app/utils/validators'
+
+const SYSTEM_GATEWAY = 'system'
 
 export interface ProfileDialogData {
   existing?: SecurityProfile
   otherProfiles: SecurityProfile[]
-  outboundVpns: Array<{ interface: string; label: string }>
+  outboundVpns: ReadonlyArray<{ id: string; label: string }>
+  systemGateway: string
   usedSubnets: number[]
   subnetBase: { firstOctet: number; secondOctet: number }
   hasStaticIpsInSubnet?: boolean
@@ -70,7 +74,7 @@ export interface ProfileDialogData {
 export interface ProfileDialogResult {
   fullname?: string
   gateway_ip: string
-  outbound: string
+  outbound: string | null
   lan_access: LanAccess
   wan_access: WanAccess
   access_to_new_profiles: boolean
@@ -201,32 +205,21 @@ function nonEmptyList(control: AbstractControl): ValidationErrors | null {
           </tui-elastic-container>
         }
         @case (1) {
-          <fieldset class="section">
-            <legend>{{ 'Outbound Routing' | i18n }}</legend>
-            <tui-radio-list
-              size="s"
-              formControlName="outboundType"
-              [items]="outboundTypeOptions"
-              [itemContent]="getOutboundTypeLabel"
-              [disabledItemHandler]="isOutboundTypeDisabled"
-              [style.flex-direction]="'row'"
-            />
-          </fieldset>
-          <tui-elastic-container>
-            @if (outboundType() === 'vpn') {
-              <tui-textfield tuiAnimated tuiChevron [stringify]="stringifyVpn">
-                <label tuiLabel>{{ 'VPN client' | i18n }}</label>
-                <input tuiSelect formControlName="outboundVpn" />
-                <tui-data-list *tuiDropdown>
-                  @for (vpn of outboundVpns; track vpn.interface) {
-                    <button tuiOption [value]="vpn.interface">
-                      {{ vpn.label }}
-                    </button>
-                  }
-                </tui-data-list>
-              </tui-textfield>
-            }
-          </tui-elastic-container>
+          <tui-textfield
+            tuiChevron
+            [stringify]="stringifyGateway"
+            [tuiTextfieldCleaner]="false"
+          >
+            <label tuiLabel>{{ 'Gateway' | i18n }}</label>
+            <input tuiSelect formControlName="outbound" />
+            <tui-data-list *tuiDropdown>
+              @for (gateway of gateways; track gateway) {
+                <button tuiOption [value]="gateway">
+                  {{ stringifyGateway(gateway) }}
+                </button>
+              }
+            </tui-data-list>
+          </tui-textfield>
           <fieldset>
             <legend>
               {{ 'Access' | i18n }}
@@ -403,7 +396,11 @@ class AddProfile {
   private readonly dialogs = inject(TuiResponsiveDialogService)
 
   protected readonly tab = signal(0)
-  protected readonly outboundVpns = this.context.data.outboundVpns
+  protected readonly gateways = [
+    SYSTEM_GATEWAY,
+    WAN,
+    ...this.context.data.outboundVpns.map(v => v.id),
+  ]
   protected readonly subnetBase = computed(() => this.context.data.subnetBase)
   protected readonly scheduleWindows = signal<ScheduleWindow[]>(
     this.context.data.scheduleWindows ?? [],
@@ -428,8 +425,7 @@ class AddProfile {
         CustomValidators.duplicateSubnet(this.usedSubnets),
       ],
     ],
-    outboundType: [this.getOutboundType()],
-    outboundVpn: [this.getOutboundVpn()],
+    outbound: [this.existing?.outbound ?? SYSTEM_GATEWAY],
     dnsMode: [this.dnsConfig.dnsMode],
     dns1: [this.dnsConfig.dns1, CustomValidators.ipv4()],
     dns1Tls: [this.dnsConfig.dns1Tls],
@@ -464,11 +460,6 @@ class AddProfile {
   protected readonly wanAccessType = toSignal(
     this.form.controls.wanAccessType.valueChanges,
     { initialValue: this.form.controls.wanAccessType.value },
-  )
-
-  protected readonly outboundType = toSignal(
-    this.form.controls.outboundType.valueChanges,
-    { initialValue: this.form.controls.outboundType.value },
   )
 
   protected readonly dnsMode = toSignal(
@@ -528,7 +519,6 @@ class AddProfile {
     })
   }
 
-  protected readonly outboundTypeOptions = ['direct', 'vpn'] as const
   protected readonly dnsModeOptions = ['system', 'custom'] as const
   protected readonly lanAccessOptions = ['all', 'none', 'whitelist']
   protected readonly wanAccessOptions = [
@@ -538,22 +528,12 @@ class AddProfile {
     'blacklist',
   ]
 
-  protected readonly getOutboundTypeLabel: TuiStringHandler<
-    TuiContext<string>
-  > = ({ $implicit }) =>
-    $implicit === 'vpn'
-      ? this.i18n.transform('VPN')
-      : this.i18n.transform('Direct')
-
-  protected readonly isOutboundTypeDisabled = (value: string): boolean =>
-    value === 'vpn' && !this.outboundVpns.length
-
   protected readonly getDnsModeLabel: TuiStringHandler<TuiContext<string>> = ({
     $implicit,
   }) =>
     $implicit === 'custom'
-      ? this.i18n.transform('Custom')
-      : this.i18n.transform('Inherit from system')
+      ? this.i18n.transform('Static')
+      : this.i18n.transform('Use gateway DNS')
 
   protected readonly getLanAccessLabel: TuiStringHandler<TuiContext<string>> =
     ({ $implicit }) => {
@@ -591,22 +571,6 @@ class AddProfile {
       if (!this.usedSubnets.includes(i)) return i
     }
     return 1
-  }
-
-  /** The profile's current VPN outbound, if it is still one we can offer. */
-  private get existingVpn(): string | undefined {
-    const outbound = this.existing?.outbound
-    return outbound && this.outboundVpns.some(v => v.interface === outbound)
-      ? outbound
-      : undefined
-  }
-
-  private getOutboundType(): 'direct' | 'vpn' {
-    return this.existingVpn ? 'vpn' : 'direct'
-  }
-
-  private getOutboundVpn(): string {
-    return this.existingVpn ?? this.outboundVpns[0]?.interface ?? ''
   }
 
   private parseDnsOverride(): {
@@ -695,8 +659,12 @@ class AddProfile {
     return ''
   }
 
-  protected readonly stringifyVpn = (value: string): string =>
-    this.outboundVpns.find(v => v.interface === value)?.label ?? value
+  protected readonly stringifyGateway = (gateway: string): string => {
+    const { outboundVpns, systemGateway } = this.context.data
+    return gateway === SYSTEM_GATEWAY
+      ? `${this.i18n.transform('Use system gateway')} (${gatewayLabel(systemGateway, outboundVpns, this.i18n)})`
+      : gatewayLabel(gateway, outboundVpns, this.i18n)
+  }
 
   protected onBlackout(): void {
     this.dialogs
@@ -773,7 +741,7 @@ class AddProfile {
       this.context.completeWith({
         fullname: val.fullname,
         gateway_ip: `${subnet.firstOctet}.${subnet.secondOctet}.${val.subnet}.1`,
-        outbound: val.outboundType === 'vpn' ? val.outboundVpn : 'wan',
+        outbound: val.outbound === SYSTEM_GATEWAY ? null : val.outbound,
         lan_access,
         wan_access,
         access_to_new_profiles:

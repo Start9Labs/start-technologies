@@ -9,8 +9,8 @@ Behind the scenes, each Security Profile creates an isolated network environment
 - **VLAN** — Layer 2 isolation so devices on different profiles cannot see each other's traffic
 - **Subnet** — A dedicated `/24` IP range with its own DHCP server and gateway
 - **Firewall zone** — Rules controlling what the profile can access (LAN, Internet, specific devices)
-- **DNS** — Inherited from the system, the outbound VPN, or overridden with custom servers
-- **Outbound routing** — Which gateway or VPN chain handles the profile's Internet traffic
+- **DNS** — The gateway's servers, or static servers of the profile's own
+- **Gateway** — Whether the WAN or a VPN carries the profile's Internet traffic
 - **WAN Blackout** — Optional time-of-day restrictions on Internet access
 
 You do not need to configure any of these individually. When you create a profile, StartWRT sets up all the underlying networking automatically.
@@ -42,7 +42,7 @@ One SSID, multiple passwords. One router, multiple isolated networks. The profil
    - **Auto whitelist new profiles** — A checkbox shown in Whitelist mode. When checked, newly created profiles are automatically added to this profile's whitelist. Useful for admin profiles that should maintain access to all network segments.
 
 1. On the **WAN / Internet** tab, configure Internet access:
-   - **Outbound Routing** — Choose how traffic from this profile reaches the Internet. Select **Direct** for direct Internet access, or **VPN** to route all traffic through an outbound VPN. The VPN option cannot be selected if you have no enabled [Outbound VPN](outbound-vpn.md) clients; choosing VPN reveals a picker listing your enabled VPNs (a disabled VPN's tunnel is down, so routing a profile through it would cut that profile off).
+   - **Gateway** — Choose what carries this profile's Internet traffic. **Use system gateway** follows the [Outbound Traffic](outbound-traffic.md) page and is the default. Select **WAN** or an enabled [Outbound VPN](outbound-vpn.md) to give the profile its own.
 
    - **Access** — Controls Internet access for devices on this profile:
      - **All** — Unrestricted Internet access.
@@ -52,7 +52,7 @@ One SSID, multiple passwords. One router, multiple isolated networks. The profil
 
    - **Blackout Schedule** — A button that opens a schedule dialog for time-of-day Internet restrictions (see [WAN Blackout](#wan-blackout) below). It is disabled when Access is None; any existing windows are retained.
 
-1. On the **DNS** tab, choose **Inherit from system** or **Custom**. Custom lets you specify up to three DNS servers, each with an optional **Secure (DoH)** toggle for DNS-over-HTTPS. When inheriting, the profile uses the system DNS from [WAN Settings](wan.md). A profile routed through a VPN resolves through the tunnel instead, using the VPN's DNS servers if it has any — see [Outbound VPNs](outbound-vpn.md#dns). Custom servers on such a profile are also reached through the tunnel.
+1. On the **DNS** tab, choose **Use gateway DNS** or **Static**. **Use gateway DNS** resolves through the DNS of the profile's gateway: the servers in [WAN Settings](wan.md#dns) for the WAN, or the [VPN's DNS](outbound-vpn.md#dns). **Static** lets you specify up to three DNS servers, each with an optional **Secure (DoH)** toggle for DNS-over-HTTPS, reached through the profile's gateway.
 
 1. Click "Save".
 
@@ -104,10 +104,10 @@ Overlapping windows are rejected when you save. A schedule that covers the entir
 
 Here is an example of how a household might use Security Profiles:
 
-| Profile             | WAN Access | LAN Access   | DNS                | Outbound Routing  | WAN Blackout      |
+| Profile             | WAN Access | LAN Access   | DNS                | Gateway           | WAN Blackout      |
 | ------------------- | ---------- | ------------ | ------------------ | ----------------- | ----------------- |
-| **Admin**           | All        | All          | Inherit            | Mullvad VPN       | —                 |
-| **Children**        | All        | Same profile | Custom (filtering) | DNS-filtering VPN | Block 9 PM - 7 AM |
-| **Guest**           | All        | Same profile | Inherit            | Proton VPN        | —                 |
-| **Smart Devices**   | Whitelist  | Same profile | Inherit            | Direct            | —                 |
-| **Shared Services** | None       | Whitelist    | Inherit            | Direct            | —                 |
+| **Admin**           | All        | All          | Gateway            | Mullvad VPN       | —                 |
+| **Children**        | All        | Same profile | Static (filtering) | DNS-filtering VPN | Block 9 PM - 7 AM |
+| **Guest**           | All        | Same profile | Gateway            | Proton VPN        | —                 |
+| **Smart Devices**   | Whitelist  | Same profile | Gateway            | System (WAN)      | —                 |
+| **Shared Services** | None       | Whitelist    | Gateway            | System (WAN)      | —                 |
