@@ -322,15 +322,6 @@ export class MockApiService extends ApiService {
   async systemNewerVersions(): Promise<VersionInfo[]> {
     await pauseFor(250)
 
-    const latest = {
-      version: '1.5.0',
-      releaseNotes: `## What's New
-
-- Interface refinements throughout
-- Faster startup after a reboot`,
-    }
-    // A package install's feed offers only its newest version.
-    if (!this.mockSystemInfo.imageInstall) return [latest]
     return [
       {
         version: '1.4.1',
@@ -343,7 +334,13 @@ export class MockApiService extends ApiService {
 
 - Updated OpenWrt packages`,
       },
-      latest,
+      {
+        version: '1.5.0',
+        releaseNotes: `## What's New
+
+- Interface refinements throughout
+- Faster startup after a reboot`,
+      },
     ]
   }
 

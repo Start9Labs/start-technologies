@@ -162,25 +162,51 @@ async fn newer_firmware() -> Result<Vec<VersionInfo>, Error> {
     Ok(result)
 }
 
-/// The feed's version, with the release notes the registry lists for it.
+/// Every version up to the one the feed offers, with the release notes the registry lists.
 async fn newer_package() -> Result<Vec<VersionInfo>, Error> {
-    let Some(version) = crate::update::package::Apk::system()
+    let Some(offered) = crate::update::package::Apk::system()
         .newer_version()
         .await?
     else {
         return Ok(Vec::new());
     };
-    let release_notes = crate::update::release_notes(&registry_url(), &version)
+    let notes = crate::update::release_notes(&registry_url())
         .await
         .unwrap_or_else(|e| {
-            tracing::warn!("Failed to fetch the release notes for v{version}: {e}");
-            None
+            tracing::warn!("Failed to fetch the release notes up to v{offered}: {e}");
+            Default::default()
+        });
+    Ok(package_versions(env!("CARGO_PKG_VERSION"), &offered, notes))
+}
+
+/// The versions above `running` through `offered`, oldest first. `offered` is last whether or
+/// not the registry lists it; the UI installs the last version.
+fn package_versions(
+    running: &str,
+    offered: &str,
+    notes: std::collections::BTreeMap<String, String>,
+) -> Vec<VersionInfo> {
+    let mut versions: Vec<VersionInfo> = notes
+        .into_iter()
+        .filter(|(version, _)| {
+            is_newer_version(version, running) && !is_newer_version(version, offered)
         })
-        .unwrap_or_default();
-    Ok(vec![VersionInfo {
-        version,
-        release_notes,
-    }])
+        .map(|(version, release_notes)| VersionInfo {
+            version,
+            release_notes,
+        })
+        .collect();
+    if !versions
+        .iter()
+        .any(|v| cmp_versions(&v.version, offered).is_eq())
+    {
+        versions.push(VersionInfo {
+            version: offered.to_owned(),
+            release_notes: String::new(),
+        });
+    }
+    versions.sort_by(|a, b| cmp_versions(&a.version, &b.version));
+    versions
 }
 
 /// Parse a version string as semver, tolerating an optional leading `v`.
@@ -1069,6 +1095,31 @@ mod tests {
     use tokio::runtime::Runtime;
 
     use super::*;
+
+    #[test]
+    fn a_package_install_lists_skipped_versions_and_installs_the_feeds() {
+        let notes = std::collections::BTreeMap::from(
+            ["1.6.0", "1.7.0", "1.8.0", "1.9.0", "2.0.0"]
+                .map(|version| (version.to_owned(), format!("Notes for {version}"))),
+        );
+        let listed = |versions: Vec<VersionInfo>| {
+            versions
+                .into_iter()
+                .map(|v| (v.version, v.release_notes))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            listed(package_versions("1.7.0", "1.9.0", notes)),
+            [
+                ("1.8.0".to_owned(), "Notes for 1.8.0".to_owned()),
+                ("1.9.0".to_owned(), "Notes for 1.9.0".to_owned()),
+            ]
+        );
+        assert_eq!(
+            listed(package_versions("1.7.0", "1.9.0", Default::default())),
+            [("1.9.0".to_owned(), String::new())]
+        );
+    }
 
     #[derive(Clone)]
     struct TestContext(PathBuf);

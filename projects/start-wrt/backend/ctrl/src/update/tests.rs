@@ -217,11 +217,14 @@ async fn release_notes_ask_for_every_platform_without_a_device() {
         axum::serve(listener, router).await.unwrap();
     }));
 
+    let notes = release_notes(&url).await.unwrap();
     assert_eq!(
-        release_notes(&url, "1.6.1").await.unwrap().as_deref(),
-        Some("Notes for 1.6.1")
+        notes.into_iter().collect::<Vec<_>>(),
+        [
+            ("1.6.1".to_owned(), "Notes for 1.6.1".to_owned()),
+            ("1.7.0".to_owned(), "Notes for 1.7.0".to_owned()),
+        ]
     );
-    assert_eq!(release_notes(&url, "1.6.2").await.unwrap(), None);
 }
 
 #[tokio::test]

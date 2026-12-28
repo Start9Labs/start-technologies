@@ -54,6 +54,13 @@ impl Apk {
         }
     }
 
+    /// The end of apk's output from the last package update, for the daemon that update
+    /// restarted. None when no update has run since boot.
+    pub fn last_output(&self) -> Option<String> {
+        let tail = log_tail(&self.log);
+        (!tail.is_empty()).then_some(tail)
+    }
+
     fn command(&self) -> Command {
         let mut command = Command::new(&self.program);
         command.stdin(Stdio::null());
@@ -495,6 +502,21 @@ esac
             assert!(!root.join("pending-update").exists());
             assert_eq!(std::fs::read_to_string(root.join("world")).unwrap(), world);
         }
+    }
+
+    #[test]
+    fn a_restarted_daemon_reads_the_error_apk_left() {
+        let router = Router::new(Some(&format!("{NEWER}-r2")), "0.0.1-r1", "exit 1");
+        assert_eq!(router.apk.last_output(), None);
+        std::fs::write(
+            &router.apk.log,
+            "(1/1) Upgrading startwrt (0.0.1-r1 -> 999.0.0-r2)\n  \
+             Executing startwrt-999.0.0-r2.pre-upgrade\n\
+             ERROR: startwrt-999.0.0-r2: failed to extract opt/sw/bin: No space left on device\n",
+        )
+        .unwrap();
+        let output = router.apk.last_output().unwrap();
+        assert!(output.contains("No space left on device"), "{output}");
     }
 
     #[test]

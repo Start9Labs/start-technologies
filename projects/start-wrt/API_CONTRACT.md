@@ -241,10 +241,11 @@ No auth required. Lists the versions newer than the running one, oldest first. A
 image queries the Start9 registry for versions with an asset for its platform. A package
 install (§ 19) queries only Start9's feed, the list an operator writes at
 `/etc/apk/repositories.d/startwrt.list`, else the package's default at
-`/lib/apk/repositories.d/startwrt.list`, without refreshing apk's shared cache. It reports the
-candidate without apk's package release (`-r<n>`), with the release notes the registry lists for
-that version on any platform (empty when it lists none). A package install without either list,
-and another build of the running version, get an empty list.
+`/lib/apk/repositories.d/startwrt.list`, without refreshing apk's shared cache. It lists every
+version the registry lists, on any platform, above the running one and up to that feed's
+candidate, each with its release notes, and ends with the candidate without apk's package release
+(`-r<n>`), with empty notes when the registry lists none. Only the candidate installs. A package
+install without either list, and another build of the running version, get an empty list.
 Registry URL defaults to `https://startwrt-registry.start9.com` (no trailing slash) and can be
 overridden via UCI: `startwrt.system.registry`.
 
@@ -274,7 +275,8 @@ uses the cached indexes and predownloads uncached remote packages before applyin
 leaves package constraints in apk’s world unchanged and logs to `/run/startwrt/upgrade.log`.
 The package’s pre-install script stops the daemon, and the updater keeps its lock until apk
 finishes and the updater removes the cache. The daemon the upgrade starts records the outcome
-in Activity. If the old daemon is still running when apk exits, it checks the installed version
+in Activity; when apk failed after stopping the old daemon, the entry carries the end of apk's
+output. If the old daemon is still running when apk exits, it checks the installed version
 to report the outcome. A dropped response does not establish the outcome; the web client confirms
 success from the running version.
 A typed response stream (the web UI) receives `FullProgress` items and a null final

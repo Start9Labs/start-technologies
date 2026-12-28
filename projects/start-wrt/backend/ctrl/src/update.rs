@@ -61,9 +61,12 @@ pub async fn fetch_versions(registry_url: &str) -> Result<BTreeMap<String, OsVer
 }
 
 /// The release notes the registry lists for a version, whatever its platforms.
-pub async fn release_notes(registry_url: &str, version: &str) -> Result<Option<String>, Error> {
-    let mut versions = registry_versions(registry_url, serde_json::json!({}), None).await?;
-    Ok(versions.remove(version).map(release_notes_of))
+pub async fn release_notes(registry_url: &str) -> Result<BTreeMap<String, String>, Error> {
+    let versions = registry_versions(registry_url, serde_json::json!({}), None).await?;
+    Ok(versions
+        .into_iter()
+        .map(|(version, info)| (version, release_notes_of(info)))
+        .collect())
 }
 
 /// The release notes a registry version shows in the UI.
@@ -420,12 +423,20 @@ pub fn check_pending_update_marker() {
             None,
         );
     } else {
+        let apk_output = crate::adopt::is_package_install()
+            .then(|| package::Apk::system().last_output())
+            .flatten()
+            .map(|output| format!("apk upgrade: {output}"));
         crate::activity::log(
             "system",
             "update",
             false,
             &format!("Update to v{target} failed: running v{current}"),
-            Some("version mismatch after the update"),
+            Some(
+                apk_output
+                    .as_deref()
+                    .unwrap_or("version mismatch after the update"),
+            ),
         );
     }
     clear_pending_marker(Path::new(PENDING_UPDATE_MARKER));
