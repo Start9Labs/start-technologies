@@ -7,7 +7,7 @@ use http::HeaderMap;
 use reqwest::Client;
 use reqwest_websocket::RequestBuilderExt;
 use rpc_toolkit::yajrc::RpcError;
-use rpc_toolkit::{BoxWebSocket, RpcResponse};
+use rpc_toolkit::{BoxWebSocket, RpcResponse, WriteStallTimeout};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use url::Url;
 
@@ -104,7 +104,8 @@ where
             let prepared = PreparedClient::at(signer, address, target, timestamp).await?;
             let limit = NonZeroUsize::new(DEFAULT_RPC_RESPONSE_LIMIT).unwrap();
             tokio::time::timeout(CONNECT_TIMEOUT, async {
-                EncryptedSocket::initiate(upgrade().await?, prepared, limit).await
+                let socket = WriteStallTimeout::new(upgrade().await?, WRITE_TIMEOUT);
+                EncryptedSocket::initiate(Box::new(socket), prepared, limit).await
             })
             .await
             .with_kind(ErrorKind::Network)?
@@ -137,9 +138,9 @@ pub(crate) fn request_body(method: &str, params: Value) -> Result<String, RpcErr
 }
 
 pub(crate) async fn request(socket: &mut EncryptedSocket, body: String) -> Result<Value, RpcError> {
-    tokio::time::timeout(WRITE_TIMEOUT, socket.send(Message::Text(body.into())))
+    socket
+        .send(Message::Text(body.into()))
         .await
-        .with_kind(ErrorKind::Network)?
         .with_kind(ErrorKind::Network)?;
     loop {
         let message = socket
@@ -155,9 +156,9 @@ pub(crate) async fn request(socket: &mut EncryptedSocket, body: String) -> Resul
                     .result;
             }
             Message::Ping(payload) => {
-                tokio::time::timeout(WRITE_TIMEOUT, socket.send(Message::Pong(payload)))
+                socket
+                    .send(Message::Pong(payload))
                     .await
-                    .with_kind(ErrorKind::Network)?
                     .with_kind(ErrorKind::Network)?;
             }
             Message::Pong(_) => (),

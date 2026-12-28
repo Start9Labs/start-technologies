@@ -38,6 +38,9 @@ import {
   ProfileUpdateInput,
   CheckInitializedRes,
   SetInitialPasswordReq,
+  AdoptApplyReq,
+  AdoptApplyRes,
+  AdoptStatusRes,
   SetupStatusRes,
   SetupFlashReq,
   SetupFlashStream,
@@ -286,10 +289,11 @@ export class LiveApiService extends ApiService {
     })
   }
 
-  async setupStatus(): Promise<SetupStatusRes> {
+  async setupStatus(timeout?: number): Promise<SetupStatusRes> {
     return this.rpc.request({
       method: 'setup.status',
       params: {},
+      timeout,
     })
   }
 
@@ -298,6 +302,24 @@ export class LiveApiService extends ApiService {
     options?: RpcStreamOptions,
   ): Promise<SetupFlashStream> {
     return this.rpc.streams.setup.flash(params, options)
+  }
+
+  async adoptStatus(): Promise<AdoptStatusRes> {
+    return this.rpc.request({
+      method: 'adopt.status',
+      params: {},
+    })
+  }
+
+  async adoptApply(
+    params: AdoptApplyReq,
+    timeout?: number,
+  ): Promise<AdoptApplyRes> {
+    return this.rpc.request({
+      method: 'adopt.apply',
+      params,
+      timeout,
+    })
   }
 
   async systemFactoryReset(): Promise<null> {

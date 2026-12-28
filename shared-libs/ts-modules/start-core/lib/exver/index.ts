@@ -1,3 +1,4 @@
+// CommonJS only; allowed in angular.json's allowedCommonJsDependencies
 import { DeepMap } from 'deep-equality-data-structures'
 import * as P from './exver'
 

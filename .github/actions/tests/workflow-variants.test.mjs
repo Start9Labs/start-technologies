@@ -89,6 +89,20 @@ test('remote calls and their inner jobs select the x86 runner for emulated build
   }
 })
 
+test('package pull requests check sources and dispatches build artifacts', () => {
+  for (const build of [
+    yaml.load(readFileSync(join(root, '.github/workflows/build.yml'), 'utf8')),
+    document('.forgejo/workflows/build.yml'),
+  ]) {
+    assert.equal(build.jobs.Check.if, "github.event_name == 'pull_request'")
+    assert.equal(
+      build.jobs.DiscoverMatrix.if,
+      "github.event_name != 'pull_request'",
+    )
+    assert.equal(build.jobs.BuildMatrix.needs, 'DiscoverMatrix')
+  }
+})
+
 test('Forgejo artifacts use compatible actions and preserve the build-to-publish handoff', () => {
   const release = document('.forgejo/workflows/release.yml')
   const upload = release.jobs.BuildMatrix.steps.find(

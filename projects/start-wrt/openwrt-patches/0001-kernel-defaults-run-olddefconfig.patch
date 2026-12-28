@@ -4,7 +4,7 @@ Run 'make olddefconfig' during Kernel/Configure so a vendor kernel config
 with unset new symbols resolves to defaults non-interactively.
 
 Start9 downstream patch (start-technologies projects/start-wrt).
-Applies to: openwrt v25.12.6
+Applies to: openwrt v25.12.7
 
 diff --git a/include/kernel-defaults.mk b/include/kernel-defaults.mk
 index bdfdaaa616..36fea0dd75 100644

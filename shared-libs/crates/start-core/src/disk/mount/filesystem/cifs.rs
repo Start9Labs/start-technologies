@@ -129,6 +129,14 @@ async fn resolve_dns_or_netbios(
     })
 }
 
+/// The backup-fs store lock must exclude separate mounts of the share.
+fn backup_mount_options(mount_type: MountType) -> String {
+    format!(
+        "vers=3,hard,actimeo=0,wsize=1048576,rsize=1048576,brl,noserverino,{}",
+        access_options(mount_type)
+    )
+}
+
 fn cache_mode(mount_type: MountType) -> &'static str {
     match mount_type {
         BackupWrite => "none",
@@ -526,6 +534,18 @@ mod tests {
         assert_eq!(access_options(BackupWrite), "cache=none");
     }
 
+    #[test]
+    fn backup_mounts_keep_server_side_file_locks() {
+        for mode in [ReadOnly, ReadWrite, BackupWrite] {
+            let options = backup_mount_options(mode);
+            let locking: Vec<_> = options
+                .split(',')
+                .filter(|option| matches!(*option, "brl" | "nobrl"))
+                .collect();
+            assert_eq!(locking, ["brl"]);
+        }
+    }
+
     #[tokio::test]
     async fn ip_literals_bypass_name_lookup() {
         for hostname in ["192.0.2.10", "2001:db8::10"] {
@@ -778,14 +798,8 @@ impl FileSystem for Cifs {
         mountpoint: P,
         mount_type: MountType,
     ) -> Result<(), Error> {
-        self.mount_with_options(
-            mountpoint.as_ref(),
-            &format!(
-                "vers=3,hard,actimeo=0,wsize=1048576,rsize=1048576,nobrl,noserverino,{}",
-                access_options(mount_type)
-            ),
-        )
-        .await
+        self.mount_with_options(mountpoint.as_ref(), &backup_mount_options(mount_type))
+            .await
     }
     async fn check_mount(&self, _mountpoint: &Path) -> Result<(), Error> {
         #[cfg(target_os = "linux")]

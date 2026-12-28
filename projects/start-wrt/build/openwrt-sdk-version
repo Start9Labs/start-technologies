@@ -1,0 +1,4 @@
+# Upstream OpenWrt SDK that packages the startwrt apks. Matches
+# OPENWRT_VERSION; refresh with `./projects/start-wrt/build/build-apk.sh --pin`.
+STARTWRT_SDK_URL=https://downloads.openwrt.org/releases/25.12.7/targets/mediatek/filogic/openwrt-sdk-25.12.7-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+STARTWRT_SDK_SHA256=de190954b4beff475f1b1a4dcd076ad55612a66ab3db4e01abada876ef8348bb

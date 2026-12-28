@@ -118,6 +118,17 @@ discriminates `routerLink` vs external `href`.
 **17. Copy is sentence case.** `'Beginning Backup'` → `'Beginning backup'`. Title Case only
 for proper nouns and page titles.
 
+**18. Long in-field label truncated → short label + tooltip icon, or the label outside**
+(forms.md, Field anatomy). A sentence in an inner `label[tuiLabel]` ends in an ellipsis, and CSS
+forcing it to wrap gets deleted. The label shrinks to a few words with the rest in
+`<tui-icon [tuiTooltip]="…" />` inside the textfield, or, when the words must stay, it wraps the
+textfield: `<label tuiLabel>Long text<tui-textfield>…</tui-textfield></label>`.
+
+**19. `input[tuiSelect]` on phones with long values → the native picker** (forms.md, Field
+anatomy). A long selected value is cut off in the `<input>`; `@if (mobile)` renders
+`<select tuiSelect [items]>` instead, with `mobile = inject(WA_IS_MOBILE)`, and the
+`*tuiDropdown` data list stays desktop-only.
+
 ### Review quotes (verbatim)
 
 - On template function calls: _"This way you call this function on each change detection,
