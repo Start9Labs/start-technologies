@@ -65,8 +65,7 @@ async fn admits_ipv4_routed<R: Future<Output = Option<String>>>(
         None => Ok(false),
     };
     let networks = PeerNetworks::read(ctx).await?;
-    if networks.awaits_admin
-        || (guest_root.is_some() && (!networks.has_profile_config || legacy?))
+    if networks.awaits_admin || (guest_root.is_some() && (!networks.has_profile_config || legacy?))
     {
         return Ok(true);
     }
@@ -206,9 +205,11 @@ config interface 'wan'
             assert!(admits_ipv4_routed(&ctx, peer, guest_root, stock_lan)
                 .await
                 .unwrap());
-            assert!(!admits_ipv4_routed(&ctx, unmanaged, guest_root, other_bridge)
-                .await
-                .unwrap());
+            assert!(
+                !admits_ipv4_routed(&ctx, unmanaged, guest_root, other_bridge)
+                    .await
+                    .unwrap()
+            );
         }
     }
 
@@ -304,19 +305,16 @@ config interface 'wg_guest'
             assert_eq!(routed, admitted, "{peer} via {device}");
         }
         let peer = "10.50.0.5".parse().unwrap();
-        assert!(
-            admits_ipv4_routed(&ctx, peer, None, |_| async { None })
-                .await
-                .is_err()
-        );
+        assert!(admits_ipv4_routed(&ctx, peer, None, |_| async { None })
+            .await
+            .is_err());
 
         std::fs::write(network, ROUTER_NETWORKS).unwrap();
         std::fs::write(policy, ADMIN_PROFILE).unwrap();
         for peer in ["192.168.101.50", "10.8.1.2"] {
-            let retired_vpn =
-                admits_ipv4_routed(&ctx, peer.parse().unwrap(), None, |_| async {
-                    Some("wg_guest".into())
-                });
+            let retired_vpn = admits_ipv4_routed(&ctx, peer.parse().unwrap(), None, |_| async {
+                Some("wg_guest".into())
+            });
             assert!(!retired_vpn.await.unwrap(), "{peer} via retired VPN");
         }
     }

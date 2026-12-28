@@ -805,13 +805,18 @@ async fn restrict_profile_router_access(root: &Path) -> Result<(), Error> {
 
 /// Leaves the live firewall to the managed daemon's cutover.
 async fn defer_package_router_access_cutover(root: &Path) -> Result<(), Error> {
-    let arena = Arena::new();
-    let mut cfgs = parse_all(uci_root(root), &arena, &["startwrt"]).await?;
-    if crate::profiles::has_profile_config(&cfgs["startwrt"])
-        && crate::admin_access::await_cutover(&mut cfgs["startwrt"])?
-    {
-        dump_all(uci_root(root), cfgs).await?;
-    }
+    let bytes = uciedit::read_all(uci_root(root), &["startwrt"]).await?;
+    let frozen = {
+        let arena = Arena::new();
+        let mut cfgs = bytes.parse(&arena)?;
+        if !crate::profiles::has_profile_config(&cfgs["startwrt"])
+            || !crate::admin_access::await_cutover(&mut cfgs["startwrt"])?
+        {
+            return Ok(());
+        }
+        cfgs.freeze()
+    };
+    uciedit::write_all(uci_root(root), frozen).await?;
     Ok(())
 }
 
@@ -1381,9 +1386,8 @@ config interface 'lan'
         for record_at_install in [Some(previous.as_str()), None] {
             let dir = router(record_at_install, true);
             crate::adopt::stage_package(dir.path());
-            let startwrt = format!(
-                "config install 'install'\n\toption mode 'apk'\n\n{LEGACY_PROFILES}"
-            );
+            let startwrt =
+                format!("config install 'install'\n\toption mode 'apk'\n\n{LEGACY_PROFILES}");
             write(&dir, "etc/config/startwrt", &startwrt);
             write(&dir, "etc/config/firewall", LEGACY_PROFILE_ZONES);
             run(dir.path()).await.unwrap();
