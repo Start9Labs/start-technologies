@@ -11,7 +11,7 @@ Nazwa hosta urządzenia lub przypisana przez Ciebie niestandardowa nazwa. Klikni
 
 ### Połączenie
 
-Sposób, w jaki urządzenie łączy się z siecią (Ethernet, Wi-Fi).
+Sposób, w jaki urządzenie łączy się z siecią (Ethernet, Wi-Fi lub przychodzący VPN).
 
 ### Adres MAC
 
@@ -19,7 +19,7 @@ Unikalny identyfikator sprzętowy interfejsu sieciowego urządzenia.
 
 ### Adres IP
 
-Przypisane urządzeniu adresy IPv4 i IPv6.
+Przypisane urządzeniu adresy IPv4 i IPv6. Klient połączony przez przychodzący VPN pokazuje adres przydzielony mu przez VPN, we własnej podsieci VPN, chyba że lista klientów VPN oznacza go jako „Stary adres”.
 
 ### Dane i prędkość
 
@@ -95,7 +95,11 @@ Wyświetla uprawnienia dostępu ustawione dla urządzenia. Zarządza i kontroluj
 
 ### Port
 
-Port sieciowy, na którym serwer VPN nasłuchuje połączeń przychodzących.`,
+Port sieciowy, na którym serwer VPN nasłuchuje połączeń przychodzących.
+
+### Podsieć
+
+Podsieć /24, którą router przydzielił adresom klientów tego VPN, wziętą z górnej części bloku sieci. Nie można jej zmienić, ponieważ używa jej konfiguracja każdego klienta. VPN utworzony, zanim każdy VPN miał własną podsieć, otrzymuje ją po dodaniu lub ponownym wystawieniu pierwszego klienta.`,
   '/inbound/dialog': `## Przychodzące VPN
 
 ### Etykieta
@@ -123,7 +127,7 @@ Wybrana nazwa ułatwiająca identyfikację przeznaczenia urządzenia klienckiego
 
 ### Adres IP
 
-Adres urządzenia klienckiego w sieci VPN. Urządzenia oznaczone jako „Stary adres” zostały dodane, zanim sieć VPN miała własną podsieć, i używają adresu z sieci profilu; mogą tracić połączenie, gdy są również w tej sieci. Wybierz „Wystaw konfigurację ponownie”, aby przenieść urządzenie do podsieci VPN; urządzenie potrzebuje wtedy nowej konfiguracji.
+Adres urządzenia klienckiego w sieci VPN. Urządzenia oznaczone jako „Stary adres” zostały dodane, zanim sieć VPN miała własną podsieć, i używają adresu z sieci profilu. Wystaw ponownie konfigurację każdego takiego urządzenia, które korzysta z VPN w domu: do tego czasu może tracić połączenie z urządzeniami w Twojej sieci. „Wystaw konfigurację ponownie” przenosi je do podsieci VPN; urządzenie potrzebuje wtedy nowej konfiguracji.
 
 ### Routing
 
@@ -165,7 +169,7 @@ Wprowadź nową nazwę dla tego urządzenia klienckiego VPN. Użyj czegoś opiso
 
 ### Blok sieci
 
-Prywatny blok IP /16 dla Twojej sieci. Każdy profil bezpieczeństwa otrzyma własną podsieć /24 w obrębie tego bloku, co pozwala na maksymalnie 256 oddzielnych podsieci po 254 urządzenia każda.
+Prywatny blok IP /16 dla Twojej sieci. Każdy profil bezpieczeństwa otrzymuje własną podsieć /24 w obrębie tego bloku, a każdy przychodzący VPN kolejną /24 z górnej części bloku dla swoich klientów. Blok mieści maksymalnie 256 podsieci po 254 urządzenia każda.
 
 ### IP routera
 
@@ -256,7 +260,11 @@ Opisowa nazwa profilu bezpieczeństwa, taka jak „Goście” lub „Urządzenia
 
 ### Podsieć
 
-Trzeci oktet podsieci IPv4 dla tego profilu. Na przykład wartość 2 tworzy podsieć 192.168.2.0/24. Każdy profil musi mieć unikalną podsieć.
+Trzeci oktet podsieci IPv4 tego profilu, wspólnej dla jego urządzeń Ethernet i Wi-Fi. Na przykład wartość 2 tworzy podsieć 192.168.2.0/24. Nie może to być podsieć innego profilu ani podsieć zarezerwowana dla klientów przychodzącego VPN.
+
+### Podsieć przychodzącego VPN
+
+Widoczna, gdy profil ma przychodzący VPN: podsieć /24, z której jego klienci VPN otrzymują adresy. Przydziela ją router i nie można jej zmienić, ponieważ używa jej konfiguracja każdego klienta.
 
 ### Dostęp LAN
 

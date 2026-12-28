@@ -11,7 +11,7 @@ Der Hostname des Geräts oder ein benutzerdefinierter Name, den Sie vergeben hab
 
 ### Verbindung
 
-Wie das Gerät mit Ihrem Netzwerk verbunden ist (Ethernet, Wi-Fi).
+Wie das Gerät mit Ihrem Netzwerk verbunden ist (Ethernet, Wi-Fi oder ein eingehendes VPN).
 
 ### MAC-Adresse
 
@@ -19,7 +19,7 @@ Die eindeutige Hardware-Kennung der Netzwerkschnittstelle des Geräts.
 
 ### IP-Adresse
 
-Die dem Gerät zugewiesenen IPv4- und IPv6-Adressen.
+Die dem Gerät zugewiesenen IPv4- und IPv6-Adressen. Ein über ein eingehendes VPN verbundener Client zeigt die Adresse, die das VPN ihm zugewiesen hat, im eigenen Subnetz des VPN, sofern die Client-Liste des VPN ihn nicht als „Alte Adresse“ markiert.
 
 ### Daten & Geschwindigkeit
 
@@ -95,7 +95,11 @@ Zeigt die für das Gerät festgelegten Zugriffsberechtigungen an. Verwaltet und 
 
 ### Port
 
-Der Netzwerk-Port, auf dem der VPN-Server auf eingehende Verbindungen wartet.`,
+Der Netzwerk-Port, auf dem der VPN-Server auf eingehende Verbindungen wartet.
+
+### Subnetz
+
+Das /24, das der Router den Client-Adressen dieses VPN zugewiesen hat, oben aus dem Netzwerkblock genommen. Es lässt sich nicht ändern, da die Konfiguration jedes Clients es verwendet. Ein VPN, das erstellt wurde, bevor jedes VPN ein eigenes Subnetz hatte, erhält eines, sobald sein erster Client hinzugefügt oder neu ausgestellt wird.`,
   '/inbound/dialog': `## Eingehende VPNs
 
 ### Bezeichnung
@@ -123,7 +127,7 @@ Ein gewählter Name, um den Zweck des Client-Geräts einfach zu identifizieren.
 
 ### IP-Adresse
 
-Die Adresse des Client-Geräts im VPN. Mit „Alte Adresse“ markierte Geräte wurden hinzugefügt, bevor das VPN ein eigenes Subnetz hatte, und verwenden eine Adresse aus dem Netzwerk des Profils; sie können ihre Verbindung verlieren, während sie auch mit diesem Netzwerk verbunden sind. Wählen Sie „Konfiguration neu ausstellen“, um ein Gerät in das Subnetz des VPN zu verschieben; das Gerät benötigt dann seine neue Konfiguration.
+Die Adresse des Client-Geräts im VPN. Mit „Alte Adresse“ markierte Geräte wurden hinzugefügt, bevor das VPN ein eigenes Subnetz hatte, und verwenden eine Adresse aus dem Netzwerk des Profils. Stellen Sie die Konfiguration jedes solchen Geräts neu aus, das das VPN zu Hause nutzt: Bis dahin kann es die Verbindung zu Geräten in Ihrem Netzwerk verlieren. „Konfiguration neu ausstellen“ verschiebt es in das Subnetz des VPN; das Gerät benötigt dann seine neue Konfiguration.
 
 ### Routing
 
@@ -165,7 +169,7 @@ Geben Sie einen neuen Namen für dieses VPN-Client-Gerät ein. Verwenden Sie etw
 
 ### Netzwerkblock
 
-Der private /16-IP-Block für Ihr Netzwerk. Jedes Sicherheitsprofil erhält sein eigenes /24-Subnetz innerhalb dieses Blocks, was bis zu 256 separate Subnetze mit jeweils 254 Geräten ermöglicht.
+Der private /16-IP-Block für Ihr Netzwerk. Jedes Sicherheitsprofil erhält sein eigenes /24-Subnetz innerhalb dieses Blocks, und jedes eingehende VPN ein weiteres /24 vom oberen Ende des Blocks für seine Clients. Der Block fasst bis zu 256 Subnetze mit jeweils 254 Geräten.
 
 ### Router-IP
 
@@ -256,7 +260,11 @@ Ein aussagekräftiger Name für das Sicherheitsprofil, etwa „Gast“ oder „I
 
 ### Subnetz
 
-Das dritte Oktett des IPv4-Subnetzes für dieses Profil. Ein Wert von 2 erzeugt beispielsweise das Subnetz 192.168.2.0/24. Jedes Profil muss ein eindeutiges Subnetz haben.
+Das dritte Oktett des IPv4-Subnetzes dieses Profils, das seine Ethernet- und Wi-Fi-Geräte gemeinsam nutzen. Ein Wert von 2 erzeugt beispielsweise das Subnetz 192.168.2.0/24. Es darf weder das Subnetz eines anderen Profils noch eines sein, das für die Clients eines eingehenden VPN reserviert ist.
+
+### Subnetz des eingehenden VPN
+
+Wird angezeigt, wenn das Profil ein eingehendes VPN hat: das /24, aus dem seine VPN-Clients ihre Adressen erhalten. Der Router weist es zu, und es lässt sich nicht ändern, da die Konfiguration jedes Clients es verwendet.
 
 ### LAN-Zugriff
 

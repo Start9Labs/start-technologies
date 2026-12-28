@@ -45,15 +45,22 @@ import { ProfilesService } from './service'
         </button>
       </aside>
     </header>
-    @for (overlap of wanOverlaps.overlaps(); track overlap.interface) {
+    @for (overlap of wanOverlaps.overlaps(); track overlap.subnet) {
       <div tuiNotification appearance="warning">
         <div tuiTitle>
           {{ describe(overlap) }}
           <div tuiSubtitle>
-            {{
-              'The router may lose upstream or Internet access. A more-specific WAN network can also block devices from this dashboard. Change its subnet to one outside that network.'
-                | i18n
-            }}
+            @if (overlap.inboundVpn) {
+              {{
+                "The router may lose upstream or Internet access, and the VPN's clients may not reach the network. Delete the inbound VPN and create it again to give it a subnet outside that network. Each of its clients then needs a new configuration."
+                  | i18n
+              }}
+            } @else {
+              {{
+                'The router may lose upstream or Internet access. A more-specific WAN network can also block devices from this dashboard. Change its subnet to one outside that network.'
+                  | i18n
+              }}
+            }
           </div>
         </div>
       </div>
@@ -188,10 +195,19 @@ class Profiles {
   private readonly i18n = inject(i18nPipe)
   protected readonly wanOverlaps = inject(WanOverlapsService)
 
-  protected describe({ profile, wanNetwork }: WanOverlap): string {
+  protected describe({
+    profile,
+    subnet,
+    wanNetwork,
+    inboundVpn,
+  }: WanOverlap): string {
     return fill(
-      this.i18n.transform('{profile} overlaps the upstream network {network}'),
-      { profile, network: wanNetwork },
+      this.i18n.transform(
+        inboundVpn
+          ? "{profile}'s inbound VPN subnet {subnet} overlaps the upstream network {network}"
+          : '{profile} overlaps the upstream network {network}',
+      ),
+      { profile, subnet, network: wanNetwork },
     )
   }
 
@@ -273,9 +289,18 @@ class Profiles {
     const otherProfiles = profiles.filter(
       p => p.interface !== profile?.interface,
     )
-    const usedSubnets = otherProfiles.map(p =>
-      parseInt(p.gateway_ip.split('.')[2], 10),
+    const thirdOctet = (ip: string) => parseInt(ip.split('.')[2], 10)
+    const usedSubnets = otherProfiles.map(p => thirdOctet(p.gateway_ip))
+    const vpnServers = await this.api
+      .vpnServerList()
+      .then(r => r.servers)
+      .catch(() => [])
+    const vpnSubnets = vpnServers.flatMap(s =>
+      s.peer_subnet ? [thirdOctet(s.peer_subnet)] : [],
     )
+    const vpnSubnet = vpnServers.find(
+      s => profile && s.profile === profile.interface,
+    )?.peer_subnet
     const vpns = this.outboundService.data() || []
     // A disabled VPN's tunnel never comes up, so routing a profile through it
     // would blackhole the profile — only offer the enabled ones (the backend
@@ -344,6 +369,8 @@ class Profiles {
           otherProfiles,
           outboundVpns,
           usedSubnets,
+          vpnSubnets,
+          vpnSubnet,
           subnetBase: {
             firstOctet: subnet.firstOctet,
             secondOctet: subnet.secondOctet,

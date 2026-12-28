@@ -100,11 +100,10 @@ export class CustomValidators {
     }
   }
 
-  static duplicateSubnet(used: number[]): ValidatorFn {
-    return (control: AbstractControl): ValidationErrors | null => {
-      if (control.value == null) return null
-      return used.includes(control.value) ? { duplicateSubnet: true } : null
-    }
+  /** Fails with `error` when the third octet is in `taken`. */
+  static subnetTaken(taken: number[], error: string): ValidatorFn {
+    return (control: AbstractControl): ValidationErrors | null =>
+      taken.includes(control.value) ? { [error]: true } : null
   }
 
   static duplicateName(existing: string[]): ValidatorFn {

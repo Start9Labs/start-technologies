@@ -1709,7 +1709,7 @@ struct VpnServerPeer {
     /// May publish DNS records into the router's resolver. Default/absent = denied.
     allow_dns_injection: Option<bool>,
     /// Listed only: the address sits in the profile's own subnet, from before peer subnets.
-    /// The router proxy-ARPs for it and the LAN guard drops ARP claiming it from LAN ports.
+    /// The router proxy-ARPs for it. Reissuing the config moves it.
     legacy_address: Option<bool>,
 }
 
@@ -2178,7 +2178,7 @@ about to save. Each added or moved `/24`:
 Subnets the write leaves unchanged always pass, so an already conflicting
 configuration stays editable.
 
-A `/24` may overlap a WAN IPv4 network; `profiles.wan-overlaps` reports it. With
+A profile or inbound VPN peer `/24` may overlap a WAN IPv4 network; `profiles.wan-overlaps` reports it. With
 standard profile routes and the default WAN metric, equal or wider WAN networks
 do not displace a profile's route. More-specific WAN routes retain precedence
 and can prevent devices in their range from reaching the router. An explicit
@@ -2300,10 +2300,12 @@ struct ScheduleWindows {
 struct WanOverlap {
     profile: String,      // fullname
     interface: String,
-    subnet: String,       // the profile's /24, e.g. "192.168.0.0/24"
+    subnet: String,       // the overlapping /24, e.g. "192.168.0.0/24"
     wan_network: String,  // the overlapping WAN network, e.g. "192.168.0.0/24"
+    inbound_vpn: bool,    // `subnet` is the profile's inbound VPN peer subnet, not its LAN
 }
-// Backend: every profile whose /24 overlaps a live or static WAN IPv4 network.
+// Backend: every profile LAN /24 and inbound VPN peer subnet that overlaps a
+// live or static WAN IPv4 network.
 ```
 
 ---

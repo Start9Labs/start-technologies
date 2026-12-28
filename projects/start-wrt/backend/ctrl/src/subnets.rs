@@ -4,7 +4,8 @@
 //! after parsing and passes the result to [`check`] before dumping. Unchanged
 //! subnets always pass.
 //!
-//! A profile may overlap the WAN's network; [`overlaps`] reports it.
+//! A profile or inbound VPN subnet may overlap the WAN's network; [`overlaps`]
+//! reports it.
 //! [`crate::wan::WAN_ROUTE_METRIC`] documents overlapping-route precedence.
 
 use std::collections::BTreeMap;
@@ -125,15 +126,30 @@ impl Subnets {
         Some([a, b])
     }
 
-    fn overlapping<'a>(
-        &'a self,
-        wan: &'a [Ipv4Net],
-    ) -> impl Iterator<Item = (&'a String, &'a Member, Ipv4Net)> {
-        self.profiles.iter().filter_map(|(interface, member)| {
-            let subnet = slash24(member.gateway);
-            let wan = *wan.iter().find(|w| overlap(**w, subnet))?;
-            Some((interface, member, wan.trunc()))
-        })
+    fn overlapping(&self, wan: &[Ipv4Net]) -> Vec<WanOverlap> {
+        let lans = self
+            .profiles
+            .iter()
+            .map(|(interface, member)| (interface, slash24(member.gateway), false));
+        let peers = self
+            .peers
+            .iter()
+            .map(|(subnet, interface)| (interface, *subnet, true));
+        lans.chain(peers)
+            .filter_map(|(interface, subnet, inbound_vpn)| {
+                let wan = wan.iter().find(|w| overlap(**w, subnet))?;
+                Some(WanOverlap {
+                    profile: self
+                        .profiles
+                        .get(interface)
+                        .map_or_else(|| interface.clone(), |m| m.fullname.clone()),
+                    interface: interface.clone(),
+                    subnet: subnet.to_string(),
+                    wan_network: wan.trunc().to_string(),
+                    inbound_vpn,
+                })
+            })
+            .collect()
     }
 }
 
@@ -257,6 +273,8 @@ pub struct WanOverlap {
     pub interface: String,
     pub subnet: String,
     pub wan_network: String,
+    /// The subnet is the profile's inbound VPN client subnet, not its LAN.
+    pub inbound_vpn: bool,
 }
 rpc_toolkit::reflect_ts!(WanOverlap);
 
@@ -265,16 +283,7 @@ pub async fn overlaps<C: CtrlContext>(ctx: C) -> Result<Vec<WanOverlap>, Error> 
     let arena = Arena::new();
     let cfgs = parse_all(ctx.uci_root(), &arena, &["startwrt", "network"]).await?;
     let subnets = Subnets::of(&cfgs);
-    let wan = subnets.wan(live);
-    Ok(subnets
-        .overlapping(&wan)
-        .map(|(interface, member, wan)| WanOverlap {
-            profile: member.fullname.clone(),
-            interface: interface.clone(),
-            subnet: slash24(member.gateway).to_string(),
-            wan_network: wan.to_string(),
-        })
-        .collect())
+    Ok(subnets.overlapping(&subnets.wan(live)))
 }
 
 #[cfg(test)]
@@ -603,6 +612,21 @@ mod tests {
             assert!(err.to_string().contains("inbound VPN for profile 'GUEST'"));
         }
         assert_eq!(kind(validate(&before, &before, &[])), None);
+    }
+
+    #[test]
+    fn an_inbound_vpn_subnet_on_the_wan_is_reported_as_the_vpns() {
+        let mut router = subnets(&[("lan", [10, 0, 0, 1]), ("guest", [10, 0, 5, 1])], None);
+        router.peers.insert(net("10.0.255.0/24"), "guest".into());
+
+        let reported = router.overlapping(&[net("10.0.240.9/20")]);
+
+        assert_eq!(reported.len(), 1);
+        assert_eq!(reported[0].profile, "GUEST");
+        assert_eq!(reported[0].interface, "guest");
+        assert_eq!(reported[0].subnet, "10.0.255.0/24");
+        assert_eq!(reported[0].wan_network, "10.0.240.0/20");
+        assert!(reported[0].inbound_vpn);
     }
 
     #[test]

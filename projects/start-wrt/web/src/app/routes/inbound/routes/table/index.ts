@@ -66,6 +66,9 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
           <th tuiTh [sorter]="'listen_port' | tuiSorter">
             {{ 'Port' | i18n }}
           </th>
+          <th tuiTh [sorter]="'peer_subnet' | tuiSorter">
+            {{ 'Subnet' | i18n }}
+          </th>
           <th tuiTh [sorter]="'profile' | tuiSorter">
             {{ 'Security Profile' | i18n }}
           </th>
@@ -81,6 +84,11 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
             </td>
             <td tuiTd>{{ item.endpoint }}</td>
             <td tuiTd>{{ item.listen_port }}</td>
+            <td tuiTd>
+              {{
+                item.peer_subnet ?? ('Assigned with the first client' | i18n)
+              }}
+            </td>
             <td tuiTd>
               <a tuiLink routerLink="/profiles">
                 {{ profileNameMap[item.profile] }}

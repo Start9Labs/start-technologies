@@ -11,7 +11,7 @@ The device's hostname or a custom name you've assigned. Click to view details an
 
 ### Connection
 
-How the device connects to your network (Ethernet, Wi-Fi).
+How the device connects to your network (Ethernet, Wi-Fi, or an inbound VPN).
 
 ### MAC Address
 
@@ -19,7 +19,7 @@ The unique hardware identifier for the device's network interface.
 
 ### IP Address
 
-The device's assigned IPv4 and IPv6 addresses.
+The device's assigned IPv4 and IPv6 addresses. A client connected through an inbound VPN shows the address the VPN assigned it, in the VPN's own subnet unless the VPN's client list marks it "Old address".
 
 ### Data & Speed
 
@@ -95,7 +95,11 @@ Displays the access permissions set for the device. Manages and controls what th
 
 ### Port
 
-The network port on which the VPN server listens for incoming connections.`,
+The network port on which the VPN server listens for incoming connections.
+
+### Subnet
+
+The /24 the router assigned for this VPN's client addresses, taken from the top of the Network Block. It cannot be changed, since every client's configuration uses it. A VPN created before each VPN had its own subnet is assigned one when its first client is added or reissued.`,
   '/inbound/dialog': `## Inbound VPNs
 
 ### Label
@@ -123,7 +127,7 @@ A chosen name to easily identify the purpose of the client device.
 
 ### IP Address
 
-The client device's address on the VPN. Devices marked "Old address" were added before the VPN had its own subnet and use an address from the profile's network; they can lose their connection while they are also on that network. Select "Reissue config" to move one to the VPN's subnet; the device then needs its new configuration.
+The client device's address on the VPN. Devices marked "Old address" were added before the VPN had its own subnet and use an address from the profile's network. Reissue the config of any such device that uses the VPN while at home: until then, it can lose its connection to devices on your network. "Reissue config" moves it to the VPN's subnet; the device then needs its new configuration.
 
 ### Routing
 
@@ -165,7 +169,7 @@ Enter a new name for this VPN client device. Use something descriptive, such as 
 
 ### Network Block
 
-The /16 private IP block for your network. Each security profile will receive its own /24 subnet within this block, allowing up to 256 separate subnets with 254 devices each.
+The /16 private IP block for your network. Each security profile receives its own /24 subnet within this block, and each inbound VPN one more /24, from the top of the block, for its clients. The block holds up to 256 subnets of 254 devices each.
 
 ### Router IP
 
@@ -256,7 +260,11 @@ A descriptive name for the security profile, such as "Guest" or "IoT Devices".
 
 ### Subnet
 
-The third octet of the IPv4 subnet for this profile. For example, a value of 2 creates the subnet 192.168.2.0/24. Each profile must have a unique subnet.
+The third octet of this profile's IPv4 subnet, shared by its Ethernet and Wi-Fi devices. For example, a value of 2 creates the subnet 192.168.2.0/24. It cannot be another profile's subnet or one reserved for an inbound VPN's clients.
+
+### Inbound VPN subnet
+
+Shown when the profile has an inbound VPN: the /24 its VPN clients get their addresses from. The router assigns it, and it cannot be changed, since every client's configuration uses it.
 
 ### LAN Access
 

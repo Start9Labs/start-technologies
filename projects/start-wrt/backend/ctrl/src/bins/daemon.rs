@@ -189,11 +189,12 @@ async fn reconcile_at_boot<C: CtrlContext + Clone>(ctx: &C) {
     if let Err(e) = crate::published_ports::heal_published_ports("/etc/config").await {
         tracing::error!("Published-port firewall repair failed: {e}");
     }
-    // Sysupgrade discards the generated LAN guard sets, and a daemon updated in
-    // place has not been through the init step that writes the gateway guard.
-    let lan_guard = crate::lan_guard::sync_sets("/etc/config").await;
-    if crate::gateway_guard::sync_logged("/etc/config").await || lan_guard {
-        tracing::info!("Guard includes rewritten; reloading firewall");
+    if let Err(e) = crate::lan_guard::heal_ra_allow("/etc/config").await {
+        tracing::error!("LAN guard repair failed: {e}");
+    }
+    // A daemon updated in place has not been through the init step that writes it.
+    if crate::gateway_guard::sync_logged("/etc/config").await {
+        tracing::info!("Gateway guard rewritten; reloading firewall");
         crate::published_ports::reload_firewall();
     }
     if let Err(e) = crate::vpn_client::heal_vpn_clients("/etc/config").await {
