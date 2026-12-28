@@ -840,18 +840,23 @@ struct HeldUsbAdapter {
 // bridge, whose other member is the veth's peer. A new port takes the lowest
 // unused number.
 //
-// A physical port has a USB 2 side and a SuperSpeed side. `path` is the key of
-// either one until an adapter is connected while the kernel has the two linked.
-// Then `path` is the USB 2 side's and `option superspeed` the SuperSpeed side's,
-// either side finds the port, linked or not, and any other port recorded for the
-// socket is removed: the latest whose profile the owner picked stays, else the
-// oldest. A later link that contradicts the pair changes and removes nothing.
+// A physical port has a USB 2 side and a SuperSpeed side. The kernel links the
+// two; without ACPI it pairs them by port number alone, so the daemon knows both
+// before the link exists. `path` is the key of either side until an adapter
+// connects while both are known. Then `path` is the USB 2 side's and
+// `option superspeed` the SuperSpeed side's, either side finds the port, linked
+// or not, and any other port recorded for the socket is removed: the latest whose
+// profile the owner picked stays, else the oldest. A later link that contradicts
+// the pair changes and removes nothing.
 //
-// An adapter whose own side is unrecorded and unpaired is held off the network
-// when a port recorded by one side, with a profile other than Admin, may be the
-// other side. The daemon looks at it again every second: it joins the recorded
-// port, or a new one, as soon as the kernel's pairing settles which, and a new
-// one in Admin once every port it may be in is in Admin.
+// With ACPI, an adapter whose socket is not linked may be in the port recorded
+// for its own side, or in any port on the same controller recorded by the other
+// side alone. It is held off the network while those ports differ in profile; a
+// side recorded nowhere counts as Admin, where a new port starts. A port recorded
+// by both sides, or with `option chosen '1'`, settles its own side. The daemon
+// looks at a held adapter again every second, and connects it once the kernel
+// links its socket or the profiles agree. Activity records a hold that lasts five
+// seconds.
 ```
 
 ### `ethernet.set`
@@ -938,9 +943,11 @@ struct AssignUsbAdapterRequest {
 // Backend: fails with NotFound for an adapter that is not held, MissingProfile
 // for an unknown profile. Otherwise records the adapter's physical port with
 // `option chosen '1'`, in the profile, and waits up to 10 seconds for the daemon
-// to connect the adapter; the Network error after that leaves the port recorded.
-// A chosen port keeps its profile, Admin included, when the kernel later pairs
-// it with another recorded port. Restarts nothing.
+// to connect the adapter. The Network error after that, and NotFound when the
+// adapter is unplugged first, leave the port recorded. A chosen port keeps its
+// profile, Admin included, when the kernel later pairs it with another recorded
+// port. A port already recorded for the adapter's side is removed, which reloads
+// network + firewall; otherwise nothing restarts.
 ```
 
 ### `ethernet.edit`
