@@ -21,6 +21,10 @@ mod rpcstream;
 pub mod socket;
 #[cfg(feature = "websocket")]
 pub mod websocket;
+#[cfg(feature = "websocket")]
+mod websocket_upgrade;
+#[cfg(feature = "websocket")]
+mod write_stall;
 
 pub use http::*;
 pub use response::RpcResponse;
@@ -28,6 +32,10 @@ pub use rpcstream::{RpcStream, RpcStreamResponse, RPCSTREAM_CANCELLED_ERROR, RPC
 pub use socket::*;
 #[cfg(feature = "websocket")]
 pub use websocket::*;
+#[cfg(feature = "websocket")]
+pub use websocket_upgrade::{RpcWebSocketUpgrade, WebSocketConfig};
+#[cfg(feature = "websocket")]
+pub use write_stall::WriteStallTimeout;
 
 pub struct Server<Context: crate::Context> {
     pub(crate) make_ctx:

@@ -6,6 +6,8 @@ mod cancellation;
 mod flush;
 #[path = "websocket/upgrade.rs"]
 mod upgrade;
+#[path = "websocket/write_stall.rs"]
+mod write_stall;
 
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

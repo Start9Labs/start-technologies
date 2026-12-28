@@ -17,7 +17,16 @@ export const routes: Routes = [
   },
   {
     path: '',
-    canMatch: [() => inject(AuthService).authenticated()],
+    loadComponent: () => import('./routes/adopt'),
+    canMatch: [
+      () => inject(AuthService).authenticated() && inject(AuthService).guest(),
+    ],
+  },
+  {
+    path: '',
+    canMatch: [
+      () => inject(AuthService).authenticated() && !inject(AuthService).guest(),
+    ],
     children: [
       {
         path: '',

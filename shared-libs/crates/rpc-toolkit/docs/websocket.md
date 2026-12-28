@@ -14,13 +14,15 @@ Ping/Pong frames provide keepalive.
 
 `WebSocketServer::with_upgrader` installs an application-owned `WebSocketUpgrader`.
 After the HTTP upgrade middleware, it receives the connection context, request
-parts, raw socket, and logical limits. No RPC is dispatched until it returns `UpgradedWebSocket`;
+parts, a socket with a write stall bound, and logical limits. No RPC is dispatched
+until it returns `UpgradedWebSocket`;
 an error drops the connection. The upgrader owns its handshake deadline and returns
 both a connection-scoped `Arc<Context>` and a `BoxWebSocket` message transport.
 RPC middleware reads that context; `request_context` creates owned handler context
 from it for each call. The connection's private server clone uses this factory,
 while HTTP response middleware retains its pre-handshake context. Context changes
-do not affect the original server's factory or another connection.
+do not affect the original server's factory or another connection. An upgrader's
+optional cancellation future ends admission or dispatch, including an in-progress write.
 
 `WebSocketTransport` retains text, binary and control-frame semantics. An adapter
 can authenticate or transform wire data without replacing RPC dispatch, stream
@@ -173,8 +175,12 @@ Applications must also bound upstream queues such as database subscriptions.
 `WebSocketOptions` bounds in-flight calls/buffered initiating responses, active
 streams, queued events per stream, inbound message/frame size, and stalled sends.
 Defaults are 64 in-flight calls, 64 streams, 16 queued events per stream plus its
-terminal slot, 1 MiB inbound logical messages, and a 15-second send deadline. Plain
-connections apply that same byte limit to raw messages/frames; an upgrader derives
+terminal slot, 1 MiB inbound logical messages, and a 15-second `send_timeout`.
+`RpcWebSocketUpgrade` applies `send_timeout` to the upgraded byte stream beneath
+WebSocket framing. The budget renews when that stream accepts bytes, including
+partial writes. Other HTTP/2 streams cannot extend the budget. It measures write
+acceptance, not delivery to the peer. Plain connections apply that same inbound
+byte limit to raw messages/frames; an upgrader derives
 the raw allowance for its wire format. The
 buffer limit counts serialized values, not bytes, and must fit Tokio's bounded
 channel capacity. These are resource limits, not authentication decisions. The message/frame byte limit is
@@ -186,7 +192,7 @@ HTTP upgrade bodies use the separate `HttpServer` request-body limit (1 MiB by d
 enforced before upgrade middleware runs. `with_max_request_body_size` configures that HTTP limit.
 
 A batch larger than the in-flight limit closes the connection with policy code 1008. Capacity rejection does not execute rejected calls. Receivers are polled
-fairly; a stalled network write ends the connection after its send deadline.
+fairly; a stalled network write ends the connection after `send_timeout`.
 
 HTTP middleware runs once during upgrade. Each RPC call clones that prepared
 middleware state and runs typed request middleware before dispatch. Per-call state mutations
