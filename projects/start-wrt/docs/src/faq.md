@@ -204,3 +204,5 @@ Check these in order, and watch the green light for a minute after each:
 This can happen when every DNS server you set in [WAN Settings](wan.md#dns) uses **Secure (DoH)**. A router without a clock battery loses track of time while it has no power, and it rejects a DNS server's certificate that was issued after the date its clock shows. Devices that use those DNS servers can't look up website names, but the router's own web interface still opens.
 
 To fix it, turn off **Secure (DoH)** for your servers under **DNS** in [WAN Settings](wan.md#dns), and save. Websites load again, and the router corrects its clock within about five minutes. Then turn **Secure (DoH)** back on and save.
+
+If websites still don't load with **Secure (DoH)** off, your DNS provider may only support DoH. Write down your servers, select **Get from ISP**, and save. After five minutes, set DNS back to **Custom** and enter your servers again.
