@@ -843,8 +843,10 @@ struct HeldUsbAdapter {
 // A physical port has a USB 2 side and a SuperSpeed side, and a port recorded by
 // one is found from the other once the kernel pairs them. An adapter whose own
 // side is unrecorded and unpaired is held off the network when a recorded port
-// may be the other side. The daemon looks at it again every second: it joins the
-// recorded port, or a new one, as soon as the kernel's pairing settles which.
+// with a profile other than Admin may be the other side. The daemon looks at it
+// again every second: it joins the recorded port, or a new one, as soon as the
+// kernel's pairing settles which, and a new one in Admin once every port it may
+// be in is in Admin.
 ```
 
 ### `ethernet.set`

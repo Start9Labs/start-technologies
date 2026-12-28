@@ -2387,7 +2387,10 @@ export class MockApiService extends ApiService {
         profile: { fullname: 'Guest', interface: 'guest', vlan_tag: 100 },
         trunk: false,
       },
-      usb_eth1: { profile: null, trunk: false },
+      usb_eth1: {
+        profile: { fullname: 'Smart Devices', interface: 'iot', vlan_tag: 101 },
+        trunk: false,
+      },
     },
     usb_ports: {
       usb_eth0: { present: true, active: true },
@@ -2431,12 +2434,22 @@ export class MockApiService extends ApiService {
     profile,
   }: RpcParamType<Api, 'ethernet.assign-usb-adapter'>): Promise<null> {
     await pauseFor(1000)
-    const { [adapter]: assigned, ...held } = this.mockEthernet.held_usb_adapters
-    if (!assigned) {
+    if (!this.mockEthernet.held_usb_adapters[adapter]) {
       throw new Error(`${adapter} is not waiting for a profile`)
     }
-    const port = 'usb_eth2'
     const { fullname } = profile
+    const port = this.connectUsbAdapter(adapter, fullname)
+    this.logActivity(
+      'ethernet',
+      'usb-adapter-assigned',
+      `Connected USB adapter ${adapter} as ${port} in the ${fullname} profile`,
+    )
+    return null
+  }
+
+  private connectUsbAdapter(adapter: string, fullname?: string | null) {
+    const { [adapter]: _, ...held } = this.mockEthernet.held_usb_adapters
+    const port = 'usb_eth2'
     this.mockEthernet = {
       ...this.mockEthernet,
       ports: {
@@ -2452,12 +2465,17 @@ export class MockApiService extends ApiService {
       },
       held_usb_adapters: held,
     }
-    this.logActivity(
-      'ethernet',
-      'usb-adapter-assigned',
-      `Connected USB adapter ${adapter} as ${port} in the ${fullname} profile`,
-    )
-    return null
+    return port
+  }
+
+  /** Connects the adapters whose possible ports are all in Admin. */
+  private releaseUsbAdapters() {
+    const { ports, held_usb_adapters } = this.mockEthernet
+    const inAdmin = (port: string) =>
+      (ports[port]?.profile?.interface ?? 'lan') === 'lan'
+    Object.entries(held_usb_adapters)
+      .filter(([, held]) => held.possible_ports.every(inAdmin))
+      .forEach(([adapter]) => this.connectUsbAdapter(adapter, 'Admin'))
   }
 
   async ethernetSet(params: EthernetSetConfig): Promise<EthernetSetResult> {
@@ -2494,6 +2512,7 @@ export class MockApiService extends ApiService {
       'updated',
       `Updated ethernet ports (${changedPorts})`,
     )
+    this.releaseUsbAdapters()
     return { leaving_profile: [] }
   }
 

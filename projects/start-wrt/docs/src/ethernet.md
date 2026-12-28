@@ -41,7 +41,7 @@ To remove a USB port from the list, unplug its adapter and click the trash icon 
 
 ### When an Adapter Needs a Profile
 
-On some PCs, the router can't always tell whether an adapter is plugged into a USB port that already has a profile. It then keeps the adapter off the network, and devices connected through it get no address, until you choose a profile. A banner at the top of every page says so, and [Activity](settings.md#activity) records it.
+On some PCs, the router can't always tell which USB port an adapter is plugged into. If a port it may be plugged into has a profile other than Admin, the router keeps the adapter off the network, and devices connected through it get no address, until you choose a profile. A banner at the top of every page says so, and [Activity](settings.md#activity) records it.
 
 1. Navigate to `Points of Entry > Ethernet`. The adapter is at the top of the port list, marked "Needs a profile", with the USB ports it may be plugged into.
 
@@ -49,7 +49,9 @@ On some PCs, the router can't always tell whether an adapter is plugged into a U
 
 The adapter connects within a few seconds, as a new USB port, and the router keeps that profile for the USB port it is plugged into. It may ask once more if you later replace a USB 3 adapter in that port with a USB 2 one, or the reverse.
 
-If the router recognizes the USB port before you choose, the adapter joins that port, or a new one in the Admin profile if the port was never used. The banner then goes away by itself, as it does when you unplug the adapter. Unplugging the adapter and plugging it back into the same port does not help the router recognize it. A USB port the adapter may be plugged into can't be removed from the list until you choose.
+If the router recognizes the USB port before you choose, the adapter joins that port, or a new one in the Admin profile if the port was never used. The banner then goes away by itself, as it does when you unplug the adapter. It also goes away if you assign Admin to every port the adapter may be plugged into: the adapter then joins Admin. Unplugging the adapter and plugging it back into the same port does not help the router recognize it. A USB port the adapter may be plugged into can't be removed from the list until you choose.
+
+If every port the adapter may be plugged into is in the Admin profile, the router doesn't ask. The adapter joins the Admin profile as a new USB port, so the list may show the same USB port twice. To give that port another profile, assign the profile to both entries.
 
 If the adapter is your only connection to the router, connect through another Ethernet port or Wi-Fi to choose its profile. Without either, log in as root with a keyboard and screen connected to the router, find the adapter's name under `held_usb_adapters`, and assign its profile, here Admin for `eth2`:
 

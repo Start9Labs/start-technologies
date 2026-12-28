@@ -67,7 +67,7 @@ Der physische Port: ein Ethernet-Port (z. B. eth0, eth1) oder ein USB-Port mit e
 
 **Nicht verbunden** kennzeichnet einen USB-Port, an dem kein Adapter angeschlossen ist. Entfernen Sie ihn mit der Papierkorb-Schaltfläche; er erscheint wieder im Admin-Profil, sobald erneut ein Adapter daran angeschlossen wird.
 
-**Profil erforderlich** kennzeichnet einen USB-Adapter, der möglicherweise an einem USB-Port steckt, der bereits ein Profil hat, wenn der Router es nicht erkennen kann. Er hat kein Netzwerk, bis Sie sein Sicherheitsprofil auswählen. Der Router behält dieses Profil dann für den USB-Port bei.
+**Profil erforderlich** kennzeichnet einen USB-Adapter, der möglicherweise an einem USB-Port mit einem anderen Profil als Admin steckt, wenn der Router es nicht erkennen kann. Er hat kein Netzwerk, bis Sie sein Sicherheitsprofil auswählen. Der Router behält dieses Profil dann für den USB-Port bei.
 
 ### Sicherheitsprofil
 

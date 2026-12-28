@@ -537,9 +537,19 @@ struct Registered {
     merged: Vec<String>,
 }
 
+/// The ports with a profile other than Admin. A port in no VLAN is in Admin.
+fn outside_admin(cfgs: &Configs) -> Result<BTreeSet<String>, Error> {
+    let admin = crate::profiles::admin_vlan(&cfgs["startwrt"]);
+    Ok(crate::ethernet::port_vlans(cfgs)?
+        .into_iter()
+        .filter(|(_, vlan)| *vlan != admin)
+        .map(|(port, _)| port)
+        .collect())
+}
+
 /// The port an adapter in this physical port takes: of several recorded for it, the latest
-/// whose profile the owner picked, else the oldest. A port outside the Admin VLAN, where a
-/// first-seen one joins, was picked.
+/// whose profile the owner picked, else the oldest. A port outside Admin, where a first-seen
+/// one joins, was picked.
 fn find_recorded(
     cfgs: &Configs,
     port: &PhysicalPort,
@@ -551,13 +561,10 @@ fn find_recorded(
     if same.is_empty() {
         return Ok(None);
     }
-    let vlans = crate::ethernet::port_vlans(cfgs)?;
-    let admin = crate::profiles::admin_vlan(&cfgs["startwrt"]);
+    let outside_admin = outside_admin(cfgs)?;
     let kept = same
         .iter()
-        .rposition(|(name, recorded)| {
-            recorded.chosen == Some(true) || vlans.get(name).is_some_and(|vlan| *vlan != admin)
-        })
+        .rposition(|(name, recorded)| recorded.chosen == Some(true) || outside_admin.contains(name))
         .unwrap_or(0);
     let (name, _) = same.remove(kept);
     Ok(Some((
@@ -566,17 +573,24 @@ fn find_recorded(
     )))
 }
 
-/// The recorded ports an adapter may be in, when none is known to be its own.
+/// The recorded ports an adapter may be in, when none is known to be its own and one is
+/// outside Admin.
 fn possible_ports(cfgs: &Configs, port: &PhysicalPort) -> Result<Vec<String>, Error> {
     let recorded = recorded_in_order(cfgs)?;
     if recorded.iter().any(|(_, r)| port.is_recorded_as(&r.path)) {
         return Ok(Vec::new());
     }
-    Ok(recorded
+    let possible: Vec<String> = recorded
         .into_iter()
         .filter(|(_, r)| port.may_be(&r.path))
         .map(|(name, _)| name)
-        .collect())
+        .collect();
+    let outside_admin = outside_admin(cfgs)?;
+    if possible.iter().any(|name| outside_admin.contains(name)) {
+        Ok(possible)
+    } else {
+        Ok(Vec::new())
+    }
 }
 
 /// Records `path` as the port's key, returning whether it changed.
@@ -645,7 +659,7 @@ fn join_config(
 
 /// Records the physical port and puts its port on the LAN bridge, in the Admin
 /// profile while VLAN filtering is on. `None` holds the adapter off the network: it may
-/// be in a recorded port.
+/// be in a recorded port with another profile.
 fn register_config(cfgs: &mut Configs, port: &PhysicalPort) -> Result<Option<Registered>, Error> {
     let lan = lan_bridge(cfgs)?;
     if !possible_ports(cfgs, port)?.is_empty() {
@@ -1720,6 +1734,210 @@ config profile 'guest'
                 "bus {bus} port {devpath}, {halves:x?}, saved {saved}"
             );
             assert!(registered.is_none_or(|r| r.first_seen));
+        }
+    }
+
+    /// Gives a port another profile, as a save on the Ethernet page does.
+    async fn move_to(dir: &Path, port: &str, vlan: u16) {
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir, &arena, &["network"]).await.unwrap();
+        for section in &mut cfgs["network"].sections {
+            let Some(mut bridge_vlan) = section.get_typed::<NetworkBridgeVlan>().unwrap() else {
+                continue;
+            };
+            bridge_vlan.ports.retain(|p| p.port != port);
+            if bridge_vlan.vlan == vlan {
+                bridge_vlan.ports.push(NetworkVlanPort {
+                    port: port.to_owned(),
+                    tagging: Some(NetworkVlanPortTagging::PRIMARY),
+                });
+            }
+            section.set(&bridge_vlan).unwrap();
+        }
+        dump_all(dir, cfgs).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_adapter_is_held_only_when_a_port_it_may_be_in_is_outside_admin() {
+        const NO_VLAN: u16 = 0;
+        for (admin, vlans, chosen, held) in [
+            (1, [1, 1], false, false),
+            (1, [1, 1], true, false),
+            (1, [20, 1], false, true),
+            (1, [1, 20], false, true),
+            (1, [1, 20], true, true),
+            (1, [NO_VLAN, NO_VLAN], false, false),
+            (1, [NO_VLAN, 20], false, true),
+            (30, [30, 30], false, false),
+            (30, [30, 1], false, true),
+        ] {
+            let context = format!("Admin {admin}, ports in {vlans:?}, chosen {chosen}");
+            let dir = tempfile::tempdir().unwrap();
+            let fx = unidentified_adapter(dir.path());
+            let mark = if chosen { "\toption chosen '1'\n" } else { "" };
+            configs(
+                dir.path(),
+                &network(&[
+                    ("eth0", admin),
+                    ("usb_eth0", vlans[0]),
+                    ("usb_eth1", vlans[1]),
+                ]),
+                &(PROFILES.replace("vlan_tag '1'", &format!("vlan_tag '{admin}'"))
+                    + &usb_ports(&[("usb_eth0", &format!("{KEY}:1.3"))])
+                    + mark
+                    + &usb_ports(&[("usb_eth1", &format!("{KEY}:1.4"))])),
+            );
+            let listed = held_at(&fx.sys(), dir.path()).await;
+            assert_eq!(any_held(&fx.sys(), dir.path()).await, held, "{context}");
+            let port = fx.sys().physical_port("eth2").unwrap();
+            let registered = super::register(dir.path(), &port).await.unwrap();
+            if held {
+                assert_eq!(
+                    listed["eth2"].possible_ports,
+                    ["usb_eth0", "usb_eth1"],
+                    "{context}"
+                );
+                assert_eq!(registered, None, "{context}");
+            } else {
+                assert!(listed.is_empty(), "{context}");
+                let registered = registered.expect(&context);
+                assert_eq!(registered.name, "usb_eth2", "{context}");
+                assert!(registered.first_seen, "{context}");
+                assert_eq!(
+                    vlan_of(dir.path(), "usb_eth2").await,
+                    Some(admin),
+                    "{context}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_adapter_is_not_held_on_a_flat_bridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let fx = unidentified_adapter(dir.path());
+        std::fs::write(
+            dir.path().join("network"),
+            FLAT.to_owned() + "\tlist ports 'usb_eth0'\n",
+        )
+        .unwrap();
+        assert!(!any_held(&fx.sys(), dir.path()).await);
+        let port = fx.sys().physical_port("eth2").unwrap();
+        assert_eq!(register(dir.path(), &port).await.unwrap().name, "usb_eth1");
+        let network = std::fs::read_to_string(dir.path().join("network")).unwrap();
+        assert!(!network.contains("bridge-vlan"), "{network}");
+    }
+
+    #[tokio::test]
+    async fn a_held_adapter_is_released_when_the_last_port_it_may_be_in_joins_admin() {
+        let dir = tempfile::tempdir().unwrap();
+        let fx = unidentified_adapter(dir.path());
+        configs(
+            dir.path(),
+            &network(&[("eth0", 1), ("usb_eth0", 20), ("usb_eth1", 30)]),
+            &(PROFILES.to_owned()
+                + &usb_ports(&[
+                    ("usb_eth0", &format!("{KEY}:1.3")),
+                    ("usb_eth1", &format!("{KEY}:1.4")),
+                ])),
+        );
+        assert!(handle(&fx.sys(), dir.path(), "eth2", false).await.unwrap());
+        move_to(dir.path(), "usb_eth1", 1).await;
+        assert!(handle(&fx.sys(), dir.path(), "eth2", true).await.unwrap());
+        assert!(remove(&fx.sys(), dir.path(), "usb_eth1", false)
+            .await
+            .is_err());
+
+        move_to(dir.path(), "usb_eth0", 1).await;
+        assert!(held_at(&fx.sys(), dir.path()).await.is_empty());
+        let err = assign(
+            TestContext(dir.path().to_owned()),
+            &fx.sys(),
+            "eth2",
+            &named("Guest"),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("not waiting"), "{err}");
+        let port = fx.sys().physical_port("eth2").unwrap();
+        assert_eq!(register(dir.path(), &port).await.unwrap().name, "usb_eth2");
+        assert_eq!(vlan_of(dir.path(), "usb_eth2").await, Some(1));
+        let startwrt = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
+        assert!(!startwrt.contains("chosen"), "{startwrt}");
+        remove(&fx.sys(), dir.path(), "usb_eth1", false)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn one_sockets_two_admin_ports_become_the_one_the_owner_moved() {
+        for (chosen, moved, kept, vlan) in [
+            (false, None, "usb_eth0", 1),
+            (false, Some("usb_eth0"), "usb_eth0", 20),
+            (false, Some("usb_eth1"), "usb_eth1", 20),
+            (true, None, "usb_eth0", 1),
+            (true, Some("usb_eth1"), "usb_eth1", 20),
+        ] {
+            let context = format!("chosen {chosen}, moved {moved:?}");
+            let fx = Fixture::new();
+            let (usb2, superspeed) = (
+                fx.host().join("usb2/2-0:1.0/usb2-port1"),
+                fx.host().join("usb3/3-0:1.0/usb3-port1"),
+            );
+            for port in [&usb2, &superspeed] {
+                std::fs::remove_file(port.join("peer")).unwrap();
+            }
+            fx.netdev("eth2", &fx.device("3", "1", 0), "");
+            let dir = tempfile::tempdir().unwrap();
+            let mark = if chosen { "\toption chosen '1'\n" } else { "" };
+            configs(
+                dir.path(),
+                &network(&[("eth0", 1), ("usb_eth0", 1)]),
+                &(PROFILES.to_owned() + &usb_ports(&[("usb_eth0", &format!("{KEY}:1"))]) + mark),
+            );
+            let port = fx.sys().physical_port("eth2").unwrap();
+            let registered = register(dir.path(), &port).await.unwrap();
+            assert_eq!(registered.name, "usb_eth1", "{context}");
+            if let Some(moved) = moved {
+                move_to(dir.path(), moved, 20).await;
+            }
+
+            fx.peer(&usb2, &superspeed);
+            let port = fx.sys().physical_port("eth2").unwrap();
+            let registered = register(dir.path(), &port).await.unwrap();
+            assert_eq!(registered.name, kept, "{context}");
+            assert_eq!(registered.merged.len(), 1, "{context}");
+            assert_eq!(
+                recorded_at(dir.path()).await,
+                BTreeMap::from([(kept.to_owned(), format!("{KEY}:1"))]),
+                "{context}"
+            );
+            assert_eq!(vlan_of(dir.path(), kept).await, Some(vlan), "{context}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_socket_paired_by_location_uses_the_admin_port_the_owner_moved() {
+        for (moved, name) in [
+            (None, "usb_eth0"),
+            (Some("usb_eth0"), "usb_eth0"),
+            (Some("usb_eth1"), "usb_eth1"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let fx = unidentified_adapter(dir.path());
+            move_to(dir.path(), "usb_eth0", 1).await;
+            let port = fx.sys().physical_port("eth2").unwrap();
+            assert_eq!(register(dir.path(), &port).await.unwrap().name, "usb_eth1");
+            if let Some(moved) = moved {
+                move_to(dir.path(), moved, 20).await;
+            }
+
+            fx.half("2", "1", &[0, 0, 0x80000001]);
+            fx.peer(&fx.port("2", "1", 3), &fx.port("3", "1", 1));
+            let port = fx.sys().physical_port("eth2").unwrap();
+            let registered = register(dir.path(), &port).await.unwrap();
+            assert_eq!(registered.name, name, "{moved:?}");
+            assert_eq!(recorded_at(dir.path()).await.len(), 2, "{moved:?}");
         }
     }
 
