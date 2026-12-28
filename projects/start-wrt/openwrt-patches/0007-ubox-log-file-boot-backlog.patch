@@ -12,7 +12,7 @@ backlog through a once-per-boot marker beside its pid file: a respawned
 follower resumes without writing the ring buffer a second time.
 
 Start9 downstream patch (start-technologies projects/start-wrt).
-Applies to: openwrt v25.12.6
+Applies to: openwrt v25.12.7
 
 --- a/package/system/ubox/files/log.init
 +++ b/package/system/ubox/files/log.init

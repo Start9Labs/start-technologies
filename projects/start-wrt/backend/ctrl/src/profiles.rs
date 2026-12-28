@@ -693,17 +693,36 @@ fn lan_forwarding_name(interface: &str, dest_zone: &str) -> String {
     owned_name(interface, &format!("to_{dest}"))
 }
 
+/// UCI section names share a namespace across types.
+fn named_section_index<'a, T: TypedSection<'a>>(
+    config: &uciedit::Config<'a>,
+    name: &str,
+) -> Result<Option<usize>, Error> {
+    let Some((index, section)) = config
+        .sections
+        .iter()
+        .enumerate()
+        .find(|(_, s)| s.name().as_deref() == Some(name))
+    else {
+        return Ok(None);
+    };
+    let ty = section.ty();
+    if !T::is_type(&ty) {
+        return Err(Error::new(
+            eyre!("UCI section {name:?} already exists with type {ty:?}"),
+            ErrorKind::Duplicate,
+        ));
+    }
+    Ok(Some(index))
+}
+
 pub(crate) fn upsert_named<'a, T: TypedSection<'a>>(
     config: &mut uciedit::Config<'a>,
     name: &str,
     value: &T,
 ) -> Result<(), Error> {
-    match config
-        .sections
-        .iter_mut()
-        .find(|s| T::is_type(&s.ty()) && s.name().as_deref() == Some(name))
-    {
-        Some(section) => section.set(value)?,
+    match named_section_index::<T>(config, name)? {
+        Some(index) => config.sections[index].set(value)?,
         None => config.append(value, Some(name))?,
     }
     Ok(())
@@ -725,7 +744,7 @@ fn reconcile_owned<'a, T: TypedSection<'a>>(
     let mut cursor = config.sections.iter().position(|s| owned(s) || wanted(s));
     config.sections.retain(|s| !owned(s) || wanted(s));
     for (name, value) in desired {
-        let found = config.sections.iter().position(|s| named(s, name));
+        let found = named_section_index::<T>(config, name)?;
         cursor = Some(match (found, cursor) {
             (Some(index), Some(cursor)) if index < cursor => {
                 let mut section = config.sections.remove(index);
@@ -1223,15 +1242,12 @@ fn delete_config(
         true
     });
 
-    // Remove policy routing entries for this profile
-    let route_name = format!("prt_{}", id.interface);
-    let local_route_name = format!("plr_{}", id.interface);
-    let rule_name = format!("prr_{}", id.interface);
+    // A reused VLAN table must not inherit the deleted profile's routing.
     cfgs["network"].sections.retain(|s| {
-        let n = s.name();
-        n.as_deref() != Some(route_name.as_str())
-            && n.as_deref() != Some(local_route_name.as_str())
-            && n.as_deref() != Some(rule_name.as_str())
+        s.name()
+            .as_deref()
+            .and_then(|name| profile_routing_interface(&s.ty(), name))
+            != Some(id.interface.as_str())
     });
 
     // Remove WireGuard WAN firewall rule (src: "wan", not caught by zone cleanup above)
@@ -2604,33 +2620,64 @@ pub fn rewrite_dhcp(
     Ok(())
 }
 
+const OUTBOUND_ROUTING_SECTIONS: [(&str, &str); 8] = [
+    (NetworkRoute::TY, "prt_"),
+    (NetworkRoute::TY, "prtb_"),
+    (NetworkRoute::TY, "plr_"),
+    (NetworkRule::TY, "prr_"),
+    (NetworkRoute6::TY, "prt6_"),
+    (NetworkRoute6::TY, "prt6b_"),
+    (NetworkRule6::TY, "prl6_"),
+    (NetworkRule6::TY, "prr6_"),
+];
+
+fn outbound_routing_interface<'name>(ty: &str, name: &'name str) -> Option<&'name str> {
+    OUTBOUND_ROUTING_SECTIONS
+        .into_iter()
+        .filter(|&(section_ty, _)| section_ty == ty)
+        .find_map(|(_, prefix)| name.strip_prefix(prefix))
+}
+
+/// Ownership requires a generated name paired with its UCI section type.
+fn profile_routing_interface<'name>(ty: &str, name: &'name str) -> Option<&'name str> {
+    outbound_routing_interface(ty, name)
+        .or_else(|| crate::vpn_server::peer_routing_interface(ty, name))
+}
+
+/// Removes generated policy routing whose owning profile no longer exists.
+/// Returns whether the network config changed.
+pub(crate) fn remove_orphaned_routing(cfgs: &mut Configs) -> Result<bool, Error> {
+    let mut profiles = BTreeSet::new();
+    for section in &cfgs["startwrt"].sections {
+        if let Some(profile) = section.get_typed::<UciProfile>()? {
+            profiles.insert(profile.interface);
+        }
+    }
+    let before = cfgs["network"].sections.len();
+    cfgs["network"].sections.retain(|s| {
+        s.name()
+            .as_deref()
+            .and_then(|name| profile_routing_interface(&s.ty(), name))
+            .map_or(true, |interface| profiles.contains(interface))
+    });
+    Ok(cfgs["network"].sections.len() != before)
+}
+
 pub(crate) fn rewrite_routing(
     _ctx: &impl CtrlContext,
     cfgs: &mut Configs,
     profile: &Profile,
 ) -> Result<(), Error> {
-    let route_name = format!("prt_{}", profile.id.interface);
-    let route_block_name = format!("prtb_{}", profile.id.interface);
-    let local_route_name = format!("plr_{}", profile.id.interface);
-    let rule_name = format!("prr_{}", profile.id.interface);
-    let route6_name = format!("prt6_{}", profile.id.interface);
-    let route6_block_name = format!("prt6b_{}", profile.id.interface);
-    let local6_rule_name = format!("prl6_{}", profile.id.interface);
-    let rule6_name = format!("prr6_{}", profile.id.interface);
-    let mark_rule_name = format!("dnat_mark_{}", profile.id.interface);
+    let interface = profile.id.interface.as_str();
+    let [route, block, local_route, rule, route6, block6, local6_rule, rule6] =
+        OUTBOUND_ROUTING_SECTIONS.map(|(_, prefix)| format!("{prefix}{interface}"));
+    let mark_rule_name = format!("dnat_mark_{interface}");
 
-    // 1. Remove old route/rule/mark for this profile (both v4 and v6 siblings,
-    //    incl. the kill-switch fallback routes)
     cfgs["network"].sections.retain(|s| {
-        let n = s.name();
-        n.as_deref() != Some(route_name.as_str())
-            && n.as_deref() != Some(route_block_name.as_str())
-            && n.as_deref() != Some(local_route_name.as_str())
-            && n.as_deref() != Some(rule_name.as_str())
-            && n.as_deref() != Some(route6_name.as_str())
-            && n.as_deref() != Some(route6_block_name.as_str())
-            && n.as_deref() != Some(local6_rule_name.as_str())
-            && n.as_deref() != Some(rule6_name.as_str())
+        s.name()
+            .as_deref()
+            .and_then(|name| outbound_routing_interface(&s.ty(), name))
+            != Some(interface)
     });
     cfgs["firewall"]
         .sections
@@ -2664,33 +2711,35 @@ pub(crate) fn rewrite_routing(
         table,
         vpn_has_v6,
         FailClosedDefaults {
-            route: &route_name,
-            block: &route_block_name,
-            route6: &route6_name,
-            block6: &route6_block_name,
+            route: &route,
+            block: &block,
+            route6: &route6,
+            block6: &block6,
         },
     )?;
 
     let octets = profile.gateway_ip.octets();
     let network_addr = format!("{}.{}.{}.0/24", octets[0], octets[1], octets[2]);
-    cfgs["network"].append(
+    upsert_named(
+        &mut cfgs["network"],
+        &local_route,
         &NetworkRoute {
             interface: profile.id.interface.clone(),
             target: network_addr.clone(),
             table: Some(table),
             ..Default::default()
         },
-        Some(&local_route_name),
     )?;
 
-    cfgs["network"].append(
+    upsert_named(
+        &mut cfgs["network"],
+        &rule,
         &NetworkRule {
             src: Some(network_addr),
             lookup: Some(table),
             priority: Some(VPN_ROUTING_PRIORITY),
             ..Default::default()
         },
-        Some(&rule_name),
     )?;
 
     // 5b. IPv6 policy routing. Installed for EVERY VPN-routed profile (mirrors
@@ -2716,7 +2765,9 @@ pub(crate) fn rewrite_routing(
     //     netifd matches `in: <logical_iface>` against logical interface names
     //     (iprule.c:194) and substitutes the kernel netdev at install time
     //     (iprule.c:134), so we pass the profile interface name directly.
-    cfgs["network"].append(
+    upsert_named(
+        &mut cfgs["network"],
+        &local6_rule,
         &NetworkRule6 {
             in_iface: Some(profile.id.interface.clone()),
             lookup: Some(254), // main
@@ -2724,16 +2775,16 @@ pub(crate) fn rewrite_routing(
             priority: Some(VPN_ROUTING_V6_LOCAL_PRIORITY),
             ..Default::default()
         },
-        Some(&local6_rule_name),
     )?;
-    cfgs["network"].append(
+    upsert_named(
+        &mut cfgs["network"],
+        &rule6,
         &NetworkRule6 {
             in_iface: Some(profile.id.interface.clone()),
             lookup: Some(table),
             priority: Some(VPN_ROUTING_PRIORITY),
             ..Default::default()
         },
-        Some(&rule6_name),
     )?;
 
     // 6. DNAT-return marking: replies to inbound port-forwarded connections must
@@ -2781,7 +2832,9 @@ pub(crate) fn append_fail_closed_defaults(
     carries_ipv6: bool,
     names: FailClosedDefaults,
 ) -> Result<(), Error> {
-    cfgs["network"].append(
+    upsert_named(
+        &mut cfgs["network"],
+        names.route,
         &NetworkRoute {
             interface: outbound.to_string(),
             target: "0.0.0.0/0".to_string(),
@@ -2789,9 +2842,10 @@ pub(crate) fn append_fail_closed_defaults(
             table: Some(table),
             ..Default::default()
         },
-        Some(names.route),
     )?;
-    cfgs["network"].append(
+    upsert_named(
+        &mut cfgs["network"],
+        names.block,
         &NetworkRoute {
             interface: "loopback".to_string(),
             target: "0.0.0.0/0".to_string(),
@@ -2800,10 +2854,11 @@ pub(crate) fn append_fail_closed_defaults(
             kind: Some("unreachable".to_string()),
             ..Default::default()
         },
-        Some(names.block),
     )?;
     if carries_ipv6 {
-        cfgs["network"].append(
+        upsert_named(
+            &mut cfgs["network"],
+            names.route6,
             &NetworkRoute6 {
                 interface: outbound.to_string(),
                 target: "::/0".to_string(),
@@ -2811,10 +2866,11 @@ pub(crate) fn append_fail_closed_defaults(
                 table: Some(table),
                 ..Default::default()
             },
-            Some(names.route6),
         )?;
     }
-    cfgs["network"].append(
+    upsert_named(
+        &mut cfgs["network"],
+        names.block6,
         &NetworkRoute6 {
             interface: "loopback".to_string(),
             target: "::/0".to_string(),
@@ -2823,7 +2879,6 @@ pub(crate) fn append_fail_closed_defaults(
             kind: Some("unreachable".to_string()),
             ..Default::default()
         },
-        Some(names.block6),
     )?;
     Ok(())
 }
@@ -6034,6 +6089,45 @@ config dhcp 'lan'
     }
 
     #[tokio::test]
+    async fn profile_save_preserves_network_config_on_a_routing_name_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        let network_path = dir.path().join("network");
+        let mut network = std::fs::read_to_string(&network_path).unwrap();
+        network.push_str(
+            "\nconfig interface 'prt_lan'\n\toption proto 'dhcp'\n\toption device 'eth2'\n",
+        );
+        std::fs::write(&network_path, &network).unwrap();
+        let mut profile: Profile<ProfileIdOpt> = get(
+            ctx.clone(),
+            ProfileIdOpt {
+                fullname: None,
+                interface: Some("lan".into()),
+                vlan_tag: None,
+            },
+        )
+        .await
+        .unwrap()
+        .into();
+        profile.outbound = "wg_test".into();
+
+        let error = set(
+            ctx,
+            DeserializeStdin(ProfileSetRequest {
+                profile,
+                force: false,
+            }),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Duplicate);
+        assert!(error.to_string().contains("prt_lan"));
+        assert_eq!(std::fs::read_to_string(network_path).unwrap(), network);
+    }
+
+    #[tokio::test]
     async fn test_set_config_preserves_admin_lan_prefix() {
         // The admin LAN's ip6assign prefix is owned by lan::ipv6_set (the LAN
         // IPv6 page). Editing the admin profile must not clobber it. Regression
@@ -6763,7 +6857,39 @@ config dhcp 'lan'
     async fn test_delete_profile_removes_routing() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = TestContext(dir.path().to_path_buf());
-        setup_configs(dir.path());
+        setup_configs_with_ipv6_vpn(dir.path());
+        let mut startwrt = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
+        startwrt.push_str(
+            "\n\
+config vpn_server 'wg_guest'
+\toption interface 'wg_guest'
+\toption profile_interface 'guest'
+\toption label 'Guest VPN'
+\toption listen_port '51820'
+\toption endpoint 'vpn.example.com'
+",
+        );
+        std::fs::write(dir.path().join("startwrt"), startwrt).unwrap();
+        let mut network = std::fs::read_to_string(dir.path().join("network")).unwrap();
+        network.push_str(
+            "\n\
+config interface 'wg_guest'
+\toption proto 'wireguard'
+\toption private_key 'aGkmAm6PEDDjyZx/Lwc8AfwlVWuJOaKB6E5Hp+JqgVc='
+\toption listen_port '51820'
+\tlist addresses '192.168.101.254/32'
+
+config wireguard_wg_guest 'wg_guest_0'
+\toption public_key 'aGkmAm6PEDDjyZx/Lwc8AfwlVWuJOaKB6E5Hp+JqgVc='
+\toption route_allowed_ips '1'
+\tlist allowed_ips '192.168.101.200/32'
+
+config interface 'prt_uplink'
+\toption proto 'dhcp'
+\toption device 'eth1'
+",
+        );
+        std::fs::write(dir.path().join("network"), network).unwrap();
 
         // Set guest outbound to VPN first
         let arena = Arena::new();
@@ -6782,7 +6908,7 @@ config dhcp 'lan'
                 vlan_tag: Some(101),
             },
             gateway_ip: Ipv4Addr::new(192, 168, 101, 1),
-            outbound: "wg_test".into(),
+            outbound: "wg_v6".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
             dns_override: Vec::new(),
@@ -6791,6 +6917,28 @@ config dhcp 'lan'
             owns_lan: false,
         };
         set_config(ctx.clone(), &mut cfgs, &profile).unwrap();
+        let routing = [
+            "prt_guest",
+            "prtb_guest",
+            "plr_guest",
+            "prr_guest",
+            "prt6_guest",
+            "prt6b_guest",
+            "prl6_guest",
+            "prr6_guest",
+            "vpr_guest_200",
+            "vsl6_guest",
+            "vsr6_guest",
+        ];
+        for name in routing {
+            assert!(
+                cfgs["network"]
+                    .sections
+                    .iter()
+                    .any(|s| s.name().as_deref() == Some(name)),
+                "precondition: {name} written for a VPN-routed profile"
+            );
+        }
         dump_all(ctx.uci_root(), cfgs).await.unwrap();
 
         // Now delete the guest profile
@@ -6814,21 +6962,118 @@ config dhcp 'lan'
         )
         .unwrap();
 
-        // Route and rule should be gone
-        assert!(
-            !cfgs2["network"]
-                .sections
-                .iter()
-                .any(|s| s.name().as_deref() == Some("prt_guest")),
-            "route should be removed on profile delete"
+        for name in routing {
+            assert!(
+                !cfgs2["network"]
+                    .sections
+                    .iter()
+                    .any(|s| s.name().as_deref() == Some(name)),
+                "{name} should be removed on profile delete"
+            );
+        }
+        assert!(cfgs2["network"]
+            .sections
+            .iter()
+            .any(|s| s.name().as_deref() == Some("prt_uplink")));
+    }
+
+    #[tokio::test]
+    async fn orphaned_routing_is_removed_and_live_routing_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("startwrt"),
+            "config profile 'guest'\n\toption fullname 'Guest'\n\toption interface 'guest'\n\toption vlan_tag '101'\n",
+        )
+        .unwrap();
+        let routing = |interface: &str| {
+            [
+                ("route", format!("prt_{interface}")),
+                ("route", format!("prtb_{interface}")),
+                ("route", format!("plr_{interface}")),
+                ("rule", format!("prr_{interface}")),
+                ("route6", format!("prt6_{interface}")),
+                ("route6", format!("prt6b_{interface}")),
+                ("rule6", format!("prl6_{interface}")),
+                ("rule6", format!("prr6_{interface}")),
+                ("route", format!("vpr_{interface}_200")),
+                ("rule6", format!("vsl6_{interface}")),
+                ("rule6", format!("vsr6_{interface}")),
+            ]
+        };
+        let mut network: String = routing("guest")
+            .into_iter()
+            .chain(routing("gone"))
+            .map(|(ty, name)| format!("config {ty} '{name}'\n\n"))
+            .collect();
+        network.push_str(
+            "\
+config interface 'prt_uplink'
+\toption proto 'dhcp'
+\toption device 'eth1'
+
+config interface 'vpr_uplink_200'
+\toption proto 'dhcp'
+\toption device 'eth2'
+
+config route 'vpr_uplink_backup'
+\toption interface 'prt_uplink'
+\toption target '192.0.2.0/24'
+
+config route 'pxr_gone_x'
+\toption interface 'guest'
+\toption target '192.168.101.0/24'
+\toption table '103'
+",
         );
-        assert!(
-            !cfgs2["network"]
-                .sections
-                .iter()
-                .any(|s| s.name().as_deref() == Some("prr_guest")),
-            "rule should be removed on profile delete"
+        std::fs::write(dir.path().join("network"), network).unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["startwrt", "network"])
+            .await
+            .unwrap();
+
+        assert!(remove_orphaned_routing(&mut cfgs).unwrap());
+        let left: Vec<String> = cfgs["network"]
+            .sections
+            .iter()
+            .filter_map(|s| s.name().map(|n| n.to_string()))
+            .collect();
+        let mut kept: Vec<_> = routing("guest").into_iter().map(|(_, name)| name).collect();
+        kept.extend(
+            [
+                "prt_uplink",
+                "vpr_uplink_200",
+                "vpr_uplink_backup",
+                "pxr_gone_x",
+            ]
+            .map(String::from),
         );
+        assert_eq!(left, kept);
+        assert!(!remove_orphaned_routing(&mut cfgs).unwrap());
+    }
+
+    #[tokio::test]
+    async fn orphaned_routing_keeps_an_unreadable_profiles_routing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("startwrt"),
+            "config profile 'guest'\n\toption interface 'guest'\n\toption vlan_tag '101'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("network"),
+            "config route 'prtb_guest'\n\toption interface 'loopback'\n\toption target '0.0.0.0/0'\n\toption table '101'\n\toption type 'unreachable'\n",
+        )
+        .unwrap();
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, &["startwrt", "network"])
+            .await
+            .unwrap();
+
+        assert!(remove_orphaned_routing(&mut cfgs).is_err());
+        assert!(cfgs["network"]
+            .sections
+            .iter()
+            .any(|s| s.name().as_deref() == Some("prtb_guest")));
     }
 
     #[tokio::test]
@@ -9554,6 +9799,35 @@ config forwarding
         let forwardings = forwardings(&cfgs);
         assert!(!forwardings.contains(&("lan".into(), "wan".into())));
         assert!(forwardings.contains(&("vlan_guest".into(), "wan".into())));
+    }
+
+    #[tokio::test]
+    async fn profile_save_rejects_a_firewall_name_held_by_another_section_type() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = TestContext(dir.path().to_path_buf());
+        setup_configs(dir.path());
+        append(
+            dir.path(),
+            "firewall",
+            "\nconfig redirect 'profile_guest_wan_reject'\n\toption name 'Mine'\n\toption src 'lan'\n\toption target 'DNAT'\n",
+        );
+        let arena = Arena::new();
+        let mut cfgs = parse_all(
+            ctx.uci_root(),
+            &arena,
+            &["startwrt", "network", "firewall", "dhcp"],
+        )
+        .await
+        .unwrap();
+
+        let error =
+            set_config(ctx.clone(), &mut cfgs, &whitelisted_guest(&["1.1.1.1/32"])).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Duplicate);
+        assert!(
+            error.to_string().contains("profile_guest_wan_reject"),
+            "{error}"
+        );
     }
 
     #[tokio::test]

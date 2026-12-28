@@ -8,7 +8,7 @@ under /var/etc, and nothing clears either. Link both into /tmp too, and
 create /tmp/etc at boot; procd creates /tmp/state.
 
 Start9 downstream patch (start-technologies projects/start-wrt).
-Applies to: openwrt v25.12.6
+Applies to: openwrt v25.12.7
 
 --- a/package/base-files/Makefile
 +++ b/package/base-files/Makefile
