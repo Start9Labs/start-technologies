@@ -10,10 +10,6 @@ Where the URL is an address of the service's own web UI, pass the same read to `
 
 To tell the user when the choice is unset or gone, list `primaryUrl.setupTask(severity, { reason })` after `actions` in `setupInit()`. The task clears itself once the stored URL is one of the interface's addresses again.
 
-For a service whose hostname is permanent and cannot change after initial setup (Synapse), use a critical task on install with `visibility: 'hidden'` instead, so it's a one-time choice.
+For a service whose hostname is permanent and cannot change after initial setup, such as a federated server's name, use a critical task on install with `visibility: 'hidden'` instead, so it's a one-time choice.
 
 **Reference:** [Interfaces](interfaces.md#choosing-a-primary-url) · [Actions](actions.md) · [Initialization](init.md) · [Tasks](tasks.md)
-
-## Examples
-
-See `startos/` in: [synapse](https://github.com/Start9Labs/synapse-startos) (permanent server name)
