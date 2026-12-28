@@ -201,6 +201,7 @@ struct HostName {
     name: String,
     ip: Ipv4Addr,
     profile: String,
+    serve_on_source: bool,
     /// Orders devices claiming one name: a name set on the device, then the
     /// later lease expiry.
     rank: (bool, u64),
@@ -363,6 +364,12 @@ struct NetSnapshot {
     odhcpd_hosts_dir: Option<PathBuf>,
     /// Profiles whose dnsmasq instance ignores the bogus-hostname list.
     unfiltered: BTreeSet<String>,
+}
+
+impl NetSnapshot {
+    fn reservations(&self, mac: &str) -> &[Ipv4Addr] {
+        self.reserved.get(mac).map(Vec::as_slice).unwrap_or_default()
+    }
 }
 
 pub struct DnsInject {
@@ -625,7 +632,7 @@ fn device_addrs(
     let on_profile = |ip: &Ipv4Addr| {
         profile_for(&snapshot.profiles, *ip).is_some_and(|p| p.interface == net.interface)
     };
-    let reserved = snapshot.reserved.get(mac).into_iter().flatten().copied();
+    let reserved = snapshot.reservations(mac).iter().copied();
     let leased = leases
         .iter()
         .filter(|l| l.mac.eq_ignore_ascii_case(mac))
@@ -1027,16 +1034,18 @@ fn dhcpv4_name_observations(
         .filter_map(|current| {
             let hostname = current.lease.sent_hostname();
             let (name, assigned) = servable_device_name(snapshot, &current.lease.mac, hostname)?;
-            let configured = assigned && hostname.is_some_and(|h| h.eq_ignore_ascii_case(name));
-            let hostname = hostname.map(str::to_owned);
+            let mut lease_name = LeaseName {
+                profile: current.profile.interface.clone(),
+                hostname: hostname.map(str::to_owned),
+                configured: false,
+            };
+            if assigned {
+                lease_name.mark_configured(name);
+            }
             Some(Observation {
                 mac: current.lease.mac.clone(),
-                hostname: hostname.clone(),
-                lease_name: Some(LeaseName {
-                    profile: current.profile.interface.clone(),
-                    hostname,
-                    configured,
-                }),
+                hostname: lease_name.hostname.clone(),
+                lease_name: Some(lease_name),
                 fingerprint: None,
             })
         })
@@ -1059,7 +1068,7 @@ fn unleased_addrs(
     assigned: bool,
     last: Option<&LeaseName>,
 ) -> Vec<Ipv4Addr> {
-    let reserved = snapshot.reserved.get(mac).map_or(&[][..], Vec::as_slice);
+    let reserved = snapshot.reservations(mac);
     let on_last = |p: &ProfileNet| last.is_some_and(|l| l.profile == p.interface);
     let bridge = bridges.get(mac).map(String::as_str).filter(|_| assigned);
     let learned_on = bridge.or_else(|| {
@@ -1186,6 +1195,8 @@ fn host_names(
                 name: name.to_ascii_lowercase(),
                 ip,
                 profile: p.interface.clone(),
+                serve_on_source: lease.is_some()
+                    || (assigned && snapshot.reservations(mac).contains(&ip)),
                 rank: (assigned, lease.map_or(0, |l| lease_rank(l.lease))),
             });
         }
@@ -1822,6 +1833,7 @@ fn profile_hosts_content(
 /// comes from one profile: `p` when its own devices hold it, else the best
 /// reachable device's over IPv4, else the first reachable one leasing it over
 /// DHCPv6. An IPv4 name `p`'s own leases carry is left to them.
+/// Inferred addresses stay out of addn-hosts on their profile's DHCP server.
 ///
 /// Invariant: another profile's device never takes, over either family, a name
 /// one of `p`'s own devices holds by lease, assignment, reservation or
@@ -1846,9 +1858,10 @@ fn profile_host_names<'a>(
             .get(profile)
             .is_some_and(|names| names.contains_key(name))
     };
+    let can_answer = |h: &HostName| h.profile != own || h.serve_on_source;
     let mut best: BTreeMap<&str, &HostName> = BTreeMap::new();
     for h in hosts.entries.iter().filter(|h| reaches(&h.profile)) {
-        let key = |h: &HostName| (h.profile == own, h.rank, h.ip);
+        let key = |h: &HostName| (h.profile == own, can_answer(h), h.rank, h.ip);
         best.entry(&h.name)
             .and_modify(|b| {
                 if key(h) > key(b) {
@@ -1888,7 +1901,7 @@ fn profile_host_names<'a>(
         } else {
             continue;
         };
-        if let Some(h) = v4.filter(|h| h.profile == owner && !leased(name)) {
+        if let Some(h) = v4.filter(|h| h.profile == owner && !leased(name) && can_answer(h)) {
             served.push((IpAddr::V4(h.ip), name));
         }
         if let Some(ips) = hosts.v6.get(owner).and_then(|names| names.get(name)) {
@@ -4187,23 +4200,56 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad
     }
 
     #[test]
-    fn after_a_reboot_a_device_resolves_where_the_router_sees_it() {
+    fn after_reboot_a_neighbor_address_is_shared_but_not_given_to_its_dhcp_server() {
         let (snapshot, reach, remembered) = reboot_fixture();
         assert_eq!(
             rendered_after_reboot(&snapshot, &reach, &remembered, &[]),
             ["", "", ""]
         );
         let mut seen = [neighbor(REBOOTED, [192, 168, 1, 60].into(), "br-lan.1")];
-        let rendered = rendered_after_reboot(&snapshot, &reach, &remembered, &seen);
-        assert_eq!(rendered[0], "192.168.1.60 nas.lan\n");
-        assert_eq!(rendered[1], "");
-        assert_eq!(rendered[2], "192.168.1.60 nas.lan\n");
+        assert_eq!(
+            rendered_after_reboot(&snapshot, &reach, &remembered, &seen),
+            ["", "", "192.168.1.60 nas.lan\n"]
+        );
 
         seen[0].state = "FAILED".into();
         assert_eq!(
             rendered_after_reboot(&snapshot, &reach, &remembered, &seen),
             ["", "", ""]
         );
+    }
+
+    #[test]
+    fn an_inferred_local_name_still_blocks_another_profiles_answer() {
+        let (mut snapshot, mut reach, _) = reboot_fixture();
+        reach.insert(("lan".into(), "vlan_guest".into()));
+        snapshot.named.insert(REBOOTED.into(), "nas".into());
+        let seen = [neighbor(REBOOTED, [192, 168, 1, 60].into(), "br-lan.1")];
+        let guest = [lease(
+            "dns_guest",
+            "CE:00:00:00:00:02",
+            [192, 168, 101, 60].into(),
+            "nas",
+            0,
+        )];
+        let render = |snapshot: &NetSnapshot| {
+            let hosts = host_names(
+                snapshot,
+                &profile_leases(snapshot, &guest),
+                &HashMap::new(),
+                &seen,
+                &Bridges::new(),
+            );
+            render_hosts(snapshot, &reach, &hosts)
+        };
+        assert_eq!(render(&snapshot), ["", "", "192.168.1.60 nas.lan\n"]);
+
+        let reserved = "CE:00:00:00:00:03";
+        snapshot.named.insert(reserved.into(), "nas".into());
+        snapshot
+            .reserved
+            .insert(reserved.into(), vec![[192, 168, 1, 50].into()]);
+        assert_eq!(render(&snapshot)[0], "192.168.1.50 nas.lan\n");
     }
 
     #[test]
