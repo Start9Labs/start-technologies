@@ -2454,25 +2454,19 @@ pub async fn heal_published_ports(uci_root: impl AsRef<std::path::Path>) -> Resu
     Ok(())
 }
 
-/// Apply firewall config changes.
-///
-/// `reload` renders the ruleset and hands it to a single `nft -f` transaction
-/// (`table` / `flush table` / `table {…}`), so the change lands atomically and a
-/// bad ruleset aborts leaving the old one live. `restart` instead runs `stop`
-/// — `nft delete table inet fw4` — and then `start`, as two separate
-/// invocations: in between, the router has no firewall and no NAT at all. Every
-/// published-port change used to open that window.
-///
-/// `fw4 start` accepts missing state without deleting live rules. The init
-/// script's `start` exits 0 even when it fails.
 pub(crate) fn reload_firewall() {
-    tokio::spawn(async {
-        if let Err(e) = reload_firewall_wait().await {
-            tracing::error!("failed to activate firewall changes: {e}");
-        }
-    });
+    tokio::spawn(reload_firewall_logged());
 }
 
+pub(crate) async fn reload_firewall_logged() -> bool {
+    reload_firewall_wait()
+        .await
+        .inspect_err(|e| tracing::error!("Failed to activate firewall changes: {e}"))
+        .is_ok()
+}
+
+/// Preserves live rules through a rejected nft transaction.
+/// fw4's status can reflect the includes pass rather than the transaction.
 pub(crate) async fn reload_firewall_wait() -> Result<(), Error> {
     match crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("reload"))
         .await
@@ -2481,6 +2475,7 @@ pub(crate) async fn reload_firewall_wait() -> Result<(), Error> {
         Ok(status) => tracing::warn!("firewall reload exited {status}; trying start"),
         Err(e) => tracing::warn!("could not reload firewall ({e}); trying start"),
     }
+    // The init script masks the start service's exit status.
     let status = crate::run_quiet_async(tokio::process::Command::new("fw4").arg("start")).await?;
     if status.success() {
         Ok(())

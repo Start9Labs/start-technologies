@@ -455,17 +455,8 @@ async fn retire_gateway(interface: &str, withdrawn: bool) -> Result<(), Error> {
     Ok(())
 }
 
-/// Logs a failure. The change it follows is saved, and a reissue's reply holds
-/// the only copy of the client's private key.
-async fn reload_gateway_guard() {
-    if let Err(e) = crate::published_ports::reload_firewall_wait().await {
-        tracing::error!("Firewall reload for the gateway guard failed: {e}");
-    }
-}
-
-/// Restart a WireGuard interface to apply peer changes.
-/// This is more reliable than network reload for WireGuard peer updates.
-async fn restart_wireguard_interface(interface_name: &str) -> Result<(), Error> {
+/// Explicitly brings up an enabled tunnel, overriding an earlier `ifdown`.
+pub(crate) async fn restart_wireguard_interface(interface_name: &str) -> Result<(), Error> {
     // ifdown may fail if interface isn't up yet — that's fine
     let _ =
         crate::run_quiet_async(tokio::process::Command::new("ifdown").arg(interface_name)).await;
@@ -1025,10 +1016,7 @@ fn lan_only_allowed_ips(
 }
 
 /// Returns a map of profile_interface -> peer_count for profiles that have VPN peers.
-pub(crate) fn profiles_with_vpn_peers(
-    cfgs: &Configs,
-    profile_interfaces: &[&str],
-) -> BTreeMap<String, usize> {
+fn profiles_with_vpn_peers(cfgs: &Configs, profile_interfaces: &[&str]) -> BTreeMap<String, usize> {
     let mut result = BTreeMap::new();
     for section in &cfgs["startwrt"].sections {
         let Ok(vpn_meta) = section.get::<UciVpnServer>() else {
@@ -1170,18 +1158,53 @@ pub(crate) async fn apply_proxy_arp_sysctl(device: &str, enable: bool) {
 }
 
 #[derive(Default)]
-pub(crate) struct RemovedVpnServers {
-    pub wg_ifaces: Vec<String>,
-    pub proxy_arp_devices: Vec<String>,
+#[must_use]
+pub(crate) struct VpnRenumbering {
+    retiring: BTreeSet<String>,
+    proxy_arp_devices: Vec<String>,
 }
 
-impl RemovedVpnServers {
-    /// Call before committing removal of the servers' guarded addresses.
-    pub async fn stop(&self) -> Result<(), Error> {
-        for wg in &self.wg_ifaces {
+impl VpnRenumbering {
+    /// Requires consent to remove servers with peers on affected profiles.
+    pub fn guard_peers(
+        &mut self,
+        cfgs: &mut Configs,
+        affected_interfaces: &[&str],
+        force: bool,
+    ) -> Result<(), Error> {
+        let peers = profiles_with_vpn_peers(cfgs, affected_interfaces);
+        if !force && !peers.is_empty() {
+            let total: usize = peers.values().sum();
+            let profiles: Vec<_> = peers.keys().cloned().collect();
+            return Err(Error::new(
+                eyre!("VPN peers would break: {total} peer(s) across profiles {profiles:?}"),
+                ErrorKind::VpnPeersWouldBreak,
+            ));
+        }
+        for iface in peers.keys() {
+            if let Some(device) = remove_vpn_server(cfgs, iface)? {
+                self.proxy_arp_devices.push(device);
+            }
+            self.retiring.insert(format!("wg_{iface}"));
+        }
+        Ok(())
+    }
+
+    /// Withdrawn gateways stay guarded until their devices release them.
+    pub async fn stop_before_commit(&self) -> Result<(), Error> {
+        for wg in &self.retiring {
             stop_inbound_vpn(wg).await?;
         }
         Ok(())
+    }
+
+    /// Stopped servers to bring back up after loading the new guard.
+    pub fn enabled_survivors(&self, cfgs: &Configs) -> Vec<String> {
+        self.retiring
+            .iter()
+            .filter(|wg| server_enabled(cfgs, wg))
+            .cloned()
+            .collect()
     }
 
     /// Call after reloading the bridge devices.
@@ -1192,42 +1215,11 @@ impl RemovedVpnServers {
     }
 }
 
-/// Check whether changing the IP/subnet of the given profile interfaces would
-/// break existing VPN peers. If `force` is false and peers exist, returns
-/// `VpnPeersWouldBreak`. If `force` is true, removes the affected VPN servers
-/// from the parsed configs (caller still needs to `dump_all`).
-pub(crate) fn guard_vpn_peers(
+/// Moves the peer subnets and returns the VPNs whose IPv4 gateways retire.
+pub(crate) fn move_peer_subnets(
     cfgs: &mut Configs,
-    affected_interfaces: &[&str],
-    force: bool,
-) -> Result<RemovedVpnServers, Error> {
-    let peers = profiles_with_vpn_peers(cfgs, affected_interfaces);
-    if peers.is_empty() {
-        return Ok(RemovedVpnServers::default());
-    }
-
-    let total: usize = peers.values().sum();
-    if !force {
-        let profiles: Vec<_> = peers.keys().cloned().collect();
-        return Err(Error::new(
-            eyre!("VPN peers would break: {total} peer(s) across profiles {profiles:?}"),
-            ErrorKind::VpnPeersWouldBreak,
-        ));
-    }
-
-    let mut removed = RemovedVpnServers::default();
-    for iface in peers.keys() {
-        if let Some(device) = remove_vpn_server(cfgs, iface)? {
-            removed.proxy_arp_devices.push(device);
-        }
-        removed.wg_ifaces.push(format!("wg_{}", iface));
-    }
-    Ok(removed)
-}
-
-/// Moves every peer subnet into a new LAN block, keeping its third octet, with
-/// the server addresses and routes derived from it.
-pub(crate) fn move_peer_subnets(cfgs: &mut Configs, block: [u8; 2]) -> Result<(), Error> {
+    block: [u8; 2],
+) -> Result<VpnRenumbering, Error> {
     let mut moved = Vec::new();
     for section in &mut cfgs["startwrt"].sections {
         let Ok(mut meta) = section.get::<UciVpnServer>() else {
@@ -1243,14 +1235,17 @@ pub(crate) fn move_peer_subnets(cfgs: &mut Configs, block: [u8; 2]) -> Result<()
             moved.push((meta.interface.clone(), meta.profile_interface.clone()));
         }
     }
+    let mut renumbering = VpnRenumbering::default();
     for (wg_interface_name, profile_interface) in &moved {
-        sync_server_addresses(cfgs, wg_interface_name)?;
+        if sync_server_addresses(cfgs, wg_interface_name)? {
+            renumbering.retiring.insert(wg_interface_name.clone());
+        }
         sync_peer_policy_routes(cfgs, profile_interface)?;
     }
     if !moved.is_empty() {
         sync_vpn_peer_cross_routes(cfgs)?;
     }
-    Ok(())
+    Ok(renumbering)
 }
 
 /// Each server's peer subnet and the profile it serves.
@@ -1751,7 +1746,7 @@ pub async fn peer_delete(_ctx: ServerContext, args: PeerDeleteArgs) -> Result<()
                     restart_wireguard_interface(&wg_interface_name).await?;
                 }
                 if guard_changed {
-                    reload_gateway_guard().await;
+                    crate::published_ports::reload_firewall_logged().await;
                 }
                 if let Some(device) = &device {
                     apply_proxy_arp_sysctl(device, proxy_arp).await;
@@ -2129,6 +2124,7 @@ struct PlacedPeer {
 }
 
 impl PlacedPeer {
+    /// A firewall reload failure must not discard the saved client's private key.
     async fn activate(&self, wg_interface_name: &str) -> Result<(), Error> {
         let guard_changed = crate::gateway_guard::sync_logged("/etc/config").await;
         if self.server_enabled {
@@ -2138,7 +2134,7 @@ impl PlacedPeer {
             reload_system().await?;
             crate::dns_inject::permission_changed();
         } else if guard_changed {
-            reload_gateway_guard().await;
+            crate::published_ports::reload_firewall_logged().await;
         }
         Ok(())
     }
@@ -4340,7 +4336,7 @@ config dhcp 'guest'
     }
 
     #[tokio::test]
-    async fn block_changes_move_peer_subnets() {
+    async fn block_changes_retire_gateways_even_without_peers() {
         let dir = tempfile::tempdir().unwrap();
         setup_base_configs(dir.path());
         append_to(
@@ -4348,21 +4344,35 @@ config dhcp 'guest'
             "startwrt",
             "config vpn_server 'wg_guest'\n\toption interface 'wg_guest'\n\toption profile_interface 'guest'\n\
              \toption label 'Guest VPN'\n\toption listen_port '51820'\n\toption endpoint 'vpn.example.com'\n\
-             \toption peer_subnet '192.168.255.0/24'\n",
+             \toption peer_subnet '192.168.255.0/24'\n\
+             config vpn_server 'wg_lan'\n\toption interface 'wg_lan'\n\toption profile_interface 'lan'\n\
+             \toption label 'Admin VPN'\n\toption listen_port '51821'\n\toption endpoint 'vpn.example.com'\n\
+             \toption peer_subnet '192.168.254.0/24'\n",
         );
         append_to(
             dir.path(),
             "network",
             &format!(
                 "config interface 'wg_guest'\n\toption proto 'wireguard'\n\toption private_key '{}'\n\
-                 \tlist addresses '192.168.255.1/24'\n",
-                gen_key()
+                 \toption listen_port '51820'\n\tlist addresses '192.168.255.1/24'\n\
+                 config interface 'wg_lan'\n\toption proto 'wireguard'\n\toption private_key '{}'\n\
+                 \toption auto '0'\n\tlist addresses '192.168.254.1/24'\n",
+                gen_key(),
+                gen_key(),
             ),
         );
         let arena = Arena::new();
         let mut cfgs = parse_all(dir.path(), &arena, ALL_CONFIGS).await.unwrap();
 
-        move_peer_subnets(&mut cfgs, [10, 42]).unwrap();
+        let mut renumbering = move_peer_subnets(&mut cfgs, [10, 42]).unwrap();
+        renumbering
+            .guard_peers(&mut cfgs, &["guest", "lan"], false)
+            .unwrap();
+        assert_eq!(
+            renumbering.retiring,
+            BTreeSet::from(["wg_guest".to_string(), "wg_lan".to_string()])
+        );
+        assert_eq!(renumbering.enabled_survivors(&cfgs), ["wg_guest"]);
         assert_eq!(
             peer_subnet_of(&cfgs, "wg_guest"),
             Some(Ipv4Addr::new(10, 42, 255, 0))
@@ -5119,9 +5129,13 @@ config zone
         let mut cfgs = parse_all(dir, &arena, &["network", "startwrt", "firewall", "dhcp"])
             .await
             .unwrap();
-        guard_vpn_peers(&mut cfgs, &[profile_interface], true)
-            .unwrap()
-            .proxy_arp_devices
+        let mut renumbering = VpnRenumbering::default();
+        renumbering
+            .guard_peers(&mut cfgs, &[profile_interface], true)
+            .unwrap();
+        assert!(renumbering.retiring.contains(&format!("wg_{profile_interface}")));
+        assert!(renumbering.enabled_survivors(&cfgs).is_empty());
+        renumbering.proxy_arp_devices
     }
 
     #[tokio::test]
