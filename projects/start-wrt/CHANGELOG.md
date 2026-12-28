@@ -5,6 +5,40 @@ All notable changes to StartWRT are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0]
+
+### Added
+
+- StartWRT can be installed as a package on 64-bit ARM and x86 routers running OpenWrt 25.12 or newer (experimental). It takes over the router only once you confirm, either on a setup screen at `http://router.lan/` that lists what it would change and asks you to review again if those settings change, or with `startwrt-cli adopt`. See [Installing on Your Own OpenWrt Router](https://docs.start9.com/start-wrt/installing-openwrt.html).
+
+### Fixed
+
+- The Activity log records that Wi-Fi radios were turned on for the first admin password only once that change is saved, not when the router refuses it.
+
+- Fixed a race that could silently drop one of two concurrent settings changes.
+
+- Refuse a second firmware update while one is already in progress, instead of letting both download into the same image file the router is about to install.
+- Fail a firmware download whose mirror stops sending for a minute, instead of leaving the update screen waiting forever.
+
+- Deleting a Security Profile that routes through a VPN now removes all of its routes. A profile created afterward could otherwise send its IPv6 traffic through the deleted profile's VPN. Updating removes the routes earlier deletions left behind.
+- StartWRT leaves your existing network settings intact and reports an error if a VPN route needs a name already used by an unrelated setting.
+
+- Saving Settings > General no longer records a Remote Access change in Activity or reloads the firewall unless Remote Access changed.
+
+- On iPhone and iPad, tapping a text field keeps the page at its size.
+
+- Fixed Devices showing a device that talks to the router only over IPv6 on a Security Profile it had left, with its permissions shown as off while they were still granted. Published ports place such a device on its current profile too.
+
+- Ethernet and Wi-Fi previews (`ethernet.set` or `wifi.set` with `preview`) now use the same validation as saving, so they no longer report invalid changes as valid.
+
+- Fixed the web UI disconnecting over slow connections whenever one large message took more than 15 seconds to send. A connection is now dropped only when it stops making progress for 15 seconds.
+
+- Fixed the Devices page showing a Wi-Fi device on a non-default Security Profile as online over Ethernet for up to five minutes after it disconnected, and showing the wrong band just after a device switched bands.
+
+### Security
+
+- Updated the OpenWrt base to 25.12.7. It fixes a critical vulnerability in uhttpd, the web server behind LuCI, that let anyone who could reach the router's web interface run commands as root without logging in, and a critical vulnerability in Dynamic DNS updates. It also carries security fixes for dnsmasq, odhcpd, Dropbear, BusyBox, hostapd, procd, Mbed TLS, OpenSSL and musl, and updates SmartDNS to 48.5.
+
 ## [1.5.1]
 
 ### Added
