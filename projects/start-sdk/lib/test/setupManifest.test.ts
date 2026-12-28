@@ -43,7 +43,7 @@ function manifest(emulateMissing?: boolean) {
   })
 }
 
-test('defaults to the binding transport enforcement compatibility floor', () => {
+test('defaults to the oldest StartOS that supports binding IDs', () => {
   expect(
     buildManifest({
       versionGraph: versions,
@@ -51,7 +51,7 @@ test('defaults to the binding transport enforcement compatibility floor', () => 
       dependencies: Dependencies.of(),
       i18n,
     }).osVersion,
-  ).toBe('0.4.3')
+  ).toBe('0.4.4')
 })
 
 test('pre-download alert is included in the built manifest', () => {
@@ -138,7 +138,7 @@ test('shared-volume capability defaults to false and preserves explicit opt-in',
     i18n,
   })
   expect(built.sharedVolumes).toBe(true)
-  expect(built.osVersion).toBe('0.4.3')
+  expect(built.osVersion).toBe('0.4.4')
 })
 
 test('an explicit compatibility override cannot understate shared-volume support', () => {

@@ -1,7 +1,13 @@
 import { Effects } from '../Effects'
 import { HostId, PackageId } from '../osBindings'
 import { deepEqual } from './deepEqual'
-import { fillHost, filledAddress, FilledHost } from './filledAddress'
+import {
+  BindIdRef,
+  fillHost,
+  filledAddress,
+  FilledHost,
+  resolveBindId,
+} from './filledAddress'
 import { MappedWatchable, Watchable } from './Watchable'
 
 export class GetHostInfo<Mapped = FilledHost | null> extends MappedWatchable<
@@ -104,6 +110,8 @@ export function getHost<Mapped>(
  * Works for a binding with no exported interface, so it also resolves
  * bridge-only ports such as tor's SOCKS proxy.
  *
+ * @param opts.bindId - The ID the dependency bound the port as: its internal
+ * port, unless the dependency named the binding.
  * @param opts.ssl - Required for a binding that publishes both a plaintext and
  * a TLS address (`protocol: 'http'`/`'ws'`, or `secure: null` with `addSsl`).
  * The filter is a no-op when omitted, so the lookup takes whichever leg sorts
@@ -125,22 +133,21 @@ export class GetBridgeAddress<
     readonly opts: {
       hostId: HostId
       packageId?: PackageId
-      internalPort: number
       ssl?: boolean
       fallbackPort?: number
-    },
+    } & BindIdRef,
   ) {
     super(effects)
   }
 
   protected async fetch(callback?: () => void): Promise<A> {
-    const { hostId, packageId, internalPort, ssl, fallbackPort } = this.opts
+    const { hostId, packageId, ssl, fallbackPort } = this.opts
     const host = await this.effects.getHostInfo({ hostId, packageId, callback })
     const addr =
       host &&
       filledAddress(host, {
         hostId,
-        internalPort,
+        bindId: resolveBindId(this.opts),
         username: null,
         scheme: null,
         sslScheme: null,
@@ -161,30 +168,27 @@ export function getBridgeAddress(
   opts: {
     hostId: HostId
     packageId?: PackageId
-    internalPort: number
     ssl?: boolean
     fallbackPort: number
-  },
+  } & BindIdRef,
 ): GetBridgeAddress<string>
 export function getBridgeAddress(
   effects: Effects,
   opts: {
     hostId: HostId
     packageId?: PackageId
-    internalPort: number
     ssl?: boolean
     fallbackPort?: undefined
-  },
+  } & BindIdRef,
 ): GetBridgeAddress<string | null>
 export function getBridgeAddress(
   effects: Effects,
   opts: {
     hostId: HostId
     packageId?: PackageId
-    internalPort: number
     ssl?: boolean
     fallbackPort?: number
-  },
+  } & BindIdRef,
 ): GetBridgeAddress<string> | GetBridgeAddress<string | null> {
   return new GetBridgeAddress(effects, opts)
 }

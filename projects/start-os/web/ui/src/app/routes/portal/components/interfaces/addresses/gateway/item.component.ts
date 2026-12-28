@@ -343,7 +343,7 @@ export class GatewayItemComponent {
     await this.tasks.run(async () => {
       if (this.packageId()) {
         await this.api.rpc.package.host.binding.setGuaWan({
-          internalPort: iface.addressInfo.internalPort,
+          bindId: iface.addressInfo.bindId,
           address: addr.hostnameInfo,
           wan,
           package: this.packageId(),
@@ -351,7 +351,7 @@ export class GatewayItemComponent {
         })
       } else {
         await this.api.rpc.server.host.binding.setGuaWan({
-          internalPort: 80,
+          bindId: 80,
           address: addr.hostnameInfo,
           wan,
         })

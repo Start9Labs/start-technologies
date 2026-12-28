@@ -495,6 +495,7 @@ export const mockPatchData: DataModel = {
         bindings: {
           80: {
             enabled: true,
+            internalPort: 80,
             net: {
               assignedPort: null,
               assignedSslPort: 443,
@@ -1083,6 +1084,7 @@ export const mockPatchData: DataModel = {
           bindings: {
             80: {
               enabled: true,
+              internalPort: 80,
               net: {
                 assignedPort: 42080,
                 assignedSslPort: 42443,
@@ -1215,7 +1217,7 @@ export const mockPatchData: DataModel = {
                   addressInfo: {
                     username: null,
                     hostId: 'abcdefg',
-                    internalPort: 80,
+                    bindId: '80',
                     scheme: 'http',
                     sslScheme: 'https',
                     suffix: '',
@@ -1232,7 +1234,7 @@ export const mockPatchData: DataModel = {
                   addressInfo: {
                     username: null,
                     hostId: 'abcdefg',
-                    internalPort: 80,
+                    bindId: '80',
                     scheme: 'lndconnect',
                     sslScheme: 'lndconnect',
                     suffix: Mock.UNENCODABLE_QUERY,
@@ -1248,7 +1250,7 @@ export const mockPatchData: DataModel = {
                   addressInfo: {
                     username: null,
                     hostId: 'abcdefg',
-                    internalPort: 80,
+                    bindId: '80',
                     scheme: 'http',
                     sslScheme: 'https',
                     suffix: '/admin',
@@ -1362,6 +1364,7 @@ export const mockPatchData: DataModel = {
           bindings: {
             8332: {
               enabled: true,
+              internalPort: 8332,
               net: {
                 assignedPort: 48332,
                 assignedSslPort: null,
@@ -1424,7 +1427,7 @@ export const mockPatchData: DataModel = {
                   addressInfo: {
                     username: 'rpcuser',
                     hostId: 'bcdefgh',
-                    internalPort: 8332,
+                    bindId: '8332',
                     scheme: 'http',
                     sslScheme: 'https',
                     suffix: '',
@@ -1442,6 +1445,7 @@ export const mockPatchData: DataModel = {
           bindings: {
             8333: {
               enabled: true,
+              internalPort: 8333,
               net: {
                 assignedPort: 48333,
                 assignedSslPort: null,
@@ -1472,7 +1476,7 @@ export const mockPatchData: DataModel = {
                   addressInfo: {
                     username: null,
                     hostId: 'cdefghi',
-                    internalPort: 8333,
+                    bindId: '8333',
                     scheme: 'bitcoin',
                     sslScheme: null,
                     suffix: '',

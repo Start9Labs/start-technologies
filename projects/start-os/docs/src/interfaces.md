@@ -78,11 +78,11 @@ Use HTTPS and [trust your server's Root CA](trust-ca.md) whenever the client sup
 > [!WARNING]
 > Devices on that network — or on private networks routed to it over IPv4 — can read and alter this traffic, including passwords. The `--allow-insecure` flag accepts that risk for the selected address and any private IPs or domains inseparable from it on the same port.
 
-[SSH](ssh.md) into your server and list the host's bindings to find its internal port and available addresses:
+[SSH](ssh.md) into your server and list the host's bindings to find its ID and available addresses:
 
 ```bash
 start-cli package host <PACKAGE> binding <HOST> list --format json
-start-cli package host <PACKAGE> binding <HOST> set-address-enabled <INTERNAL_PORT> \
+start-cli package host <PACKAGE> binding <HOST> set-address-enabled <BIND_ID> \
   --address '<PRIVATE_ADDRESS>:<PORT>' --allow-insecure
 ```
 

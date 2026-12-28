@@ -18,6 +18,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use crate::BindingId;
 use crate::auth::{AuthKeys, LoginContext};
 use crate::context::{CliContext, RpcContext};
 use crate::middleware::auth::DbContext;
@@ -236,7 +237,7 @@ impl SignatureAuthContext for RpcContext {
             .into_network()
             .into_host()
             .into_bindings()
-            .into_idx(&80)
+            .into_idx(&BindingId::from(80))
             .map(|b| b.de())
             .transpose();
         std::iter::once(
@@ -1023,7 +1024,8 @@ mod tests {
             address_info: AddressInfo {
                 username: None,
                 host_id: crate::HostId::admin(),
-                internal_port: 80,
+                bind_id: 80.into(),
+                internal_port: None,
                 scheme: Some("http".into()),
                 ssl_scheme: Some("https".into()),
                 suffix: String::new(),
@@ -1033,6 +1035,7 @@ mod tests {
         };
         BindInfo {
             enabled: true,
+            internal_port: 80,
             options: BindOptions {
                 transport: Default::default(),
                 preferred_external_port: 80,

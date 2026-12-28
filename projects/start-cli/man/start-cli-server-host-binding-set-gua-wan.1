@@ -4,7 +4,7 @@
 .SH NAME
 start\-cli\-server\-host\-binding\-set\-gua\-wan \- Expose an IPv6 global\-unicast address to the WAN (or revert it to LAN\-only) for a binding
 .SH SYNOPSIS
-\fBstart\-cli server host binding set\-gua\-wan\fR <\fB\-\-address\fR> [\fB\-\-wan\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIINTERNAL_PORT\fR>
+\fBstart\-cli server host binding set\-gua\-wan\fR <\fB\-\-address\fR> [\fB\-\-wan\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIBIND_ID\fR>
 .SH DESCRIPTION
 Expose an IPv6 global\-unicast address to the WAN (or revert it to LAN\-only) for a binding
 .SH OPTIONS
@@ -18,5 +18,5 @@ Expose the IPv6 GUA to the WAN (false = LAN\-only)
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .TP
-<\fIINTERNAL_PORT\fR>
-Internal port number
+<\fIBIND_ID\fR>
+Binding ID: the internal port unless the service chose a name, or a port range\*(Aqs first internal port

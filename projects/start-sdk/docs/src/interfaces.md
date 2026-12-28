@@ -6,7 +6,7 @@
 
 Your package declares _what_ it exposes. The **user** decides _where_ it is reachable. An interface is bound to the server's [gateways](/start-os/gateways.html), and the user enables or disables each resulting address individually from the service's **Interfaces** tab. LAN addresses (the `.local` hostname, the LAN IP) are enabled by default; public IPv4 addresses are **off** by default. A LAN IP the user has not switched follows the `.local` hostname, and on an interface served without TLS `.local` is on while one of its LAN IPs is, so switching it off switches them off. A filled address lists every address the user has enabled, the `.local` hostname included while the server has no LAN IP for it to resolve to.
 
-**A public domain belongs to the host, but is enabled per binding.** The user adds it naming one internal port, and its addresses — the plain one and, where the binding has `addSsl`, the TLS one — are enabled on **that** binding straight away. Every other binding on the same `MultiHost` also gains the domain, but **off by default**, to be switched on individually like any other address. So a host that binds two ports needs the domain enabled twice, and a package that starts binding a second port later does not inherit the user's earlier choice for it.
+**A public domain belongs to the host, but is enabled per binding.** The user adds it naming one binding, and its addresses — the plain one and, where the binding has `addSsl`, the TLS one — are enabled on **that** binding straight away. Every other binding on the same `MultiHost` also gains the domain, but **off by default**, to be switched on individually like any other address. So a host that binds two ports needs the domain enabled twice, and a package that starts binding a second port later does not inherit the user's earlier choice for it.
 
 Two consequences worth internalizing before you write any interface code:
 
@@ -213,10 +213,13 @@ The handler then re-runs when the new value lands, updating the interface in pla
 
 ## bindPort Options
 
+The first argument of `bindPort` is the binding's **ID** within its host. Pass the internal port unless that port can change; to bind one that can, see [Listening on the Port You Advertise](#listening-on-the-port-you-advertise).
+
 | Option                          | Type                                                                       | Description                                                                                                                                                                                                                                                                                                  |
 | ------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `protocol`                      | `'http'` \| `'https'` \| `'ws'` \| `'wss'` \| `'ssh'` \| `'dns'` \| `null` | Protocol defaults and URL scheme. Use `null` to configure the binding explicitly.                                                                                                                                                                                                                            |
 | `transport`                     | `'tcp'` \| `'udp'` \| `('tcp' \| 'udp')[]`                                 | A non-empty protocol set. A string selects one protocol; arrays are sorted and deduplicated when stored. HTTP/HTTPS, WS/WSS, and SSH default to `['tcp']`; DNS and `protocol: null` default to `['tcp', 'udp']`. Explicit selections override defaults. HTTP proxy and TLS listeners require TCP in the set. |
+| `internalPort`                  | `number`                                                                   | The port the service listens on. Defaults to the ID when that is a number; required when it is a name.                                                                                                                                                                                                       |
 | `preferredExternalPort`         | `number`                                                                   | The preferred external port for the original protocol.                                                                                                                                                                                                                                                       |
 | `addSsl`                        | `object` \| `null`                                                         | TLS termination options, independent of HTTP proxying. HTTP-family protocols add TLS by default; `null` skips the wrapper.                                                                                                                                                                                   |
 | `addSsl.alpn`                   | `string[]` \| `null`                                                       | The ALPN protocols StartOS answers a client with, from those it asked for. `null` answers with whatever it asked for. Defaults to `['http/1.1']` for `http`/`ws`, otherwise `null`.                                                                                                                          |
@@ -237,6 +240,30 @@ Both HTTP-proxied legs connect to the container from StartOS, rather than preser
 The HTTP proxy strips client-supplied `X-Forwarded-*`, `Forwarded`, `X-Real-IP`, `True-Client-IP` and `CF-Connecting-IP` values even when header generation is disabled. TLS legs generate `X-Forwarded-Proto: https`; plaintext legs strip that header and generate no replacement. Treat a missing header as plaintext rather than trusting a client-provided scheme.
 
 An `addSsl` binding on any port can carry a Let's Encrypt certificate — issuance is per name, not per port. The user's side of that is one extra requirement: Let's Encrypt validates on port `443` whatever port you bind, so StartOS asks their gateway to route `443` for the domain as well. On a gateway that cannot do it automatically they forward `443` by hand. Worth a line in your instructions for an interface on a non-standard port that users will reach from software validating against public roots — an Electrum client, say.
+
+## Listening on the Port You Advertise
+
+StartOS assigns the external port: `preferredExternalPort` is a request, and another service may already hold it. Some software can only advertise the port it listens on, so its internal port has to follow the assignment. Give that binding a name instead of a port number, and pass the assigned port back as `internalPort`:
+
+```typescript
+// startos/utils.ts
+export const peerPort = (effects: T.Effects) => sdk.host.getOwn(effects, 'peer', host => host?.bindings['peer']?.net.assignedPort ?? 8333)
+```
+
+```typescript
+// startos/interfaces.ts
+const origin = await sdk.MultiHost.of(effects, 'peer').bindPort('peer', {
+  protocol: null,
+  internalPort: await peerPort(effects).const(),
+  preferredExternalPort: 8333,
+  addSsl: null,
+  secure: { ssl: false },
+})
+```
+
+The first pass binds `8333`. If StartOS assigns another port, `.const()` runs the pass again and the binding forwards to that port. Read `peerPort(effects).const()` in `main.ts` too, and configure the daemon to listen on it. An operator who later reassigns the external port moves the daemon with it.
+
+The external port, the user's address choices and the exported interfaces belong to the ID, so they survive the remap. Dependents resolve the binding by the same ID: `getBridgeAddress(effects, { packageId, hostId: 'peer', bindId: 'peer' })`. IDs use lowercase letters, digits and hyphens. A URL plugin such as Tor can publish an address for a named binding only if it reads `bindId`, which needs SDK 5.1.0 or later. Naming a binding that already shipped under its port number creates a new binding, so [retire](#retiring-a-host-or-binding) the old one in the same release.
 
 ## Interface Options
 
@@ -269,7 +296,7 @@ sdk.createInterface(effects, {
 | `preferredLauncherAddress` | `string` \| `null` \| _omitted_                            | The URL of the address StartOS's **Open UI** control should prefer for this interface. See [Nominating an Address to Open](#nominating-an-address-to-open).                                                         |
 
 > [!TIP]
-> The `id` you assign to an interface is what you use in `main.ts` to retrieve hostnames for it. Interfaces are reached through their **host**: `sdk.host.getOwn(effects, hostId)` returns the host, and the interface lives at `host.bindings[internalPort].interfaces[id]`. See [Main](./main.md#getting-hostnames) for details.
+> The `id` you assign to an interface is what you use in `main.ts` to retrieve hostnames for it. Interfaces are reached through their **host**: `sdk.host.getOwn(effects, hostId)` returns the host, and the interface lives at `host.bindings[bindId].interfaces[id]`. See [Main](./main.md#getting-hostnames) for details.
 
 ## Nominating an Address to Open
 
@@ -416,7 +443,7 @@ await feedRange.export(
 
 Two distinct endpoints are two `bindPortRange` calls — a range is a homogeneous pool of ports, so it maps to one named interface. Range interfaces show up in the service's **Interfaces** page using the same per-gateway address cards as single-port interfaces (non-SSL, IPv4-only). The public/WAN address is disabled by default; enabling it surfaces the exact port range to forward on the router.
 
-Each internal port a host currently binds belongs to one claim. A `bindPortRange` covering a port the same host also passes to `bindPort` — or to another range — is rejected, because the two claims describe the same container socket under different exposure rules. Only what your package declares in the current pass counts, so folding existing single ports into a range works as long as you drop their `bindPort` calls in the same release; the disabled leftovers do not conflict, and [Retiring a Host or Binding](#retiring-a-host-or-binding) is how you give their port numbers back.
+Each internal port a host currently binds belongs to one claim. Two `bindPort` IDs with the same internal port, or a `bindPortRange` covering a port that another binding or range on the host uses, are rejected, because the two claims describe the same container socket under different exposure rules. Only what your package declares in the current pass counts, so folding existing single ports into a range works as long as you drop their `bindPort` calls in the same release; the disabled leftovers do not conflict, and [Retiring a Host or Binding](#retiring-a-host-or-binding) is how you give their port numbers back.
 
 | `createRangeInterface` option | Type               | Description                                                            |
 | ----------------------------- | ------------------ | ---------------------------------------------------------------------- |
@@ -433,10 +460,10 @@ The cost is that a binding you stop declaring **for good** stays behind. It keep
 
 ```typescript
 await sdk.MultiHost.of(effects, 'ui-multi').retire() // the whole host
-await sdk.MultiHost.of(effects, 'api').retirePort(9090) // one port, or one range
+await sdk.MultiHost.of(effects, 'api').retireBinding(9090) // one binding, or one range
 ```
 
-`retire()` removes the host and everything under it: its bindings and port ranges, their exported service interfaces, the user's public and private domains for that host, and their per-address enable/disable and WAN opt-in choices. `retirePort()` removes whichever of the single port and the port range is bound at that `internalPort` — and both, if both are — leaving the host and its domains in place. Both return the external ports to the server's pool. Both are irreversible: after `retire()`, binding the id again starts a fresh host with none of the user's setup.
+`retire()` removes the host and everything under it: its bindings and port ranges, their exported service interfaces, the user's public and private domains for that host, and their per-address enable/disable and WAN opt-in choices. `retireBinding()` takes the ID passed to `bindPort`, or a range's `internalStartPort`, and removes whichever of the two it names — and both, if it names both — leaving the host and its domains in place. Both return the external ports to the server's pool. Both are irreversible: after `retire()`, binding the id again starts a fresh host with none of the user's setup.
 
 Note what that last part means: `retire()` discards configuration the **user** created, not just your package's. A domain they attached to the host goes with it, and nothing tells them. Name the host in your release notes whenever a release retires one, so they know to reattach the domain to a current interface.
 
@@ -453,7 +480,7 @@ export const v2_0_0 = VersionInfo.of({
   migrations: {
     up: async ({ effects }) => {
       await sdk.MultiHost.of(effects, 'ui-multi').retire()
-      await sdk.MultiHost.of(effects, 'api').retirePort(9090)
+      await sdk.MultiHost.of(effects, 'api').retireBinding(9090)
     },
     down: IMPOSSIBLE,
   },
@@ -598,7 +625,7 @@ export const setupCerts = sdk.setupOnInit(async effects => {
     .getOwn(effects, 'grpc', host =>
       host
         ? utils
-            .filledAddress(host, { hostId: 'grpc', internalPort: 10009, username: null, scheme: null, sslScheme: null, suffix: '' })
+            .filledAddress(host, { hostId: 'grpc', bindId: 10009, username: null, scheme: null, sslScheme: null, suffix: '' })
             // everything except the WAN IPv4, which the box does not hold
             .matchesAny([{ visibility: 'private' }, { exclude: { kind: 'ipv4' } }])
             // nothing dials loopback or link-local; 127.0.0.1 is added below
@@ -616,7 +643,7 @@ export const setupCerts = sdk.setupOnInit(async effects => {
 })
 ```
 
-**Read the addresses off the binding, never off an exported interface.** They belong to the binding: `utils.filledAddress` looks the binding up by `internalPort` and derives the hostnames from it, and the `AddressInfo` you pass supplies nothing else unless you call `toUrl`/`format`. An interface is a _view_ of that list, and it disappears whenever a `setupInterfaces` pass does not export it — a handler that skips an export while a credential file is missing, or returns early when a config reads as null, revokes it (see [Conditional exports](#conditional-exports)). Walking `host.bindings[…].interfaces[…]` and falling back to `[]` therefore turns "I cannot see the interface right now" into "this host has no addresses", which silently narrows the certificate.
+**Read the addresses off the binding, never off an exported interface.** They belong to the binding: `utils.filledAddress` looks the binding up by `bindId` and derives the hostnames from it, and the `AddressInfo` you pass supplies nothing else unless you call `toUrl`/`format`. An interface is a _view_ of that list, and it disappears whenever a `setupInterfaces` pass does not export it — a handler that skips an export while a credential file is missing, or returns early when a config reads as null, revokes it (see [Conditional exports](#conditional-exports)). Walking `host.bindings[…].interfaces[…]` and falling back to `[]` therefore turns "I cannot see the interface right now" into "this host has no addresses", which silently narrows the certificate.
 
 That distinction has teeth because reissuing the certificate restarts the service: a SAN set that collapses takes the daemon down with it.
 

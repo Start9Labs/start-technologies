@@ -13,6 +13,8 @@ import {
   BindRangeParamsInput as BindRangeParams,
   RetireHostParamsInput as RetireHostParams,
   RetireBindingParamsInput as RetireBindingParams,
+  ClearBindingsParamsInput as ClearBindingsParams,
+  GetServicePortForwardParamsInput as GetServicePortForwardParams,
   HostId,
   NetInfo,
   Host,
@@ -36,6 +38,10 @@ import {
   ActionResult,
   PluginHostnameInfo,
 } from './types'
+import type { BindIdRef } from './util/filledAddress'
+
+/** A hostname a URL plugin publishes for a binding. */
+export type ExportedHostname = Omit<PluginHostnameInfo, 'bindId'> & BindIdRef
 
 /** Used to reach out from the pure js runtime */
 
@@ -181,7 +187,11 @@ export type Effects = {
 
   // net
   // bind
-  /** Creates a host connected to the specified port with the provided options */
+  /**
+   * Creates a host connected to the specified port with the provided options.
+   * Binding a `bindId` again with another `internalPort` remaps it, keeping its
+   * external ports and the operator's per-address choices.
+   */
   bind(options: BindParams): Promise<null>
   /**
    * Binds a contiguous range of UDP+TCP ports to the specified host. Used
@@ -199,20 +209,16 @@ export type Effects = {
    * use `sdk.host.getBridgeAddress`, which is correct regardless of how the
    * dependency terminates TLS.
    */
-  getServicePortForward(options: {
-    packageId?: PackageId
-    hostId: HostId
-    internalPort: number
-  }): Promise<NetInfo | null>
+  getServicePortForward(
+    options: GetServicePortForwardParams,
+  ): Promise<NetInfo | null>
   /**
    * Disables every network binding except those listed, keeping each row, its
    * external port claim and the operator's per-address choices. Called at the
    * end of a `setupInterfaces` pass. To delete one for good, see `retireHost` /
    * `retireBinding`.
    */
-  clearBindings(options: {
-    except: { id: HostId; internalPort: number }[]
-  }): Promise<null>
+  clearBindings(options: ClearBindingsParams): Promise<null>
   /**
    * Permanently removes a host and everything under it: every binding and port
    * range, their exported service interfaces, the operator's public and private
@@ -229,11 +235,11 @@ export type Effects = {
   retireHost(options: RetireHostParams): Promise<boolean>
   /**
    * Permanently removes whichever of the single-port binding and the port range
-   * is bound at `internalPort` — and both, if both are — along with their
-   * exported service interfaces. The external ports return to the server's
-   * pool. The host survives, keeping its domains.
+   * answers to `bindId` — and both, if both do — along with their exported
+   * service interfaces. The external ports return to the server's pool. The host
+   * survives, keeping its domains.
    *
-   * Resolves `false` if nothing was bound at `internalPort`.
+   * Resolves `false` if nothing was bound as `bindId`.
    */
   retireBinding(options: RetireBindingParams): Promise<boolean>
   /**
@@ -284,11 +290,11 @@ export type Effects = {
     url: {
       register(options: { tableAction: ActionId }): Promise<null>
       exportUrl(options: {
-        hostnameInfo: PluginHostnameInfo
+        hostnameInfo: ExportedHostname
         removeAction: ActionId | null
         overflowActions: ActionId[]
       }): Promise<null>
-      clearUrls(options: { except: PluginHostnameInfo[] }): Promise<null>
+      clearUrls(options: { except: ExportedHostname[] }): Promise<null>
     }
   }
   // ssl

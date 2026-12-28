@@ -46,14 +46,16 @@ export function setupManifest<
 const sharedVolumeOsVersion = '0.4.3'
 
 function manifestOsVersion(manifest: SDKManifest): string {
-  const required = manifest.sharedVolumes ? sharedVolumeOsVersion : OSVersion
-  const requested = manifest.osVersion ?? required
+  const requested = manifest.osVersion ?? OSVersion
   if (
     manifest.sharedVolumes &&
-    StartOsVersion.parse(requested).compare(StartOsVersion.parse(required)) ===
-      'less'
+    StartOsVersion.parse(requested).compare(
+      StartOsVersion.parse(sharedVolumeOsVersion),
+    ) === 'less'
   ) {
-    throw new Error(`Shared volumes require StartOS ${required} or later`)
+    throw new Error(
+      `Shared volumes require StartOS ${sharedVolumeOsVersion} or later`,
+    )
   }
   return requested
 }

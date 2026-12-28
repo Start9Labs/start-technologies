@@ -1,7 +1,7 @@
 use crate::net::host::binding::{BindId, BindOptions, NetInfo};
 use crate::net::host::host_for_existing;
 use crate::service::effects::prelude::*;
-use crate::{HostId, PackageId};
+use crate::{BindingId, HostId, PackageId};
 
 /// Hard cap on how many ports a single `bindPortRange` call can claim.
 /// Matched on the SDK side as `MAX_BIND_PORT_RANGE_SIZE`.
@@ -11,6 +11,10 @@ pub const MAX_BIND_PORT_RANGE_SIZE: u16 = 500;
 #[serde(rename_all = "camelCase")]
 pub struct BindParams {
     id: HostId,
+    /// Defaults to the internal port.
+    bind_id: Option<BindingId>,
+    /// The port the service listens on. Rebinding an ID with another port keeps
+    /// its external ports and the operator's address choices.
     internal_port: u16,
     #[serde(flatten)]
     options: BindOptions,
@@ -22,6 +26,7 @@ pub async fn bind(
     context: EffectContext,
     BindParams {
         id,
+        bind_id,
         internal_port,
         options,
     }: BindParams,
@@ -31,7 +36,7 @@ pub async fn bind(
         .seed
         .persistent_container
         .net_service()?
-        .bind(id, internal_port, options)
+        .bind(id, bind_id, internal_port, options)
         .await
 }
 
@@ -182,8 +187,9 @@ pub async fn retire_host(
 pub struct RetireBindingParams {
     #[arg(help = "help.arg.host-id")]
     pub id: HostId,
-    #[arg(help = "help.arg.internal-port")]
-    pub internal_port: u16,
+    #[arg(help = "help.arg.bind-id")]
+    #[serde(alias = "internalPort")]
+    pub bind_id: BindingId,
 }
 
 rpc_toolkit::reflect_ts!(RetireBindingParams);
@@ -191,14 +197,14 @@ rpc_toolkit::ts_export!(RetireBindingParams, namespaces = [""]);
 
 pub async fn retire_binding(
     context: EffectContext,
-    RetireBindingParams { id, internal_port }: RetireBindingParams,
+    RetireBindingParams { id, bind_id }: RetireBindingParams,
 ) -> Result<bool, Error> {
     let context = context.deref()?;
     context
         .seed
         .persistent_container
         .net_service()?
-        .retire_binding(id, internal_port)
+        .retire_binding(id, bind_id)
         .await
 }
 
@@ -211,8 +217,9 @@ pub struct GetServicePortForwardParams {
     package_id: Option<PackageId>,
     #[arg(help = "help.arg.host-id")]
     host_id: HostId,
-    #[arg(help = "help.arg.internal-port")]
-    internal_port: u16,
+    #[arg(help = "help.arg.bind-id")]
+    #[serde(alias = "internalPort")]
+    bind_id: BindingId,
 }
 
 rpc_toolkit::reflect_ts!(GetServicePortForwardParams);
@@ -222,7 +229,7 @@ pub async fn get_service_port_forward(
     GetServicePortForwardParams {
         package_id,
         host_id,
-        internal_port,
+        bind_id,
     }: GetServicePortForwardParams,
 ) -> Result<Option<NetInfo>, Error> {
     let context = context.deref()?;
@@ -233,5 +240,5 @@ pub async fn get_service_port_forward(
     Ok(host_for_existing(&mut db, &package_id, &host_id)?
         .map(|host| host.as_bindings().de())
         .transpose()?
-        .and_then(|bindings| bindings.get(&internal_port).map(|info| info.net.clone())))
+        .and_then(|bindings| bindings.get(&bind_id).map(|info| info.net.clone())))
 }

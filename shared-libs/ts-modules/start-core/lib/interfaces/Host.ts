@@ -128,6 +128,16 @@ export type BindPortRangeOptions = {
   numberOfPorts: number
 }
 
+type InternalPort<Id extends string | number> = [Id] extends [number]
+  ? {
+      /** The port the service listens on inside the container. Defaults to `bindId`. */
+      internalPort?: number
+    }
+  : {
+      /** The port the service listens on inside the container. */
+      internalPort: number
+    }
+
 export class MultiHost {
   constructor(
     readonly options: {
@@ -139,8 +149,10 @@ export class MultiHost {
   /**
    * @description Use this function to bind the host to an internal port and configured options for protocol, security, and external port.
    *
-   * @param internalPort - The internal port to be bound.
-   * @param options - The protocol options for this binding.
+   * @param bindId - The binding's ID within this host: the internal port, or a name of your choosing.
+   * External ports, the user's address choices and exported interfaces belong to the ID, so a binding
+   * keeps them when its internal port changes.
+   * @param options - The protocol options for this binding. `internalPort` is required when `bindId` is a name.
    * @returns A multi-origin that is capable of exporting one or more service interfaces.
    * @example
    * In this example, we bind a previously created multi-host to port 80, then select the http protocol and request an external port of 8332.
@@ -152,14 +164,18 @@ export class MultiHost {
     })
    * ```
    */
-  async bindPort(
-    internalPort: number,
-    options: BindOptionsByProtocol,
+  async bindPort<Id extends string | number>(
+    bindId: Id,
+    options: BindOptionsByProtocol & InternalPort<Id>,
   ): Promise<Origin> {
+    const port = options.internalPort ?? bindId
+    if (typeof port !== 'number') {
+      throw new Error(`binding '${bindId}' requires an internalPort`)
+    }
     if (hasStringProtocol(options)) {
-      return await this.bindPortForKnown(options, internalPort)
+      return await this.bindPortForKnown(options, bindId, port)
     } else {
-      return await this.bindPortForUnknown(internalPort, options)
+      return await this.bindPortForUnknown(bindId, port, options)
     }
   }
 
@@ -282,8 +298,8 @@ export class MultiHost {
   /**
    * Permanently remove a single binding from this host — the inverse of
    * {@link MultiHost.bindPort} — for a service that dropped one port but kept
-   * the rest. Removes whichever of the single port and the port range is bound
-   * at `internalPort`, and both if both are.
+   * the rest. Removes whichever of the single port and the port range answers
+   * to `bindId`, and both if both do.
    *
    * Takes the binding's service interfaces with it and returns its external
    * ports to the server's pool. Binding the port again creates a fresh binding
@@ -291,8 +307,8 @@ export class MultiHost {
    * binding does not retire the host, so a domain can be left addressing
    * nothing — retire the host itself if it is going away.
    *
-   * @param internalPort - the container-side port passed to
-   * {@link MultiHost.bindPort}, or the `internalStartPort` passed to
+   * @param bindId - the ID passed to {@link MultiHost.bindPort}, or the
+   * `internalStartPort` passed to
    * {@link MultiHost.bindPortRange}
    * @returns `true` if something was removed, `false` if nothing was bound
    * there — the normal result on a re-run, not an error.
@@ -300,34 +316,39 @@ export class MultiHost {
    * @example
    * ```
    * // upstream dropped the bundled metrics listener in 3.0
-   * await sdk.MultiHost.of(effects, 'api').retirePort(9090)
+   * await sdk.MultiHost.of(effects, 'api').retireBinding(9090)
    * ```
    */
+  async retireBinding(bindId: string | number): Promise<boolean> {
+    return this.options.effects.retireBinding({ id: this.options.id, bindId })
+  }
+
+  /** @deprecated Use {@link MultiHost.retireBinding}. */
   async retirePort(internalPort: number): Promise<boolean> {
-    return this.options.effects.retireBinding({
-      id: this.options.id,
-      internalPort,
-    })
+    return this.retireBinding(internalPort)
   }
 
   private async bindPortForUnknown(
+    bindId: string | number,
     internalPort: number,
     options: Extract<BindOptionsByProtocol, { protocol: null }>,
   ) {
     const { protocol, ...bindOptions } = options
     const binderOptions = {
       id: this.options.id,
-      internalPort,
       ...bindOptions,
+      bindId,
+      internalPort,
       proxy: resolveProxyOptions(null, options.proxy),
     }
     await this.options.effects.bind(binderOptions)
 
-    return new Origin(this, internalPort, null, null)
+    return new Origin(this, bindId, null, null)
   }
 
   private async bindPortForKnown(
     options: BindOptionsByKnownProtocol,
+    bindId: string | number,
     internalPort: number,
   ) {
     const protoInfo = knownProtocols[options.protocol]
@@ -351,6 +372,7 @@ export class MultiHost {
 
     await this.options.effects.bind({
       id: this.options.id,
+      bindId,
       internalPort,
       preferredExternalPort,
       transport: options.transport ?? [...protoInfo.transport],
@@ -359,7 +381,7 @@ export class MultiHost {
       proxy,
     })
 
-    return new Origin(this, internalPort, options.protocol, sslProto)
+    return new Origin(this, bindId, options.protocol, sslProto)
   }
 
   private getSslProto(options: BindOptionsByKnownProtocol) {

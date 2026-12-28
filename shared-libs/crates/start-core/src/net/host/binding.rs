@@ -28,7 +28,7 @@ use crate::prelude::*;
 use crate::util::FromStrParser;
 use crate::util::serde::{HandlerExtSerde, MaybeUtf8String, display_serializable};
 use crate::util::tui::choose_custom_display;
-use crate::{GatewayId, HostId, ServiceInterfaceId};
+use crate::{BindingId, GatewayId, HostId, ServiceInterfaceId};
 
 mod reassign;
 
@@ -36,7 +36,8 @@ mod reassign;
 #[serde(rename_all = "camelCase")]
 pub struct BindId {
     pub id: HostId,
-    pub internal_port: u16,
+    #[serde(alias = "internalPort")]
+    pub bind_id: BindingId,
 }
 
 rpc_toolkit::reflect_ts!(BindId);
@@ -50,12 +51,12 @@ impl ValueParserFactory for BindId {
 impl FromStr for BindId {
     type Err = Error;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let (id, port) = s
-            .split_once(":")
-            .ok_or_else(|| Error::new(eyre!("expected <id>:<port>"), ErrorKind::ParseUrl))?;
+        let (id, bind_id) = s.split_once(":").ok_or_else(|| {
+            Error::new(eyre!("expected <host-id>:<bind-id>"), ErrorKind::ParseUrl)
+        })?;
         Ok(Self {
             id: id.parse()?,
-            internal_port: port.parse()?,
+            bind_id: bind_id.parse()?,
         })
     }
 }
@@ -449,16 +450,16 @@ impl DerivedAddressInfo {
 
 #[derive(Debug, Default, Deserialize, Serialize, HasModel, VisitFields)]
 #[model = "Model<Self>"]
-pub struct Bindings(pub BTreeMap<u16, BindInfo>);
+pub struct Bindings(pub BTreeMap<BindingId, BindInfo>);
 
 rpc_toolkit::reflect_ts!(Bindings);
 rpc_toolkit::ts_export!(Bindings, namespaces = [""]);
 
 impl Map for Bindings {
-    type Key = u16;
+    type Key = BindingId;
     type Value = BindInfo;
     fn key_str(key: &Self::Key) -> Result<impl AsRef<str>, Error> {
-        Self::key_string(key)
+        Ok(key)
     }
     fn key_string(key: &Self::Key) -> Result<InternedString, Error> {
         Ok(InternedString::from_display(key))
@@ -466,7 +467,7 @@ impl Map for Bindings {
 }
 
 impl std::ops::Deref for Bindings {
-    type Target = BTreeMap<u16, BindInfo>;
+    type Target = BTreeMap<BindingId, BindInfo>;
     fn deref(&self) -> &Self::Target {
         &self.0
     }
@@ -571,12 +572,27 @@ pub fn overlap_error(claim: &RangeInclusive<u16>, existing: &RangeInclusive<u16>
     )
 }
 
+/// Lookups by ID reach both bindings and ranges, which leaves room for one enabled holder.
+pub fn bind_id_error(bind_id: &BindingId) -> Error {
+    Error::new(
+        eyre!("this host already binds {bind_id} as another binding or port range"),
+        ErrorKind::InvalidRequest,
+    )
+}
+
 impl Bindings {
-    /// The span of the first enabled single-port binding inside `claim`.
-    pub fn enabled_overlap(&self, claim: &RangeInclusive<u16>) -> Option<RangeInclusive<u16>> {
-        self.range(claim.clone())
-            .find(|(_, info)| info.enabled)
-            .map(|(port, _)| *port..=*port)
+    /// The span of the first enabled single-port binding inside `claim`. `rebinding`
+    /// is the ID of the entry a re-bind replaces.
+    pub fn enabled_overlap(
+        &self,
+        claim: &RangeInclusive<u16>,
+        rebinding: Option<&BindingId>,
+    ) -> Option<RangeInclusive<u16>> {
+        self.iter()
+            .find(|(id, info)| {
+                info.enabled && Some(*id) != rebinding && claim.contains(&info.internal_port)
+            })
+            .map(|(_, info)| info.internal_port..=info.internal_port)
     }
 }
 
@@ -632,12 +648,13 @@ impl RangeBindInfo {
 #[model = "Model<Self>"]
 pub struct BindInfo {
     pub enabled: bool,
+    /// The container port external traffic is forwarded to. Independent of the binding's ID.
+    pub internal_port: u16,
     pub options: BindOptions,
     pub net: NetInfo,
     pub addresses: DerivedAddressInfo,
-    /// Service interfaces exported from this binding (`Origin.export`). A single
-    /// binding (host + internal port) may back several interfaces (e.g. a `ui`
-    /// and an `api` on the same port), so this is keyed by interface id.
+    /// Service interfaces exported from this binding (`Origin.export`).
+    /// One binding may back several, such as a `ui` and an `api` on one port.
     #[serde(default)]
     pub interfaces: BTreeMap<ServiceInterfaceId, ServiceInterface>,
 }
@@ -670,6 +687,7 @@ impl BindInfo {
 
     pub fn new(
         available_ports: &mut AvailablePorts,
+        internal_port: u16,
         options: BindOptions,
         privileged: bool,
     ) -> Result<Self, Error> {
@@ -688,6 +706,7 @@ impl BindInfo {
 
         Ok(Self {
             enabled: true,
+            internal_port,
             options,
             net: NetInfo {
                 assigned_port,
@@ -700,6 +719,7 @@ impl BindInfo {
     pub fn update(
         self,
         available_ports: &mut AvailablePorts,
+        internal_port: u16,
         options: BindOptions,
         privileged: bool,
     ) -> Result<Self, Error> {
@@ -732,6 +752,7 @@ impl BindInfo {
 
         Ok(Self {
             enabled: true,
+            internal_port,
             options,
             net: NetInfo {
                 assigned_port,
@@ -1071,6 +1092,7 @@ pub fn binding<C: Context, Kind: HostApiKind>()
 
                     let mut table = Table::new();
                     table.add_row(row![bc =>
+                        "ID",
                         "INTERNAL PORT",
                         "ENABLED",
                         "EXTERNAL PORT",
@@ -1078,13 +1100,14 @@ pub fn binding<C: Context, Kind: HostApiKind>()
                         "BRIDGE",
                         "BRIDGE SSL",
                     ]);
-                    for (internal, info) in res.iter() {
+                    for (id, info) in res.iter() {
                         let bridge = |ssl: bool| {
                             bridge_address(&info.addresses, ssl)
                                 .map_or_else(|| "N/A".to_owned(), |a| a.to_string())
                         };
                         table.add_row(row![
-                            internal,
+                            id,
+                            info.internal_port,
                             info.enabled,
                             if let Some(port) = info.net.assigned_port {
                                 port.to_string()
@@ -1183,7 +1206,8 @@ pub async fn list_bindings<Kind: HostApiKind>(
 #[derive(Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct BindingSetAddressEnabledParams {
-    internal_port: u16,
+    #[serde(alias = "internalPort")]
+    bind_id: BindingId,
     address: HostnameInfo,
     enabled: Option<bool>,
     /// Accepts readable and alterable plaintext traffic, including passwords.
@@ -1198,8 +1222,8 @@ rpc_toolkit::ts_export!(BindingSetAddressEnabledParams, namespaces = [""]);
 #[group(skip)]
 #[serde(rename_all = "camelCase")]
 pub struct CliBindingSetAddressEnabledParams {
-    #[arg(help = "help.arg.internal-port")]
-    internal_port: u16,
+    #[arg(help = "help.arg.bind-id")]
+    bind_id: BindingId,
     #[arg(long, help = "help.arg.address")]
     address: String,
     #[arg(long, help = "help.arg.binding-enabled")]
@@ -1603,13 +1627,13 @@ pub(super) fn set_address_enabled_with_consent(
     set_address_enabled_on(addresses, address, enabled)
 }
 
-/// Toggle one address of a single-port binding (keyed by its internal port).
+/// Toggle one address of a single-port binding.
 /// Port ranges use [`set_range_address_enabled`] — they live in a separate DB
 /// subtree, so the API distinguishes the two rather than probing both.
 pub async fn set_address_enabled<Kind: HostApiKind>(
     ctx: RpcContext,
     BindingSetAddressEnabledParams {
-        internal_port,
+        bind_id,
         address,
         enabled,
         allow_insecure,
@@ -1628,7 +1652,7 @@ pub async fn set_address_enabled<Kind: HostApiKind>(
             Kind::host_for(&inheritance, db)?
                 .as_bindings_mut()
                 .mutate(|b| {
-                    let bind = b.get_mut(&internal_port).or_not_found(internal_port)?;
+                    let bind = b.get_mut(&bind_id).or_not_found(&bind_id)?;
                     set_address_enabled_with_consent(
                         &mut bind.addresses,
                         &address,
@@ -1657,7 +1681,7 @@ pub async fn set_address_enabled<Kind: HostApiKind>(
 pub async fn set_range_address_enabled<Kind: HostApiKind>(
     ctx: RpcContext,
     BindingSetAddressEnabledParams {
-        internal_port,
+        bind_id,
         address,
         enabled,
         allow_insecure,
@@ -1676,7 +1700,10 @@ pub async fn set_range_address_enabled<Kind: HostApiKind>(
             Kind::host_for(&inheritance, db)?
                 .as_binding_ranges_mut()
                 .mutate(|ranges| {
-                    let range = ranges.get_mut(&internal_port).or_not_found(internal_port)?;
+                    let range = bind_id
+                        .as_port()
+                        .and_then(|start| ranges.get_mut(&start))
+                        .or_not_found(&bind_id)?;
                     set_address_enabled_with_consent(
                         &mut range.addresses,
                         &address,
@@ -1702,7 +1729,8 @@ pub async fn set_range_address_enabled<Kind: HostApiKind>(
 #[derive(Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct BindingSetGuaWanParams {
-    internal_port: u16,
+    #[serde(alias = "internalPort")]
+    bind_id: BindingId,
     address: HostnameInfo,
     wan: bool,
 }
@@ -1714,8 +1742,8 @@ rpc_toolkit::ts_export!(BindingSetGuaWanParams, namespaces = [""]);
 #[group(skip)]
 #[serde(rename_all = "camelCase")]
 pub struct CliBindingSetGuaWanParams {
-    #[arg(help = "help.arg.internal-port")]
-    internal_port: u16,
+    #[arg(help = "help.arg.bind-id")]
+    bind_id: BindingId,
     #[arg(long, help = "help.arg.address")]
     address: String,
     #[arg(long, help = "help.arg.gua-wan")]
@@ -1730,7 +1758,7 @@ pub struct CliBindingSetGuaWanParams {
 pub async fn set_gua_wan<Kind: HostApiKind>(
     ctx: RpcContext,
     BindingSetGuaWanParams {
-        internal_port,
+        bind_id,
         address,
         wan,
     }: BindingSetGuaWanParams,
@@ -1747,7 +1775,7 @@ pub async fn set_gua_wan<Kind: HostApiKind>(
             Kind::host_for(&inheritance, db)?
                 .as_bindings_mut()
                 .mutate(|b| {
-                    let bind = b.get_mut(&internal_port).or_not_found(internal_port)?;
+                    let bind = b.get_mut(&bind_id).or_not_found(&bind_id)?;
                     let addrs = &mut bind.addresses;
                     validate_available_address(addrs, &address)?;
                     if wan && !bind.options.allows_public_address(address.ssl) {
@@ -1825,7 +1853,7 @@ async fn cli_set_address_enabled<Kind: HostApiKind>(
         parent_method.into_iter().chain(method).join("."),
         raw_params,
         &inherited_params,
-        params.internal_port,
+        &params.bind_id,
         "bindings",
         &params.address,
     )
@@ -1848,7 +1876,7 @@ async fn cli_set_range_address_enabled<Kind: HostApiKind>(
         parent_method.into_iter().chain(method).join("."),
         raw_params,
         &inherited_params,
-        params.internal_port,
+        &params.bind_id,
         "bindingRanges",
         &params.address,
     )
@@ -1871,7 +1899,7 @@ async fn cli_set_gua_wan<Kind: HostApiKind>(
         parent_method.into_iter().chain(method).join("."),
         raw_params,
         &inherited_params,
-        params.internal_port,
+        &params.bind_id,
         "bindings",
         &params.address,
     )
@@ -1883,7 +1911,7 @@ async fn call_with_address<Kind: HostApiKind>(
     method: String,
     mut params: Value,
     inheritance: &Kind::Inheritance,
-    internal_port: u16,
+    bind_id: &BindingId,
     binding_collection: &'static str,
     address: &str,
 ) -> Result<(), Error> {
@@ -1892,7 +1920,7 @@ async fn call_with_address<Kind: HostApiKind>(
     } else {
         let mut pointer: JsonPointer = Kind::host_pointer(inheritance)?;
         pointer.push_end(binding_collection);
-        pointer.push_end(&internal_port.to_string());
+        pointer.push_end(bind_id.as_ref());
         pointer.push_end("addresses");
         pointer.push_end("available");
         let dump: Dump = from_value(
@@ -1903,7 +1931,7 @@ async fn call_with_address<Kind: HostApiKind>(
             .await?,
         )?;
         let available: BTreeSet<HostnameInfo> =
-            from_value::<Option<_>>(dump.value)?.or_not_found(internal_port)?;
+            from_value::<Option<_>>(dump.value)?.or_not_found(bind_id)?;
         let (hostname, port) = parse_address(address);
         let candidates = available
             .iter()
@@ -1917,7 +1945,7 @@ async fn call_with_address<Kind: HostApiKind>(
                         t!(
                             "net.host.binding.address-not-found",
                             address = address,
-                            port = internal_port
+                            binding = bind_id
                         ),
                         available
                             .iter()
@@ -1933,7 +1961,7 @@ async fn call_with_address<Kind: HostApiKind>(
                     &t!(
                         "net.host.binding.choose-address",
                         address = address,
-                        port = internal_port
+                        binding = bind_id
                     ),
                     &candidates,
                     |a| describe(a),
@@ -2266,26 +2294,34 @@ mod test {
         let privileged = false;
 
         // plaintext: one forwarded port
-        let plain = BindInfo::new(&mut ports, opts(8080, None, Some(false)), privileged).unwrap();
+        let plain =
+            BindInfo::new(&mut ports, 8080, opts(8080, None, Some(false)), privileged).unwrap();
         assert_eq!(plain.net.assigned_port, Some(8080));
         assert_eq!(plain.net.assigned_ssl_port, None);
         assert!(!ports.is_ssl(8080));
 
         // we terminate TLS in front of a plaintext container: both ports
-        let add_ssl = BindInfo::new(&mut ports, opts(8081, Some(8444), None), privileged).unwrap();
+        let add_ssl =
+            BindInfo::new(&mut ports, 8081, opts(8081, Some(8444), None), privileged).unwrap();
         assert_eq!(add_ssl.net.assigned_port, Some(8081));
         assert_eq!(add_ssl.net.assigned_ssl_port, Some(8444));
         assert!(ports.is_ssl(8444));
 
         // we rewrap the container's TLS: the ssl port only
-        let rewrap =
-            BindInfo::new(&mut ports, opts(8082, Some(8445), Some(true)), privileged).unwrap();
+        let rewrap = BindInfo::new(
+            &mut ports,
+            8082,
+            opts(8082, Some(8445), Some(true)),
+            privileged,
+        )
+        .unwrap();
         assert_eq!(rewrap.net.assigned_port, None);
         assert_eq!(rewrap.net.assigned_ssl_port, Some(8445));
 
         // the container serves its own TLS: the ssl port only, fronted by
         // our SNI-passthrough listener
-        let own_tls = BindInfo::new(&mut ports, opts(8083, None, Some(true)), privileged).unwrap();
+        let own_tls =
+            BindInfo::new(&mut ports, 8083, opts(8083, None, Some(true)), privileged).unwrap();
         assert_eq!(own_tls.net.assigned_port, None);
         assert_eq!(own_tls.net.assigned_ssl_port, Some(8083));
         assert!(ports.is_ssl(8083));
@@ -2295,11 +2331,12 @@ mod test {
     fn changing_how_a_port_is_served_keeps_its_number() {
         let mut ports = AvailablePorts::new();
         let privileged = false;
-        let plain = BindInfo::new(&mut ports, opts(8080, None, Some(false)), privileged).unwrap();
+        let plain =
+            BindInfo::new(&mut ports, 8080, opts(8080, None, Some(false)), privileged).unwrap();
         assert_eq!(plain.net.assigned_port, Some(8080));
 
         let own_tls = plain
-            .update(&mut ports, opts(8080, None, Some(true)), privileged)
+            .update(&mut ports, 8080, opts(8080, None, Some(true)), privileged)
             .unwrap();
         assert_eq!(own_tls.net.assigned_port, None);
         assert_eq!(own_tls.net.assigned_ssl_port, Some(8080));
@@ -2307,14 +2344,19 @@ mod test {
 
         // handing termination to us keeps the port
         let add_ssl = own_tls
-            .update(&mut ports, opts(8080, Some(8080), Some(true)), privileged)
+            .update(
+                &mut ports,
+                8080,
+                opts(8080, Some(8080), Some(true)),
+                privileged,
+            )
             .unwrap();
         assert_eq!(add_ssl.net.assigned_ssl_port, Some(8080));
         assert!(ports.is_ssl(8080));
 
         // and back down to plaintext
         let plain = add_ssl
-            .update(&mut ports, opts(8080, None, Some(false)), privileged)
+            .update(&mut ports, 8080, opts(8080, None, Some(false)), privileged)
             .unwrap();
         assert_eq!(plain.net.assigned_port, Some(8080));
         assert_eq!(plain.net.assigned_ssl_port, None);
@@ -2328,7 +2370,8 @@ mod test {
         let mut ports = AvailablePorts::new();
         let privileged = false;
 
-        let bind = BindInfo::new(&mut ports, opts(8081, Some(8444), None), privileged).unwrap();
+        let bind =
+            BindInfo::new(&mut ports, 8081, opts(8081, Some(8444), None), privileged).unwrap();
         assert_eq!(bind.net.assigned_port, Some(8081));
         assert_eq!(bind.net.assigned_ssl_port, Some(8444));
         // not vacuous: both are held before the release
@@ -2346,8 +2389,9 @@ mod test {
         let mut ports = AvailablePorts::new();
         let privileged = false;
         let neighbor =
-            BindInfo::new(&mut ports, opts(9000, None, Some(false)), privileged).unwrap();
-        let bind = BindInfo::new(&mut ports, opts(8080, None, Some(false)), privileged).unwrap();
+            BindInfo::new(&mut ports, 9000, opts(9000, None, Some(false)), privileged).unwrap();
+        let bind =
+            BindInfo::new(&mut ports, 8080, opts(8080, None, Some(false)), privileged).unwrap();
         assert_eq!(bind.net.assigned_ssl_port, None);
 
         bind.release(&mut ports);
@@ -2387,13 +2431,13 @@ mod test {
         // someone else holds 8080, so this binding lands elsewhere
         assert_eq!(ports.try_alloc(8080, false, privileged), Some(8080));
         let squatted =
-            BindInfo::new(&mut ports, opts(8080, None, Some(false)), privileged).unwrap();
+            BindInfo::new(&mut ports, 8080, opts(8080, None, Some(false)), privileged).unwrap();
         let assigned = squatted.net.assigned_port.unwrap();
         assert_ne!(assigned, 8080);
 
         ports.free([8080]);
         let again = squatted
-            .update(&mut ports, opts(8080, None, Some(false)), privileged)
+            .update(&mut ports, 8080, opts(8080, None, Some(false)), privileged)
             .unwrap();
         assert_eq!(again.net.assigned_port, Some(assigned));
     }
@@ -2406,12 +2450,12 @@ mod test {
         // exactly what `NetController::os_bindings` asks for
         let admin = opts(80, Some(443), None);
 
-        let ui = BindInfo::new(&mut ports, admin.clone(), privileged).unwrap();
+        let ui = BindInfo::new(&mut ports, 80, admin.clone(), privileged).unwrap();
         assert_eq!(ui.net.assigned_port, Some(80));
         assert_eq!(ui.net.assigned_ssl_port, Some(443));
         assert!(ports.is_ssl(443));
 
-        let ui = ui.update(&mut ports, admin, privileged).unwrap();
+        let ui = ui.update(&mut ports, 80, admin, privileged).unwrap();
         assert_eq!(ui.net.assigned_port, Some(80));
         assert_eq!(ui.net.assigned_ssl_port, Some(443));
         assert!(ports.is_ssl(443));
@@ -2427,6 +2471,7 @@ mod test {
         let admin = opts(80, Some(443), None);
         let seeded = BindInfo {
             enabled: false,
+            internal_port: 80,
             options: admin.clone(),
             net: NetInfo {
                 assigned_port: None,
@@ -2436,11 +2481,11 @@ mod test {
             interfaces: BTreeMap::new(),
         };
 
-        let ui = seeded.update(&mut ports, admin.clone(), true).unwrap();
+        let ui = seeded.update(&mut ports, 80, admin.clone(), true).unwrap();
         assert_eq!(ui.net.assigned_port, Some(80));
         assert_eq!(ui.net.assigned_ssl_port, Some(443));
 
-        let ui = ui.update(&mut ports, admin, true).unwrap();
+        let ui = ui.update(&mut ports, 80, admin, true).unwrap();
         assert_eq!(ui.net.assigned_port, Some(80));
         assert_eq!(ui.net.assigned_ssl_port, Some(443));
     }
@@ -2451,11 +2496,12 @@ mod test {
     fn gaining_a_leg_does_not_carry_the_other_leg_s_port() {
         let mut ports = AvailablePorts::new();
         let privileged = false;
-        let plain = BindInfo::new(&mut ports, opts(8080, None, Some(false)), privileged).unwrap();
+        let plain =
+            BindInfo::new(&mut ports, 8080, opts(8080, None, Some(false)), privileged).unwrap();
         assert_eq!(plain.net.assigned_port, Some(8080));
 
         let both = plain
-            .update(&mut ports, opts(8080, Some(8443), None), privileged)
+            .update(&mut ports, 8080, opts(8080, Some(8443), None), privileged)
             .unwrap();
         assert_eq!(both.net.assigned_port, Some(8080));
         assert_eq!(both.net.assigned_ssl_port, Some(8443));
@@ -2469,6 +2515,7 @@ mod test {
         let admin = opts(80, Some(443), None);
         let seeded = || BindInfo {
             enabled: false,
+            internal_port: 80,
             options: admin.clone(),
             net: NetInfo {
                 assigned_port: None,
@@ -2479,14 +2526,16 @@ mod test {
         };
 
         let mut ports = AvailablePorts::new();
-        let ui = seeded().update(&mut ports, admin.clone(), true).unwrap();
+        let ui = seeded()
+            .update(&mut ports, 80, admin.clone(), true)
+            .unwrap();
         assert_eq!(ui.net.assigned_port, Some(80));
         assert_eq!(ui.net.assigned_ssl_port, Some(443));
 
         // 443 already taken, so the ssl leg cannot clear it out of the plain leg's way.
         let mut squatted = AvailablePorts::new();
         assert_eq!(squatted.try_alloc(443, true, true), Some(443));
-        let ui = seeded().update(&mut squatted, admin, true).unwrap();
+        let ui = seeded().update(&mut squatted, 80, admin, true).unwrap();
         assert_eq!(ui.net.assigned_port, Some(80));
     }
 
@@ -2501,6 +2550,7 @@ mod test {
         let admin = opts(80, Some(443), None);
         let drifted = BindInfo {
             enabled: false,
+            internal_port: 80,
             options: admin.clone(),
             net: NetInfo {
                 assigned_port: Some(55543),
@@ -2510,7 +2560,7 @@ mod test {
             interfaces: BTreeMap::new(),
         };
 
-        let ui = drifted.update(&mut ports, admin, true).unwrap();
+        let ui = drifted.update(&mut ports, 80, admin, true).unwrap();
         assert_eq!(ui.net.assigned_port, Some(55543));
     }
 
@@ -3788,17 +3838,27 @@ mod test {
     #[test]
     fn only_enabled_bindings_occupy_their_port() {
         let mut ports = AvailablePorts::new();
-        let live = BindInfo::new(&mut ports, opts(28332, None, Some(false)), false).unwrap();
-        let mut dormant = BindInfo::new(&mut ports, opts(28333, None, Some(false)), false).unwrap();
+        let live = BindInfo::new(&mut ports, 28332, opts(28332, None, Some(false)), false).unwrap();
+        let mut dormant =
+            BindInfo::new(&mut ports, 28333, opts(28333, None, Some(false)), false).unwrap();
         dormant.disable();
-        let bindings = Bindings([(28332, live), (28333, dormant)].into_iter().collect());
+        let bindings = Bindings(
+            [("live".parse().unwrap(), live), (28333.into(), dormant)]
+                .into_iter()
+                .collect(),
+        );
 
         assert_eq!(
-            bindings.enabled_overlap(&(28330..=28334)),
+            bindings.enabled_overlap(&(28330..=28334), None),
             Some(28332..=28332)
         );
-        assert_eq!(bindings.enabled_overlap(&(28333..=28340)), None);
-        assert_eq!(bindings.enabled_overlap(&(28333..=28333)), None);
+        assert_eq!(bindings.enabled_overlap(&(28333..=28340), None), None);
+        assert_eq!(bindings.enabled_overlap(&(28333..=28333), None), None);
+        let live = "live".parse().unwrap();
+        assert_eq!(
+            bindings.enabled_overlap(&(28332..=28332), Some(&live)),
+            None
+        );
     }
 
     #[test]

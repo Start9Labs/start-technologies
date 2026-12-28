@@ -6,6 +6,7 @@ use regex::Regex;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 mod action;
+mod binding;
 mod gateway;
 mod health_check;
 mod host;
@@ -17,6 +18,7 @@ mod service_interface;
 mod volume;
 
 pub use action::ActionId;
+pub use binding::{BindingId, PortOrId};
 pub use gateway::GatewayId;
 pub use health_check::HealthCheckId;
 pub use host::HostId;

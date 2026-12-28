@@ -4,7 +4,7 @@
 .SH NAME
 start\-cli\-server\-host\-binding\-reassign\-port \- Change a binding\*(Aqs assigned external port
 .SH SYNOPSIS
-\fBstart\-cli server host binding reassign\-port\fR [\fB\-\-ssl\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIINTERNAL_PORT\fR> <\fIEXTERNAL_PORT\fR>
+\fBstart\-cli server host binding reassign\-port\fR [\fB\-\-ssl\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIBIND_ID\fR> <\fIEXTERNAL_PORT\fR>
 .SH DESCRIPTION
 Change a binding\*(Aqs assigned external port
 .SH OPTIONS
@@ -15,8 +15,8 @@ Reassign the SSL port instead of the non\-SSL port
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .TP
-<\fIINTERNAL_PORT\fR>
-Internal port number
+<\fIBIND_ID\fR>
+Binding ID: the internal port unless the service chose a name, or a port range\*(Aqs first internal port
 .TP
 <\fIEXTERNAL_PORT\fR>
 Port number

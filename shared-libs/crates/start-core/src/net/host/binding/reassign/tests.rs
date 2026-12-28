@@ -28,7 +28,7 @@ fn options(port: u16, ssl: Option<u16>, own_tls: bool) -> BindOptions {
 }
 
 fn binding(ports: &mut AvailablePorts, port: u16, ssl: Option<u16>) -> BindInfo {
-    let mut binding = BindInfo::new(ports, options(port, ssl, false), true).unwrap();
+    let mut binding = BindInfo::new(ports, 8000, options(port, ssl, false), true).unwrap();
     binding.interfaces.insert(
         "api".parse().unwrap(),
         ServiceInterface {
@@ -39,7 +39,8 @@ fn binding(ports: &mut AvailablePorts, port: u16, ssl: Option<u16>) -> BindInfo 
             address_info: AddressInfo {
                 username: None,
                 host_id: "main".parse().unwrap(),
-                internal_port: 8000,
+                bind_id: 8000.into(),
+                internal_port: None,
                 scheme: None,
                 ssl_scheme: None,
                 suffix: String::new(),
@@ -110,9 +111,9 @@ fn package_host(db: &mut DatabaseModel) -> &mut Model<Host> {
     ForPackage::host_for(&inheritance(), db).unwrap()
 }
 
-fn params(internal_port: u16, external_port: u16, ssl: bool) -> ReassignPortParams {
+fn params(bind_id: u16, external_port: u16, ssl: bool) -> ReassignPortParams {
     ReassignPortParams {
-        internal_port,
+        bind_id: bind_id.into(),
         external_port,
         ssl,
     }
@@ -120,7 +121,7 @@ fn params(internal_port: u16, external_port: u16, ssl: bool) -> ReassignPortPara
 
 fn host_with(binding: BindInfo) -> Host {
     let mut host = Host::default();
-    host.bindings.insert(8000, binding);
+    host.bindings.insert(8000.into(), binding);
     host
 }
 
@@ -153,7 +154,7 @@ fn reassignment_preserves_binding_intent_and_rekeys_ip_overrides() {
     reassign::<ForPackage>(&mut db, &params(8000, 9000, false), &inheritance()).unwrap();
 
     let host = package_host(&mut db).de().unwrap();
-    let bind = &host.bindings[&8000];
+    let bind = &host.bindings["8000"];
     assert!(bind.enabled);
     assert_eq!(bind.net.assigned_port, Some(9000));
     assert_eq!(bind.net.assigned_ssl_port, Some(8443));
@@ -234,7 +235,7 @@ fn ssl_reassignment_keeps_shared_domain_ports_and_preferences() {
     reassign::<ForPackage>(&mut db, &params(8000, 9443, true), &inheritance()).unwrap();
 
     let host = package_host(&mut db).de().unwrap();
-    let bind = &host.bindings[&8000];
+    let bind = &host.bindings["8000"];
     assert_eq!(bind.net.assigned_port, Some(8080));
     assert_eq!(bind.net.assigned_ssl_port, Some(9443));
     assert_eq!(bind.options.preferred_ssl_port(), Some(443));
@@ -278,7 +279,7 @@ fn moving_a_shared_listener_refreshes_sibling_domains_without_enabling_them() {
         ("public.example".into(), 8444),
     ]);
     let mut host = host_with(bind);
-    host.bindings.insert(8001, listener);
+    host.bindings.insert(8001.into(), listener);
     host.private_domains.insert(
         "private.example".into(),
         ["eth0".parse().unwrap()].into_iter().collect(),
@@ -295,7 +296,7 @@ fn moving_a_shared_listener_refreshes_sibling_domains_without_enabling_them() {
     reassign::<ForPackage>(&mut db, &params(8001, 9443, true), &inheritance()).unwrap();
 
     let host = package_host(&mut db).de().unwrap();
-    let addresses = &host.bindings[&8000].addresses;
+    let addresses = &host.bindings["8000"].addresses;
     for domain in ["private.example", "public.example"] {
         let row = addresses
             .available
@@ -331,7 +332,7 @@ fn assigning_a_shared_preferred_port_does_not_move_a_siblings_ip_overrides() {
         .enabled
         .insert("198.51.100.2:9443".parse().unwrap());
     let mut host = host_with(bind);
-    host.bindings.insert(8001, listener);
+    host.bindings.insert(8001.into(), listener);
     host.private_domains.insert(
         "private.example".into(),
         ["eth0".parse().unwrap()].into_iter().collect(),
@@ -341,7 +342,7 @@ fn assigning_a_shared_preferred_port_does_not_move_a_siblings_ip_overrides() {
     reassign::<ForPackage>(&mut db, &params(8001, 8444, true), &inheritance()).unwrap();
 
     let host = package_host(&mut db).de().unwrap();
-    let addresses = &host.bindings[&8000].addresses;
+    let addresses = &host.bindings["8000"].addresses;
     assert!(
         addresses
             .enabled
@@ -368,7 +369,7 @@ fn server_ui_ssl_port_is_fixed_through_both_api_routes() {
     let mut server = Host::default();
     server
         .bindings
-        .insert(80, binding(&mut ports, 80, Some(443)));
+        .insert(80.into(), binding(&mut ports, 80, Some(443)));
     let mut db = database(Host::default(), server, ports);
     let before = to_value(&db).unwrap();
 
@@ -400,14 +401,14 @@ fn server_ui_ssl_port_can_be_restored_to_443() {
     let mut server = Host::default();
     server
         .bindings
-        .insert(80, binding(&mut ports, 80, Some(8443)));
+        .insert(80.into(), binding(&mut ports, 80, Some(8443)));
     let mut db = database(Host::default(), server, ports);
     reassign::<ForServer>(&mut db, &params(80, 443, true), &Empty {}).unwrap();
     let server = ForServer::host_for(&Empty {}, &mut db)
         .unwrap()
         .de()
         .unwrap();
-    assert_eq!(server.bindings[&80].net.assigned_ssl_port, Some(443));
+    assert_eq!(server.bindings["80"].net.assigned_ssl_port, Some(443));
 }
 
 #[test]
@@ -472,7 +473,7 @@ fn no_op_reassignment_is_unchanged_and_the_server_can_choose_low_ports() {
             .unwrap()
             .de()
             .unwrap()
-            .bindings[&8000]
+            .bindings["8000"]
             .net
             .assigned_port,
         Some(80)
@@ -491,7 +492,7 @@ fn reassignment_does_not_enable_a_dormant_binding_or_advertise_its_forwards() {
     assert!(package_host(&mut db).de().unwrap().port_forwards.is_empty());
     reassign::<ForPackage>(&mut db, &params(8000, 9000, false), &inheritance()).unwrap();
     let host = package_host(&mut db).de().unwrap();
-    assert!(!host.bindings[&8000].enabled);
+    assert!(!host.bindings["8000"].enabled);
     assert!(host.port_forwards.is_empty());
 }
 
@@ -518,7 +519,7 @@ fn reassignment_leaves_plugin_addresses_and_their_disabled_state_alone() {
     let mut db = database(host_with(bind), Host::default(), ports);
     reassign::<ForPackage>(&mut db, &params(8000, 9000, false), &inheritance()).unwrap();
     let host = package_host(&mut db).de().unwrap();
-    let addresses = &host.bindings[&8000].addresses;
+    let addresses = &host.bindings["8000"].addresses;
     assert!(addresses.available.contains(&address));
     assert!(!addresses.enabled().contains(&address));
 }
@@ -530,7 +531,7 @@ fn rpc_params_use_camel_case_and_default_to_the_non_ssl_leg() {
         "externalPort": 9000,
     }))
     .unwrap();
-    assert_eq!(params.internal_port, 8000);
+    assert_eq!(params.bind_id, 8000.into());
     assert_eq!(params.external_port, 9000);
     assert!(!params.ssl);
 }
@@ -554,7 +555,7 @@ fn service_rebinding_keeps_the_reassigned_port_for_every_tls_mode() {
         let transport = options.transport.clone();
         let ssl = !options.wants_plain_port();
         let mut ports = AvailablePorts::new();
-        let mut bind = BindInfo::new(&mut ports, options.clone(), false).unwrap();
+        let mut bind = BindInfo::new(&mut ports, 8000, options.clone(), false).unwrap();
         let old = if ssl {
             bind.net.assigned_ssl_port.unwrap()
         } else {
@@ -562,7 +563,7 @@ fn service_rebinding_keeps_the_reassigned_port_for_every_tls_mode() {
         };
         move_assigned_port(&mut bind, &mut ports, 10443, ssl, false).unwrap();
         assert_eq!(ports.try_alloc(old, ssl, true), Some(old));
-        let bind = bind.update(&mut ports, options, false).unwrap();
+        let bind = bind.update(&mut ports, 8000, options, false).unwrap();
         assert_eq!(bind.options.transport, transport);
         assert_eq!(
             if ssl {

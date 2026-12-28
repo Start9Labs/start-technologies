@@ -140,6 +140,7 @@ describe('MultiHost.bindPort HTTP proxy configuration', () => {
       await host.bindPort(8080, { protocol })
       expect(bind).toHaveBeenCalledWith({
         id: 'service',
+        bindId: 8080,
         internalPort: 8080,
         preferredExternalPort: port,
         transport: ['tcp'],
@@ -239,6 +240,7 @@ describe('MultiHost.bindPort HTTP proxy configuration', () => {
     })
     expect(bind).toHaveBeenCalledWith({
       id: 'service',
+      bindId: 8080,
       internalPort: 8080,
       preferredExternalPort: 8080,
       secure: { ssl: true },
@@ -293,6 +295,7 @@ describe('MultiHost.bindPort HTTP proxy configuration', () => {
     })
     expect(bind).toHaveBeenCalledWith({
       id: 'service',
+      bindId: 8080,
       internalPort: 8080,
       preferredExternalPort: 8443,
       transport: ['tcp'],
@@ -316,6 +319,7 @@ describe('MultiHost.bindPort HTTP proxy configuration', () => {
       await host.bindPort(8080, { protocol })
       expect(bind).toHaveBeenCalledWith({
         id: 'service',
+        bindId: 8080,
         internalPort: 8080,
         preferredExternalPort: port,
         transport,
@@ -326,6 +330,7 @@ describe('MultiHost.bindPort HTTP proxy configuration', () => {
       await host.bindPort(8080, { protocol, addSsl: {} })
       expect(bind).toHaveBeenLastCalledWith({
         id: 'service',
+        bindId: 8080,
         internalPort: 8080,
         preferredExternalPort: port,
         transport,
@@ -348,6 +353,7 @@ describe('MultiHost.bindPort HTTP proxy configuration', () => {
       })
       expect(bind).toHaveBeenCalledWith({
         id: 'service',
+        bindId: 8080,
         internalPort: 8080,
         preferredExternalPort: 8080,
         secure,
@@ -367,6 +373,7 @@ describe('MultiHost.bindPort HTTP proxy configuration', () => {
     })
     expect(bind).toHaveBeenCalledWith({
       id: 'service',
+      bindId: 8080,
       internalPort: 8080,
       preferredExternalPort: 8080,
       secure: null,

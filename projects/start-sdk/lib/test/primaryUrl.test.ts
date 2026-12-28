@@ -68,7 +68,7 @@ const host = (available: T.HostnameInfo[]): T.Host =>
             addressInfo: {
               username: null,
               hostId: 'ui-multi',
-              internalPort: 80,
+              bindId: '80',
               scheme: 'http',
               sslScheme: 'https',
               suffix: '',

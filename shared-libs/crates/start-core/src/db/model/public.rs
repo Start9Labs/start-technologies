@@ -87,9 +87,10 @@ impl Public {
                     host: Host {
                         bindings: Bindings(
                             [(
-                                80,
+                                80.into(),
                                 BindInfo {
                                     enabled: false,
+                                    internal_port: 80,
                                     options: BindOptions::server_ui(),
                                     net: NetInfo {
                                         assigned_port: None,

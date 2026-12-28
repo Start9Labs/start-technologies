@@ -59,7 +59,7 @@ export default class StartOsUiComponent {
     preferredLauncherAddress: null,
     addressInfo: {
       hostId: 'admin',
-      internalPort: 80,
+      bindId: '80',
       scheme: 'http',
       sslScheme: 'https',
       suffix: '',

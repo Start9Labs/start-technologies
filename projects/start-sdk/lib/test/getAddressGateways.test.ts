@@ -39,6 +39,7 @@ const host = (
   bindings: {
     3478: {
       enabled: true,
+      internalPort: 3478,
       options: {
         transport: ['tcp', 'udp'],
         preferredExternalPort: 3478,
@@ -58,7 +59,7 @@ const host = (
           preferredLauncherAddress: null,
           addressInfo: {
             hostId: 'turn',
-            internalPort: 3478,
+            bindId: '3478',
             username: null,
             scheme: null,
             sslScheme: null,

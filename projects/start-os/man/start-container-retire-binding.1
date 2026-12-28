@@ -4,7 +4,7 @@
 .SH NAME
 start\-container\-retire\-binding \- Retire one of a host\*(Aqs bindings
 .SH SYNOPSIS
-\fBstart\-container retire\-binding\fR [\fB\-\-format\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR> <\fIINTERNAL_PORT\fR> 
+\fBstart\-container retire\-binding\fR [\fB\-\-format\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR> <\fIBIND_ID\fR> 
 .SH DESCRIPTION
 Retire one of a host\*(Aqs bindings
 .SH OPTIONS
@@ -18,5 +18,5 @@ Print help
 <\fIID\fR>
 Host identifier
 .TP
-<\fIINTERNAL_PORT\fR>
-Internal port number
+<\fIBIND_ID\fR>
+Binding ID: the internal port unless the service chose a name, or a port range\*(Aqs first internal port

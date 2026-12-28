@@ -362,6 +362,16 @@ export type Percentage = z.output<typeof schemas.Percentage>
 export type PercentageInput = z.input<typeof schemas.Percentage>
 export type PluginId = z.output<typeof schemas.PluginId>
 export type PluginIdInput = z.input<typeof schemas.PluginId>
+
+/**
+ * A binding ID as earlier SDKs spell it: a number where it is a port.
+ */
+export type PortOrId = z.output<typeof schemas.PortOrId>
+
+/**
+ * A binding ID as earlier SDKs spell it: a number where it is a port.
+ */
+export type PortOrIdInput = z.input<typeof schemas.PortOrId>
 export type PreDownloadAlertWhen = z.output<typeof schemas.PreDownloadAlertWhen>
 export type PreDownloadAlertWhenInput = z.input<
   typeof schemas.PreDownloadAlertWhen
@@ -682,20 +692,12 @@ export type AddPrivateDomainParams = z.output<
 export type AddPrivateDomainParamsInput = z.input<
   typeof schemas.AddPrivateDomainParams
 >
-export type AddPublicDomainParams = z.output<
-  typeof schemas.AddPublicDomainParams
->
-export type AddPublicDomainParamsInput = z.input<
-  typeof schemas.AddPublicDomainParams
->
 export type AddReaderParams = z.output<typeof schemas.AddReaderParams>
 export type AddReaderParamsInput = z.input<typeof schemas.AddReaderParams>
 export type AddTunnelParams = z.output<typeof schemas.AddTunnelParams>
 export type AddTunnelParamsInput = z.input<typeof schemas.AddTunnelParams>
 export type AddVersionParams = z.output<typeof schemas.AddVersionParams>
 export type AddVersionParamsInput = z.input<typeof schemas.AddVersionParams>
-export type AddressInfo = z.output<typeof schemas.AddressInfo>
-export type AddressInfoInput = z.input<typeof schemas.AddressInfo>
 
 /**
  * The protocols a binding answers with, carried on the wire as the list itself.
@@ -720,8 +722,18 @@ export type BackupInitParams = z.output<typeof schemas.BackupInitParams>
 export type BackupInitParamsInput = z.input<typeof schemas.BackupInitParams>
 export type BackupTargetFS = z.output<typeof schemas.BackupTargetFS>
 export type BackupTargetFSInput = z.input<typeof schemas.BackupTargetFS>
-export type BindId = z.output<typeof schemas.BindId>
-export type BindIdInput = z.input<typeof schemas.BindId>
+
+/**
+ * Names a binding within its host.
+ * A port range answers to its internal start port, and no enabled binding may take that name.
+ */
+export type BindingId = z.output<typeof schemas.BindingId>
+
+/**
+ * Names a binding within its host.
+ * A port range answers to its internal start port, and no enabled binding may take that name.
+ */
+export type BindingIdInput = z.input<typeof schemas.BindingId>
 export type CancelInstallParams = z.output<typeof schemas.CancelInstallParams>
 export type CancelInstallParamsInput = z.input<
   typeof schemas.CancelInstallParams
@@ -924,12 +936,6 @@ export type GetServiceManifestParams = z.output<
 export type GetServiceManifestParamsInput = z.input<
   typeof schemas.GetServiceManifestParams
 >
-export type GetServicePortForwardParams = z.output<
-  typeof schemas.GetServicePortForwardParams
->
-export type GetServicePortForwardParamsInput = z.input<
-  typeof schemas.GetServicePortForwardParams
->
 export type GetSslCertificateParams = z.output<
   typeof schemas.GetSslCertificateParams
 >
@@ -1050,8 +1056,6 @@ export type PassthroughInfo = z.output<typeof schemas.PassthroughInfo>
 export type PassthroughInfoInput = z.input<typeof schemas.PassthroughInfo>
 export type PasswordType = z.output<typeof schemas.PasswordType>
 export type PasswordTypeInput = z.input<typeof schemas.PasswordType>
-export type PluginHostnameInfo = z.output<typeof schemas.PluginHostnameInfo>
-export type PluginHostnameInfoInput = z.input<typeof schemas.PluginHostnameInfo>
 export type PortForward = z.output<typeof schemas.PortForward>
 export type PortForwardInput = z.input<typeof schemas.PortForward>
 export type PreDownloadAlert = z.output<typeof schemas.PreDownloadAlert>
@@ -1177,10 +1181,6 @@ export type RestoreVolumeParamsInput = z.input<
 export type RestoreVolumeResult = z.output<typeof schemas.RestoreVolumeResult>
 export type RestoreVolumeResultInput = z.input<
   typeof schemas.RestoreVolumeResult
->
-export type RetireBindingParams = z.output<typeof schemas.RetireBindingParams>
-export type RetireBindingParamsInput = z.input<
-  typeof schemas.RetireBindingParams
 >
 export type RetireHostParams = z.output<typeof schemas.RetireHostParams>
 export type RetireHostParamsInput = z.input<typeof schemas.RetireHostParams>
@@ -1342,6 +1342,12 @@ export type ActionResultMember = z.output<typeof schemas.ActionResultMember>
 export type ActionResultMemberInput = z.input<typeof schemas.ActionResultMember>
 export type ActionResultV1 = z.output<typeof schemas.ActionResultV1>
 export type ActionResultV1Input = z.input<typeof schemas.ActionResultV1>
+export type AddPublicDomainParams = z.output<
+  typeof schemas.AddPublicDomainParams
+>
+export type AddPublicDomainParamsInput = z.input<
+  typeof schemas.AddPublicDomainParams
+>
 export type AddPublicDomainRes = z.output<typeof schemas.AddPublicDomainRes>
 export type AddPublicDomainResInput = z.input<typeof schemas.AddPublicDomainRes>
 export type AttachParams = z.output<typeof schemas.AttachParams>
@@ -1362,12 +1368,22 @@ export type BackupTarget = z.output<typeof schemas.BackupTarget>
  * A registered backup destination and its last source observation.
  */
 export type BackupTargetInput = z.input<typeof schemas.BackupTarget>
-export type ClearBindingsParams = z.output<typeof schemas.ClearBindingsParams>
-export type ClearBindingsParamsInput = z.input<
-  typeof schemas.ClearBindingsParams
->
+export type BindId = z.output<typeof schemas.BindId>
+export type BindIdInput = z.input<typeof schemas.BindId>
 export type CompatibleAlpnInfo = z.output<typeof schemas.CompatibleAlpnInfo>
 export type CompatibleAlpnInfoInput = z.input<typeof schemas.CompatibleAlpnInfo>
+
+/**
+ * A binding reference that also accepts `internalPort`, its name in earlier SDKs.
+ * `bindId` wins when a caller passes on a record carrying both.
+ */
+export type CompatibleBindId = z.output<typeof schemas.CompatibleBindId>
+
+/**
+ * A binding reference that also accepts `internalPort`, its name in earlier SDKs.
+ * `bindId` wins when a caller passes on a record carrying both.
+ */
+export type CompatibleBindIdInput = z.input<typeof schemas.CompatibleBindId>
 
 /**
  * Latest observed conversion attempt for one target/server backup.
@@ -1394,11 +1410,11 @@ export type DependencyMetadata = z.output<typeof schemas.DependencyMetadata>
 export type DependencyMetadataInput = z.input<typeof schemas.DependencyMetadata>
 export type ExportActionParams = z.output<typeof schemas.ExportActionParams>
 export type ExportActionParamsInput = z.input<typeof schemas.ExportActionParams>
-export type ExportServiceInterfaceParams = z.output<
-  typeof schemas.ExportServiceInterfaceParams
+export type GetServicePortForwardParams = z.output<
+  typeof schemas.GetServicePortForwardParams
 >
-export type ExportServiceInterfaceParamsInput = z.input<
-  typeof schemas.ExportServiceInterfaceParams
+export type GetServicePortForwardParamsInput = z.input<
+  typeof schemas.GetServicePortForwardParams
 >
 export type HostnameInfo = z.output<typeof schemas.HostnameInfo>
 export type HostnameInfoInput = z.input<typeof schemas.HostnameInfo>
@@ -1474,8 +1490,10 @@ export type ResetPasswordParams = z.output<typeof schemas.ResetPasswordParams>
 export type ResetPasswordParamsInput = z.input<
   typeof schemas.ResetPasswordParams
 >
-export type ServiceInterface = z.output<typeof schemas.ServiceInterface>
-export type ServiceInterfaceInput = z.input<typeof schemas.ServiceInterface>
+export type RetireBindingParams = z.output<typeof schemas.RetireBindingParams>
+export type RetireBindingParamsInput = z.input<
+  typeof schemas.RetireBindingParams
+>
 
 /**
  * The server's sessions, by credential type.
@@ -1526,18 +1544,6 @@ export type TrustedKey = z.output<typeof schemas.TrustedKey>
 export type TrustedKeyInput = z.input<typeof schemas.TrustedKey>
 export type UpdateSystemParams = z.output<typeof schemas.UpdateSystemParams>
 export type UpdateSystemParamsInput = z.input<typeof schemas.UpdateSystemParams>
-export type UrlPluginClearUrlsParams = z.output<
-  typeof schemas.UrlPluginClearUrlsParams
->
-export type UrlPluginClearUrlsParamsInput = z.input<
-  typeof schemas.UrlPluginClearUrlsParams
->
-export type UrlPluginExportUrlParams = z.output<
-  typeof schemas.UrlPluginExportUrlParams
->
-export type UrlPluginExportUrlParamsInput = z.input<
-  typeof schemas.UrlPluginExportUrlParams
->
 export type VerifyCifsParams = z.output<typeof schemas.VerifyCifsParams>
 export type VerifyCifsParamsInput = z.input<typeof schemas.VerifyCifsParams>
 export type WifiListInfo = z.output<typeof schemas.WifiListInfo>
@@ -1569,6 +1575,22 @@ export type BindingSetGuaWanParams = z.output<
 >
 export type BindingSetGuaWanParamsInput = z.input<
   typeof schemas.BindingSetGuaWanParams
+>
+export type ClearBindingsParams = z.output<typeof schemas.ClearBindingsParams>
+export type ClearBindingsParamsInput = z.input<
+  typeof schemas.ClearBindingsParams
+>
+export type CompatibleAddressInfo = z.output<
+  typeof schemas.CompatibleAddressInfo
+>
+export type CompatibleAddressInfoInput = z.input<
+  typeof schemas.CompatibleAddressInfo
+>
+export type CompatiblePluginHostnameInfo = z.output<
+  typeof schemas.CompatiblePluginHostnameInfo
+>
+export type CompatiblePluginHostnameInfoInput = z.input<
+  typeof schemas.CompatiblePluginHostnameInfo
 >
 export type CreateTaskParams = z.output<typeof schemas.CreateTaskParams>
 export type CreateTaskParamsInput = z.input<typeof schemas.CreateTaskParams>
@@ -1634,6 +1656,8 @@ export type StatusInfo = z.output<typeof schemas.StatusInfo>
 export type StatusInfoInput = z.input<typeof schemas.StatusInfo>
 export type TaskEntry = z.output<typeof schemas.TaskEntry>
 export type TaskEntryInput = z.input<typeof schemas.TaskEntry>
+export type AddressInfo = z.output<typeof schemas.AddressInfo>
+export type AddressInfoInput = z.input<typeof schemas.AddressInfo>
 export type CheckDependenciesResult = z.output<
   typeof schemas.CheckDependenciesResult
 >
@@ -1686,6 +1710,8 @@ export type PackageVersionExport = z.output<typeof schemas.PackageVersionExport>
 export type PackageVersionExportInput = z.input<
   typeof schemas.PackageVersionExport
 >
+export type PluginHostnameInfo = z.output<typeof schemas.PluginHostnameInfo>
+export type PluginHostnameInfoInput = z.input<typeof schemas.PluginHostnameInfo>
 
 /**
  * A contiguous binding keyed by its internal start port in [`BindingRanges`].
@@ -1706,10 +1732,30 @@ export type CompatibleBindOptions = z.output<
 export type CompatibleBindOptionsInput = z.input<
   typeof schemas.CompatibleBindOptions
 >
+export type ExportServiceInterfaceParams = z.output<
+  typeof schemas.ExportServiceInterfaceParams
+>
+export type ExportServiceInterfaceParamsInput = z.input<
+  typeof schemas.ExportServiceInterfaceParams
+>
 export type Manifest = z.output<typeof schemas.Manifest>
 export type ManifestInput = z.input<typeof schemas.Manifest>
 export type PackageIndex = z.output<typeof schemas.PackageIndex>
 export type PackageIndexInput = z.input<typeof schemas.PackageIndex>
+export type ServiceInterface = z.output<typeof schemas.ServiceInterface>
+export type ServiceInterfaceInput = z.input<typeof schemas.ServiceInterface>
+export type UrlPluginClearUrlsParams = z.output<
+  typeof schemas.UrlPluginClearUrlsParams
+>
+export type UrlPluginClearUrlsParamsInput = z.input<
+  typeof schemas.UrlPluginClearUrlsParams
+>
+export type UrlPluginExportUrlParams = z.output<
+  typeof schemas.UrlPluginExportUrlParams
+>
+export type UrlPluginExportUrlParamsInput = z.input<
+  typeof schemas.UrlPluginExportUrlParams
+>
 export type BindOptions = z.output<typeof schemas.BindOptions>
 export type BindOptionsInput = z.input<typeof schemas.BindOptions>
 export type FullIndex = z.output<typeof schemas.FullIndex>

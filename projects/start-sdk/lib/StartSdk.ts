@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises'
 import * as actions from '@start9labs/start-core/actions'
 import { InputSpec } from '@start9labs/start-core/actions/input/builder/inputSpec'
+import { ExportedHostname } from '@start9labs/start-core/Effects'
 import { List } from '@start9labs/start-core/actions/input/builder/list'
 import { Value } from '@start9labs/start-core/actions/input/builder/value'
 import { Variants } from '@start9labs/start-core/actions/input/builder/variants'
@@ -75,8 +76,16 @@ import {
 import { createVolumes } from './util/Volume'
 import { getDataVersion, setDataVersion } from './version'
 
+/** StartOS prefills a URL plugin action with both fields. */
+type UrlPluginBindId =
+  | { bindId: string }
+  | {
+      /** @deprecated Declare `bindId`. A string where the service named the binding. */
+      internalPort: number
+    }
+
 /** The minimum StartOS version required by this SDK release */
-export const OSVersion = testTypeVersion('0.4.3')
+export const OSVersion = testTypeVersion('0.4.4')
 
 // prettier-ignore
 type AnyNeverCond<T extends any[], Then, Else> = 
@@ -312,7 +321,7 @@ export class StartSdk<Manifest extends T.SDKManifest> {
          * Retrieve one of this package's own hosts by id, with reactive read
          * strategies (`const`/`once`/`watch`/`onChange`/`waitFor`). Reach an
          * exported service interface by walking the host:
-         * `host.bindings[internalPort].interfaces[id]` (single-port) or
+         * `host.bindings[bindId].interfaces[id]` (single-port) or
          * `host.bindingRanges[internalStartPort].interface` (port range).
          *
          * Pass an optional `map` (and `eq`) to react to only a slice of the
@@ -359,7 +368,7 @@ export class StartSdk<Manifest extends T.SDKManifest> {
          * SOCKS proxy.
          *
          * @param effects - The effects context
-         * @param opts - `{ hostId, packageId?, internalPort, ssl?, fallbackPort? }`.
+         * @param opts - `{ hostId, packageId?, bindId, ssl?, fallbackPort? }`.
          * Pass `ssl` only for a binding publishing both a plaintext and a TLS
          * address; `fallbackPort` only for a flag that must be passed even while
          * the dependency is absent (tor's SOCKS 9050).
@@ -1097,8 +1106,7 @@ export class StartSdk<Manifest extends T.SDKManifest> {
                     packageId: T.PackageId
                     interfaceId: T.ServiceInterfaceId
                     hostId: T.HostId
-                    internalPort: number
-                  }
+                  } & UrlPluginBindId
                 }
               >
             },
@@ -1109,21 +1117,19 @@ export class StartSdk<Manifest extends T.SDKManifest> {
           exportUrl: (
             effects: T.Effects,
             options: {
-              hostnameInfo: T.PluginHostnameInfo
+              hostnameInfo: ExportedHostname
               removeAction: ActionInfo<
                 T.ActionId,
                 {
-                  urlPluginMetadata: T.PluginHostnameInfo & {
-                    interfaceId: T.ServiceInterfaceId
-                  }
+                  urlPluginMetadata: Omit<T.PluginHostnameInfo, 'bindId'> &
+                    UrlPluginBindId & { interfaceId: T.ServiceInterfaceId }
                 }
               > | null
               overflowActions: ActionInfo<
                 T.ActionId,
                 {
-                  urlPluginMetadata: T.PluginHostnameInfo & {
-                    interfaceId: T.ServiceInterfaceId
-                  }
+                  urlPluginMetadata: Omit<T.PluginHostnameInfo, 'bindId'> &
+                    UrlPluginBindId & { interfaceId: T.ServiceInterfaceId }
                 }
               >[]
             },

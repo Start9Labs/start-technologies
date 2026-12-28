@@ -3,6 +3,7 @@ import { knownProtocols } from '../interfaces/Host'
 import {
   AddressInfo,
   BindInfo,
+  CompatibleBindIdInput,
   DerivedAddressInfo,
   Host,
   Hostname,
@@ -228,7 +229,7 @@ export type FilledBindInfo = Omit<BindInfo, 'interfaces'> & {
 
 /** A {@link Host} whose single-port bindings expose {@link Filled} interface addresses. Returned by `sdk.host.get`/`getOwn`. */
 export type FilledHost = Omit<Host, 'bindings'> & {
-  bindings: { [internalPort: number]: FilledBindInfo }
+  bindings: { [bindId: string]: FilledBindInfo }
 }
 const either =
   <A>(...args: ((a: A) => boolean)[]) =>
@@ -439,6 +440,12 @@ export function filterNonLocal(hostnames: HostnameInfo[]): HostnameInfo[] {
   return filterRec(hostnames, nonLocalFilter, false)
 }
 
+/** Names a binding of a host: its ID, or its internal port where the two are the same. */
+export type BindIdRef = CompatibleBindIdInput
+
+export const resolveBindId = (ref: BindIdRef): string =>
+  `${'bindId' in ref ? ref.bindId : ref.internalPort}`
+
 const HELPER_KEYS = [
   'toUrl',
   'format',
@@ -451,10 +458,11 @@ const HELPER_KEYS = [
 
 export const filledAddress = (
   host: Host,
-  addressInfo: AddressInfo,
+  address: Omit<AddressInfo, 'bindId' | 'internalPort'> & BindIdRef,
 ): FilledAddressInfo => {
+  const addressInfo = { ...address, bindId: resolveBindId(address) }
   const toUrl = addressHostToUrl.bind(null, addressInfo)
-  const binding = host.bindings[addressInfo.internalPort]
+  const binding = host.bindings[addressInfo.bindId]
   const hostnames = binding ? getEnabledAddresses(binding.addresses) : []
 
   function filledAddressFromHostnames<F extends Filter>(
@@ -536,8 +544,8 @@ export const filledAddress = (
  */
 export function fillHost(host: Host): FilledHost {
   const bindings = Object.fromEntries(
-    Object.entries(host.bindings).map(([internalPort, bind]) => [
-      internalPort,
+    Object.entries(host.bindings).map(([bindId, bind]) => [
+      bindId,
       {
         ...bind,
         interfaces: Object.fromEntries(

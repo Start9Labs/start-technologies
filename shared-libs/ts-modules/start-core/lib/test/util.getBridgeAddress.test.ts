@@ -1,5 +1,6 @@
 import { Effects } from '../Effects'
 import { Host } from '../osBindings'
+import { BindIdRef } from '../util/filledAddress'
 import { getBridgeAddress } from '../util/GetHostInfo'
 
 const ipRow = (ssl: boolean, port: number) => ({
@@ -51,19 +52,25 @@ const effects = (h: Host | null) =>
 
 describe('getBridgeAddress', () => {
   test('names the server rather than its bridge IP', async () => {
-    const at = (ssl: boolean) =>
+    const at = (ref: BindIdRef, ssl: boolean) =>
       getBridgeAddress(effects(host), {
         hostId: 'rpc',
         packageId: 'bitcoind',
-        internalPort: 8332,
+        ...ref,
         ssl,
       }).once()
-    expect(await at(false)).toBe('startos.internal:8332')
-    expect(await at(true)).toBe('startos.internal:54404')
+    for (const ref of [
+      { bindId: 8332 },
+      { bindId: '8332' },
+      { internalPort: 8332 },
+    ]) {
+      expect(await at(ref, false)).toBe('startos.internal:8332')
+      expect(await at(ref, true)).toBe('startos.internal:54404')
+    }
   })
 
   test('an absent dependency falls back to the server IP', async () => {
-    const opts = { hostId: 'socks', packageId: 'tor', internalPort: 9050 }
+    const opts = { hostId: 'socks', packageId: 'tor', bindId: 9050 }
     expect(await getBridgeAddress(effects(null), opts).once()).toBeNull()
     expect(
       await getBridgeAddress(effects(null), {

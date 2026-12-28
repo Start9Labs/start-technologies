@@ -11,7 +11,7 @@ use crate::net::service_interface::{
 use crate::service::effects::callbacks::CallbackHandler;
 use crate::service::effects::prelude::*;
 use crate::service::rpc::CallbackId;
-use crate::{HostId, PackageId, ServiceInterfaceId};
+use crate::{BindingId, HostId, PackageId, ServiceInterfaceId};
 
 // Service interfaces are stored under the binding that exported them.
 #[derive(Debug, Clone, Serialize, Deserialize, visit_rs::VisitFields)]
@@ -46,7 +46,7 @@ pub async fn export_service_interface(
     let package_id = context.seed.id.clone();
 
     let host_id = address_info.host_id.clone();
-    let internal_port = address_info.internal_port;
+    let bind_id = address_info.bind_id.clone();
     let service_interface = ServiceInterface {
         id: id.clone(),
         name,
@@ -73,8 +73,8 @@ pub async fn export_service_interface(
                 .as_idx_mut(&host_id)
                 .or_not_found(&host_id)?
                 .as_bindings_mut()
-                .as_idx_mut(&internal_port)
-                .or_not_found(internal_port)?
+                .as_idx_mut(&bind_id)
+                .or_not_found(&bind_id)?
                 .as_interfaces_mut()
                 .insert(&id, &service_interface)?;
             Ok(())
@@ -147,7 +147,7 @@ pub async fn export_range_service_interface(
 }
 
 /// An exported interface id lives under exactly one binding or range. When a
-/// package update moves an interface (new internal port, host, or origin kind),
+/// package update moves an interface (new binding, host, or origin kind),
 /// re-exporting it must remove the record under its old location —
 /// `clear_service_interfaces` won't, since the id is still exported.
 fn remove_interface_records(
@@ -170,18 +170,18 @@ fn remove_interface_records(
     Ok(())
 }
 
-/// Single-port service interface lookup, with the `(host, internal port)` the
+/// Single-port service interface lookup, with the host and binding the
 /// interface lives under. Range interfaces are excluded; they have no
 /// addressable `AddressInfo` and are read off the host model.
 fn find_service_interface_location(
     hosts: &Hosts,
     id: &ServiceInterfaceId,
-) -> Option<(HostId, u16, ServiceInterface)> {
+) -> Option<(HostId, BindingId, ServiceInterface)> {
     hosts.0.iter().find_map(|(host_id, host)| {
-        host.bindings.iter().find_map(|(port, bind)| {
+        host.bindings.iter().find_map(|(bind_id, bind)| {
             bind.interfaces
                 .get(id)
-                .map(|iface| (host_id.clone(), *port, iface.clone()))
+                .map(|iface| (host_id.clone(), bind_id.clone(), iface.clone()))
         })
     })
 }
@@ -192,7 +192,7 @@ fn list_all_service_interfaces(hosts: &Hosts) -> BTreeMap<ServiceInterfaceId, Se
         .values()
         .flat_map(|host| host.bindings.values())
         .flat_map(|bind| bind.interfaces.iter())
-        .map(|(id, iface)| (id.clone(), iface.clone()))
+        .map(|(id, iface)| (id.clone(), iface.clone().into_service_view()))
         .collect()
 }
 
@@ -241,13 +241,15 @@ impl HostsWatch {
 fn interface_ptr(
     package_id: &PackageId,
     host_id: &HostId,
-    port: u16,
+    bind_id: &BindingId,
     id: &ServiceInterfaceId,
 ) -> String {
     if package_id.is_start_os() {
-        format!("/public/serverInfo/network/host/bindings/{port}/interfaces/{id}")
+        format!("/public/serverInfo/network/host/bindings/{bind_id}/interfaces/{id}")
     } else {
-        format!("/public/packageData/{package_id}/hosts/{host_id}/bindings/{port}/interfaces/{id}")
+        format!(
+            "/public/packageData/{package_id}/hosts/{host_id}/bindings/{bind_id}/interfaces/{id}"
+        )
     }
 }
 
@@ -283,7 +285,9 @@ pub async fn get_service_interface(
     let located = hosts_watch
         .peek_hosts()?
         .and_then(|hosts| find_service_interface_location(&hosts, &service_interface_id));
-    let res = located.as_ref().map(|(_, _, iface)| iface.clone());
+    let res = located
+        .as_ref()
+        .map(|(_, _, iface)| iface.clone().into_service_view());
 
     if let Some(callback) = callback {
         let callback = callback.register(&context.seed.persistent_container);
@@ -291,8 +295,8 @@ pub async fn get_service_interface(
         // Watch only the interface's own node, not the whole hosts map (which
         // churns on every gateway/mDNS/domain change). Fall back to the broad
         // watch until it's exported, so we fire when it first appears.
-        if let Some((host_id, port, _)) = &located {
-            let ptr = interface_ptr(&package_id, host_id, *port, &service_interface_id)
+        if let Some((host_id, bind_id, _)) = &located {
+            let ptr = interface_ptr(&package_id, host_id, bind_id, &service_interface_id)
                 .parse()
                 .expect("valid json pointer");
             let mut watch = context
