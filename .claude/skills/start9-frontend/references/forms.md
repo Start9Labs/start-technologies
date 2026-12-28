@@ -35,19 +35,49 @@ protected readonly form = inject(NonNullableFormBuilder).group({
 </form>
 ```
 
-**A label goes inside the textfield only at size `m` or `l`.** A size-`s` textfield has no room
-for one, so Taiga draws an inner `label[tuiLabel]` above the box, over whatever sits there. Size
-`s` comes from `tuiTextfieldSize="s"`, from a `tuiForm="s"` (which passes its size to its
-textfields), or from an `s` set by `tuiTextfieldOptionsProvider`. There, the label wraps the
-textfield instead, and Taiga stacks the two:
+**A label goes inside the textfield only when it is short, and only at size `m` or `l`.** An
+inner label stays on one line: Taiga ellipsizes it at boosted specificity
+(`[tuiLabel][tuiLabel][tuiLabel]` in `@taiga-ui/styles/components/textfield.less`), and
+`tuiFade` on it only trades the ellipsis for a fade. Never override that with CSS. Any
+explanation goes in a `<tui-icon [tuiTooltip]="…" />` inside the same textfield (Taiga's Input
+page, Basic). A size-`s` textfield has no room for a label at all, so Taiga draws an inner
+`label[tuiLabel]` above the box, over whatever sits there. Size `s` comes from
+`tuiTextfieldSize="s"`, from a `tuiForm="s"` (which passes its size to its textfields), or from
+an `s` set by `tuiTextfieldOptionsProvider`. At size `s`, and for a label that must be long, the
+label wraps the textfield instead; Taiga stacks the two and lets the label wrap:
 `<label tuiLabel>Fiscal year<tui-textfield>…</tui-textfield></label>`.
 
 Password reveal: `<tui-icon tuiPassword />` inside the textfield — **import `TuiIcon`
 alongside `TuiPassword`**, or `TuiPassword` matches the bare element name, `TuiIcons`
 never applies, and the page dies at runtime with `NG0201: No provider for TuiIcons`
-that `strictTemplates` cannot see. Selects:
-`<tui-textfield tuiChevron [stringify]="fn"><input tuiSelect /><tui-data-list *tuiDropdown>…`
-(or `<tui-data-list-wrapper *tuiDropdown [items]="…" />`). A radio group is one
+that `strictTemplates` cannot see.
+
+**Selects use the native picker on phones** (Taiga's Select page, Native picker). The closed
+field can still truncate; opening it shows the device's option list. `TuiSelect` bundles
+`TuiNativeSelect` (`select[tuiSelect]`, taking `[items]`, `[labels]` for optgroups and
+`[placeholder]`). Use a shared `[stringify]` on the textfield for object values. Keep the desktop
+dropdown in its own `@if`: a control-flow block with two root nodes misses the textfield's
+`input` slot (Angular's NG8011).
+
+Inside the owning `[formGroup]`, bind both branches to the same control. Import
+`ReactiveFormsModule`, `TuiChevron`, `TuiDataListWrapper` and `TuiSelect`, and set
+`protected readonly mobile = inject(WA_IS_MOBILE)`.
+
+```angular
+<tui-textfield tuiChevron [tuiTextfieldCleaner]="false">
+  <label tuiLabel>Subnet</label>
+  @if (mobile) {
+    <select tuiSelect formControlName="subnet" [items]="subnets"></select>
+  } @else {
+    <input tuiSelect formControlName="subnet" />
+  }
+  @if (!mobile) {
+    <tui-data-list-wrapper *tuiDropdown [items]="subnets" />
+  }
+</tui-textfield>
+```
+
+A radio group is one
 `<tui-radio-list formControlName="x" [items]="…" [itemContent]="tpl" />` (kit) — never a
 `tuiGroup` of hand-written `label tuiBlock` + `input tuiRadio` rows.
 

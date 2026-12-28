@@ -12,9 +12,10 @@ Rust crates powering the StartWRT router daemon and CLI — members of the root 
 
 Other directories:
 
-- `firstboot_config/` — Factory-default UCI configs, copied into the OpenWrt image's `/etc/config/` at image staging time (`../build/stage-files.sh`)
-- `hotplug/` — Interface hotplug scripts (proxy ARP, published ports, port control, remote access, SmartDNS), staged into the image's `/etc/hotplug.d/iface/`
-- `nftables/` — nftables include files auto-loaded by fw4, staged into the image's `/usr/share/nftables.d/table-pre/`; those in `nftables/ruleset-pre/` go to `/usr/share/nftables.d/ruleset-pre/`, outside `table inet fw4`, and those in `nftables/chain-pre/<chain>/` go to `/usr/share/nftables.d/chain-pre/<chain>/`, at the top of that fw4 chain
+- `firstboot_config/` — The image's factory UCI configs. `startwrt-image` supplies them to OpenWrt's `rootfs-overlay` to populate `/etc/config/` during image assembly
+- `files/` — Init scripts, the serial console dispatcher and the sysupgrade keep lists, which the `startwrt` and `startwrt-image` packages install (`../package/startwrt/Makefile`)
+- `hotplug/` — Interface hotplug scripts (proxy ARP, published ports, port control, remote access, SmartDNS), installed in `/etc/hotplug.d/iface/`
+- `nftables/` — fw4 includes, laid out as under `/usr/share/nftables.d/`: `table-pre/` inside `table inet fw4`, `ruleset-pre/` outside it, and `chain-pre/<chain>/` at the top of that fw4 chain. The package installs them in `/usr/share/startwrt/nftables.d/`; adoption or `startwrt-image` links them into place
 - `config_experiments/` — Reference UCI configs for manual testing
 - `notes/` — Research notes
 

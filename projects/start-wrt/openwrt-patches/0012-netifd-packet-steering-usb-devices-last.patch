@@ -14,7 +14,7 @@ rules, so an adapter never moves another device. It gets the
 least-loaded CPUs that remain.
 
 Start9 downstream patch (start-technologies projects/start-wrt).
-Applies to: openwrt v25.12.6
+Applies to: openwrt v25.12.7
 
 --- a/package/network/config/netifd/files/usr/libexec/network/packet-steering.uc
 +++ b/package/network/config/netifd/files/usr/libexec/network/packet-steering.uc

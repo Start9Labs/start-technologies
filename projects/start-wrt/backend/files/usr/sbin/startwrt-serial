@@ -1,0 +1,41 @@
+#!/bin/sh
+# Connect stdin/stdout/stderr to the console device.
+# Required because procd's "respawn" action (unlike "askconsole") does not
+# set up a controlling terminal for the process.
+exec </dev/console >/dev/console 2>&1
+
+# Suppress kernel messages on the serial console — printk writes directly
+# to the UART and corrupts terminal I/O (echo, input) for interactive use.
+dmesg -n 1
+
+# Determine the boot block device from root= in /proc/cmdline
+boot_part=$(cat /proc/cmdline | tr ' ' '\n' | sed -n 's|^root=/dev/||p')
+case "$boot_part" in
+    mmcblk*p[0-9]*) boot_dev="${boot_part%p[0-9]*}" ;;
+    sd*[0-9]*)      boot_dev=$(echo "$boot_part" | sed 's/[0-9]*$//') ;;
+    *)              boot_dev="" ;;
+esac
+
+# Check device type via sysfs: eMMC reports "MMC", SD cards report "SD"
+boot_type=""
+[ -n "$boot_dev" ] && [ -f "/sys/block/$boot_dev/device/type" ] && \
+    boot_type=$(cat "/sys/block/$boot_dev/device/type")
+
+if [ "$boot_type" != "MMC" ]; then
+    # Booted from removable media — setup wizard mode.
+    echo ""
+    echo "========================================"
+    echo "   StartWRT Setup Mode"
+    echo "========================================"
+    echo ""
+    echo "Connect to WiFi 'StartWRT' to run the setup wizard."
+    echo "If WiFi is not broadcasting, the board's EEPROM has no"
+    echo "WiFi password — connect via ethernet to run the wizard."
+    echo ""
+    echo "Log in below for advanced options."
+    echo ""
+fi
+
+while :; do
+    /bin/login
+done

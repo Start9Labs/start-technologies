@@ -1,7 +1,10 @@
 import { inject, Injectable, signal } from '@angular/core'
 import { Router } from '@angular/router'
-import { AuthKeyService } from '@start9labs/shared'
+import { AuthKeyService, isNetworkError, pauseFor } from '@start9labs/shared'
 import { ApiService } from './api/api.service'
+import { PROBE_TIMEOUT_MS } from './connection.service'
+
+const STATUS_RETRY_MS = 3000
 
 @Injectable({
   providedIn: 'root',
@@ -19,6 +22,9 @@ export class AuthService {
 
   /** Whether the device is in setup mode (booted from microSD). */
   readonly setupMode = signal(false)
+
+  /** A package install the user has not yet adopted. */
+  readonly guest = signal(false)
 
   /** Disk state from setup status check. */
   readonly setupDisk = signal<{
@@ -40,9 +46,30 @@ export class AuthService {
         .then(res => {
           this.setupMode.set(res.setupMode)
           this.setupDisk.set(res.disk)
+          this.guest.set(res.guest)
         })
-        .catch(() => this.setupMode.set(false)),
+        .catch(() => {
+          this.setupMode.set(false)
+          this.awaitGuest()
+        }),
     ]).then(() => {})
+  }
+
+  /** A late answer supplies `guest` alone. */
+  private async awaitGuest(): Promise<void> {
+    for (;;) {
+      await pauseFor(STATUS_RETRY_MS)
+      try {
+        const { guest } = await this.api.setupStatus(PROBE_TIMEOUT_MS)
+        if (guest) {
+          this.guest.set(true)
+          this.router.navigate(['.'])
+        }
+        return
+      } catch (e: unknown) {
+        if (!isNetworkError(e)) return
+      }
+    }
   }
 
   /** Resolves once the initialization check has completed. */
