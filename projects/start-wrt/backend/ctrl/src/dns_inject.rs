@@ -368,7 +368,10 @@ struct NetSnapshot {
 
 impl NetSnapshot {
     fn reservations(&self, mac: &str) -> &[Ipv4Addr] {
-        self.reserved.get(mac).map(Vec::as_slice).unwrap_or_default()
+        self.reserved
+            .get(mac)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 }
 
@@ -1081,7 +1084,7 @@ fn unleased_addrs(
     let available_profile =
         |ip| profile_for(&snapshot.profiles, ip).filter(|_| !leased_addrs.contains(&ip));
     let confirmed = HashSet::new();
-    let seen = neighbors
+    let seen: Vec<_> = neighbors
         .iter()
         .filter(|e| e.mac == mac && e.has_usable_nud_state())
         .filter_map(|e| {
@@ -1097,14 +1100,20 @@ fn unleased_addrs(
             };
             on_profile.then_some((ip, e))
         })
-        .min_by_key(|(ip, e)| {
-            (
-                e.placement_key(&confirmed, learned_on),
-                !reserved.contains(ip),
-            )
-        });
-    if let Some((ip, _)) = seen {
-        return vec![ip];
+        .collect();
+    let best = seen.iter().min_by_key(|(ip, e)| {
+        (
+            e.placement_key(&confirmed, learned_on),
+            !reserved.contains(ip),
+        )
+    });
+    if let Some(&(ip, placed)) = best {
+        // The device's own profile answers only at a reserved address.
+        let fixed = seen
+            .iter()
+            .filter(|_| assigned)
+            .find(|(ip, e)| e.interface == placed.interface && reserved.contains(ip));
+        return vec![fixed.map_or(ip, |&(fixed, _)| fixed)];
     }
     let (expected, other): (Vec<_>, Vec<_>) = reserved
         .iter()
@@ -4412,6 +4421,32 @@ dhcp-name-match=set:dhcp_bogus_hostname,wpad
             .reserved
             .insert(REBOOTED.into(), vec![own, on_learned]);
         assert_eq!(served(&snapshot), "192.168.1.60 switch.lan\n");
+    }
+
+    #[test]
+    fn an_assigned_name_stays_at_its_reservation_when_the_device_has_a_second_address() {
+        let (mut snapshot, reach, _) = reboot_fixture();
+        snapshot.named.insert(REBOOTED.into(), "nas".into());
+        let fixed = [192, 168, 1, 50].into();
+        snapshot.reserved.insert(REBOOTED.into(), vec![fixed]);
+        let mut seen = [
+            neighbor(REBOOTED, [192, 168, 1, 60].into(), "br-lan.1"),
+            neighbor(REBOOTED, fixed, "br-lan.1"),
+        ];
+        for state in ["REACHABLE", "STALE"] {
+            seen[1].state = state.into();
+            assert_eq!(
+                rendered_after_reboot(&snapshot, &reach, &HashMap::new(), &seen),
+                ["192.168.1.50 nas.lan\n", "", "192.168.1.50 nas.lan\n"],
+                "{state}"
+            );
+        }
+        seen[0] = neighbor(REBOOTED, [192, 168, 101, 60].into(), "br-lan.101");
+        assert_eq!(
+            rendered_after_reboot(&snapshot, &reach, &HashMap::new(), &seen),
+            ["", "", "192.168.101.60 nas.lan\n"],
+            "a stale reservation does not hold a device seen on another profile"
+        );
     }
 
     #[test]
