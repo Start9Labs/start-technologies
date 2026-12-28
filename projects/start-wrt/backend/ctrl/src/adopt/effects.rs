@@ -31,6 +31,11 @@ const ALWAYS: &[(&str, &str)] = &[
     ),
     (
         "firewall",
+        "local router management is limited to the Admin profile once an Admin Wi-Fi password \
+         or a direct Admin Ethernet port is active",
+    ),
+    (
+        "firewall",
         "Remote Access is set to Never, or to the setting a removed install left behind; \
          Never closes SSH sessions to the router's WAN address",
     ),

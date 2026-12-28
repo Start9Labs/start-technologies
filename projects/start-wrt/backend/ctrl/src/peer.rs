@@ -6,7 +6,7 @@ use serde::Deserialize;
 use uciedit::openwrt::NetworkInterface;
 use uciedit::{Arena, Configs};
 
-use crate::profiles::{Lookup, UciProfile};
+use crate::profiles::{has_profile_config, Lookup};
 use crate::reservations::{profile_networks, ProfileNetwork};
 use crate::vpn_server::UciVpnServer;
 use crate::wan::WAN_INTERFACE;
@@ -50,7 +50,6 @@ impl PeerNetworks {
     fn parse(ctx: impl CtrlContext, cfgs: &Configs) -> Result<Self, Error> {
         let lookup = Lookup::parse(ctx, cfgs)?;
         let sections = &cfgs["startwrt"].sections;
-        let has_profile_config = sections.iter().any(|s| s.ty() == UciProfile::TY);
         let vpn_servers = sections
             .iter()
             .filter_map(|s| s.get::<UciVpnServer>().ok())
@@ -63,7 +62,7 @@ impl PeerNetworks {
             .map(|iface| iface.device);
         Ok(Self {
             profiles: profile_networks(cfgs, &lookup),
-            has_profile_config,
+            has_profile_config: has_profile_config(&cfgs["startwrt"]),
             awaits_admin: crate::admin_access::awaits_admin(&cfgs["startwrt"]),
             vpn_servers,
             wan_device,

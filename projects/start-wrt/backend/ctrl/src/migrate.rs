@@ -363,12 +363,11 @@ async fn apply_pending(root: &Path, progress: &mut Progress) -> Result<(), Error
     Ok(())
 }
 
-/// Brings a configuration being adopted up to date, returning the migrations
-/// applied: those a kept record leaves pending. Without a record, every
-/// migration is marked applied.
+/// The pending migrations applied at adoption. Without a record, marks them applied.
 pub async fn on_adopt(root: &Path) -> Result<usize, Error> {
     let record = root.join(RECORD);
     if read_record(&record).await?.is_none() {
+        defer_package_router_access_cutover(root).await?;
         write_record(&record, MIGRATIONS.len()).await?;
         return Ok(0);
     }
@@ -410,6 +409,16 @@ async fn has_run_startwrt(root: &Path) -> bool {
 
 fn under(root: &Path, path: &Path) -> PathBuf {
     root.join(path.strip_prefix("/").unwrap_or(path))
+}
+
+pub(crate) async fn record_predates_router_access(root: &Path) -> Result<bool, Error> {
+    let Some(applied) = read_record(&root.join(RECORD)).await? else {
+        return Ok(false);
+    };
+    Ok(MIGRATIONS
+        .iter()
+        .skip(applied)
+        .any(|&migration| matches!(migration, Migration::RestrictProfileRouterAccess)))
 }
 
 async fn read_record(record: &Path) -> Result<Option<usize>, Error> {
@@ -781,19 +790,26 @@ async fn remove_orphaned_profile_routing(root: &Path) -> Result<(), Error> {
 }
 
 async fn restrict_profile_router_access(root: &Path) -> Result<(), Error> {
-    let arena = Arena::new();
-    // The daemon restricts a live router once Admin has a working way in.
     if crate::adopt::package_install_under(root) {
-        let mut cfgs = parse_all(uci_root(root), &arena, &["startwrt"]).await?;
-        if crate::admin_access::await_cutover(&mut cfgs["startwrt"])? {
-            dump_all(uci_root(root), cfgs).await?;
-        }
-        return Ok(());
+        return defer_package_router_access_cutover(root).await;
     }
+    let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, crate::admin_access::CONFIGS).await?;
     if crate::admin_access::restrict_or_await(&mut cfgs)? {
         cfgs.remove("network");
         cfgs.remove("wireless");
+        dump_all(uci_root(root), cfgs).await?;
+    }
+    Ok(())
+}
+
+/// Leaves the live firewall to the managed daemon's cutover.
+async fn defer_package_router_access_cutover(root: &Path) -> Result<(), Error> {
+    let arena = Arena::new();
+    let mut cfgs = parse_all(uci_root(root), &arena, &["startwrt"]).await?;
+    if crate::profiles::has_profile_config(&cfgs["startwrt"])
+        && crate::admin_access::await_cutover(&mut cfgs["startwrt"])?
+    {
         dump_all(uci_root(root), cfgs).await?;
     }
     Ok(())
@@ -1356,6 +1372,31 @@ config interface 'lan'
             let firewall = read(&dir, "etc/config/firewall");
             assert_eq!(firewall.matches("option input 'ACCEPT'").count(), 1);
             assert!(!awaits());
+        }
+    }
+
+    #[tokio::test]
+    async fn readopting_retained_package_profiles_defers_cutover() {
+        let previous = pending(Migration::RestrictProfileRouterAccess);
+        for record_at_install in [Some(previous.as_str()), None] {
+            let dir = router(record_at_install, true);
+            crate::adopt::stage_package(dir.path());
+            let startwrt = format!(
+                "config install 'install'\n\toption mode 'apk'\n\n{LEGACY_PROFILES}"
+            );
+            write(&dir, "etc/config/startwrt", &startwrt);
+            write(&dir, "etc/config/firewall", LEGACY_PROFILE_ZONES);
+            run(dir.path()).await.unwrap();
+            assert_eq!(read(&dir, "etc/config/startwrt"), startwrt);
+
+            on_adopt(dir.path()).await.unwrap();
+            assert_eq!(record(&dir), current());
+            assert!(!record_predates_router_access(dir.path()).await.unwrap());
+            assert_eq!(read(&dir, "etc/config/firewall"), LEGACY_PROFILE_ZONES);
+            let arena = Arena::new();
+            let startwrt = read(&dir, "etc/config/startwrt");
+            let startwrt = uciedit::Config::parse_str(&arena, &startwrt).unwrap();
+            assert!(crate::admin_access::awaits_admin(&startwrt));
         }
     }
 

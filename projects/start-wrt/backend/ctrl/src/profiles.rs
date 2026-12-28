@@ -3525,6 +3525,10 @@ pub(crate) fn admin_vlan(startwrt: &uciedit::Config<'_>) -> u16 {
         .unwrap_or(DEFAULT_ADMIN_VLAN)
 }
 
+pub(crate) fn has_profile_config(startwrt: &uciedit::Config<'_>) -> bool {
+    startwrt.sections.iter().any(|s| s.ty() == UciProfile::TY)
+}
+
 pub(crate) fn uci_profile(startwrt: &uciedit::Config<'_>, interface: &str) -> Option<UciProfile> {
     startwrt
         .sections
