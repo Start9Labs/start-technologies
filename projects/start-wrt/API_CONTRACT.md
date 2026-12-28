@@ -1714,7 +1714,7 @@ struct SystemOutbound {
 ```
 
 A profile stores a pinned WAN as `outbound 'direct'`. An absent `outbound`, or the
-`wan` that releases before 1.6.0 stored, follows the system gateway.
+`wan` that releases before 1.7.0 stored, follows the system gateway.
 
 ---
 
