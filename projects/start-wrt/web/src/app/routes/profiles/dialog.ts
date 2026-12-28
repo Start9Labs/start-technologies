@@ -150,7 +150,7 @@ function nonEmptyList(control: AbstractControl): ValidationErrors | null {
           @if (context.data.vpnSubnet; as vpnSubnet) {
             <tui-textfield>
               <label tuiLabel>{{ 'Inbound VPN subnet' | i18n }}</label>
-              <input tuiInput [value]="vpnSubnet" readonly />
+              <input tuiInput [readonly]="true" [value]="vpnSubnet" />
             </tui-textfield>
           }
           <fieldset>
