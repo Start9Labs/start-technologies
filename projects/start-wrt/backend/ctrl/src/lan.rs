@@ -839,15 +839,9 @@ pub(crate) async fn restart_network_services(
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
     }
-    let firewall_loaded = crate::published_ports::reload_firewall_logged().await;
-    if guard_ready && firewall_loaded {
-        for vpn in restart_vpns {
-            if let Err(e) = crate::vpn_server::restart_wireguard_interface(&vpn).await {
-                tracing::error!("Could not restore renumbered VPN {vpn}: {e}");
-            }
-        }
-    } else if !restart_vpns.is_empty() {
-        tracing::error!("Renumbered VPNs left down after gateway guard activation failed");
+    crate::published_ports::reload_firewall_logged().await;
+    if guard_ready {
+        crate::vpn_server::resume_renumbered(restart_vpns).await;
     }
     // Reload preserves interface triggers while changed instances restart.
     let _ =

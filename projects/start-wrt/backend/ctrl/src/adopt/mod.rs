@@ -916,6 +916,7 @@ async fn take_over(
     reload_services(report).await?;
     migrated?;
     establish_policy(uci_root).await?;
+    crate::gateway_guard::require_live().await?;
     if report.first_adopt {
         effects::start_services().await;
     } else {
