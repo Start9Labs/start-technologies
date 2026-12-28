@@ -25,7 +25,8 @@ pub const LIVE_MEDIUM_PATH: &str = "/run/live/medium";
 pub const REPAIR_DISK_PATH: &str = "/media/startos/config/repair-disk";
 pub const BACKUP_DIR_NAME: &str = "StartOSBackupsV2";
 pub const LEGACY_BACKUP_DIR_NAME: &str = "StartOSBackups";
-const ENCRYPTED_DATA_DIR: &str = "crypt";
+pub(crate) const ENCRYPTED_DATA_DIR: &str = "crypt";
+pub(crate) const SCHEDULED_BACKUP_DIR_SUFFIX: &str = ".automatic";
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

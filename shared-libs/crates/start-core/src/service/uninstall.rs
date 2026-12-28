@@ -88,6 +88,7 @@ fn remove_package_from_db(
             )?;
         }
     }
+    crate::backup::scheduled::pause_empty_selected_jobs(db)?;
     if keep_data {
         Ok(None)
     } else {

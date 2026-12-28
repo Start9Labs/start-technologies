@@ -1,7 +1,7 @@
 import { Component, inject } from '@angular/core'
 import { toSignal } from '@angular/core/rxjs-interop'
 import { i18nPipe, LeafProgressPipe } from '@start9labs/shared'
-import { TuiIcon, TuiLoader, TuiTitle, TuiCell } from '@taiga-ui/core'
+import { TuiCell, TuiIcon, TuiLoader, TuiTitle } from '@taiga-ui/core'
 import { TuiAvatar, TuiFade } from '@taiga-ui/kit'
 import { PatchDB } from 'patch-db-client'
 import { take } from 'rxjs'
@@ -17,12 +17,15 @@ import { BACKUP_VOLUME_PHASE_PREFIX } from 'src/app/utils/backup-progress-phase'
     @let overallLeaf = backupProgress()?.overall || null | leafProgress;
     @let overallPct = overallLeaf | installingProgress;
     <header>
-      {{ 'Backup Progress' | i18n }}
-      @if (overallLeaf === true) {
-        <span>{{ 'Complete' | i18n }}</span>
-      } @else {
-        <span>{{ overallPct }}%</span>
-      }
+      <span>{{ 'Backup progress' | i18n }}</span>
+      <span class="progress-status">
+        @if (overallLeaf === true) {
+          {{ 'Complete' | i18n }}
+        } @else {
+          <tui-loader class="overall-loader" size="s" />
+          <span>{{ overallPct }}%</span>
+        }
+      </span>
     </header>
     @for (phase of backupProgress()?.phases; track phase.name) {
       @let volumeName =
@@ -32,7 +35,7 @@ import { BACKUP_VOLUME_PHASE_PREFIX } from 'src/app/utils/backup-progress-phase'
       @let pkg = volumeName === null ? pkgs()?.[phase.name] : undefined;
       @let leaf = phase.progress | leafProgress;
       @let percent = leaf | installingProgress;
-      <div tuiCell>
+      <div tuiCell class="progress-row">
         <span tuiAvatar appearance="action-grayscale" [round]="false">
           @if (pkg) {
             <img [pkgIcon]="pkg" />
@@ -41,43 +44,62 @@ import { BACKUP_VOLUME_PHASE_PREFIX } from 'src/app/utils/backup-progress-phase'
           }
         </span>
         <span tuiTitle>
-          <span class="title">
-            <span tuiFade>
-              @if (volumeName !== null) {
-                {{ volumeName }}
-              } @else if (pkg) {
-                {{ (pkg | toManifest).title }}
-              } @else if (phase.name === 'OS Data') {
-                {{ 'OS Data' | i18n }}
-              } @else {
-                {{ phase.name }}
-              }
-            </span>
-            @if (leaf === true) {
-              <tui-icon icon="@tui.check" class="g-positive" />
-              {{ 'Complete' | i18n }}
-            } @else if (leaf === null) {
-              <tui-icon icon="@tui.clock" />
-              {{ 'Waiting' | i18n }}
-            } @else if (leaf === false) {
-              <tui-loader size="s" />
-              {{ 'Backing Up' | i18n }}
+          <span tuiFade>
+            @if (volumeName !== null) {
+              {{ volumeName }}
+            } @else if (pkg) {
+              {{ (pkg | toManifest).title }}
+            } @else if (phase.name === 'OS Data') {
+              {{ 'OS Data' | i18n }}
             } @else {
-              <tui-loader size="s" />
-              {{ percent }}%
+              {{ phase.name }}
             }
           </span>
+        </span>
+        <span class="phase-status">
+          @if (leaf === true) {
+            <tui-icon icon="@tui.check" class="g-positive" />
+            {{ 'Complete' | i18n }}
+          } @else if (leaf === null) {
+            <tui-icon icon="@tui.clock" />
+            {{ 'Waiting' | i18n }}
+          } @else if (leaf === false) {
+            <tui-loader size="s" />
+            {{ 'Backing Up' | i18n }}
+          } @else {
+            <tui-loader size="s" />
+            {{ percent }}%
+          }
         </span>
       </div>
     }
   `,
   styles: `
     :host {
-      max-width: 36rem;
+      display: grid;
+      gap: 0.5rem;
+      inline-size: 100%;
     }
 
     header {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
       justify-content: space-between;
+    }
+
+    .progress-status {
+      display: flex;
+      flex-shrink: 0;
+      align-items: center;
+      gap: 0.5rem;
+      margin-inline-start: auto;
+      margin-inline-end: 1rem;
+    }
+
+    .overall-loader,
+    .phase-status tui-loader {
+      color: var(--tui-text-action);
     }
 
     tui-icon {
@@ -85,7 +107,8 @@ import { BACKUP_VOLUME_PHASE_PREFIX } from 'src/app/utils/backup-progress-phase'
     }
 
     [tuiTitle] {
-      flex: 1;
+      grid-area: title;
+      min-inline-size: 0;
       white-space: nowrap;
     }
 
@@ -93,13 +116,35 @@ import { BACKUP_VOLUME_PHASE_PREFIX } from 'src/app/utils/backup-progress-phase'
       margin-inline-end: auto;
     }
 
-    .title {
-      display: flex;
+    .progress-row {
+      display: grid;
+      grid-template-areas:
+        'icon title'
+        'icon status';
+      grid-template-columns: auto minmax(0, 1fr);
+      column-gap: 0.75rem;
+      row-gap: 0.125rem;
       align-items: center;
+      min-inline-size: 0;
+    }
+
+    .progress-row [tuiAvatar] {
+      grid-area: icon;
+    }
+
+    .phase-status {
+      grid-area: status;
+      display: inline-flex;
+      align-items: center;
+      justify-content: flex-end;
       gap: 0.25rem;
+      justify-self: end;
+      min-inline-size: 4.75rem;
+      max-inline-size: 100%;
+      text-align: end;
+      white-space: nowrap;
     }
   `,
-  host: { class: 'g-card' },
   imports: [
     TuiFade,
     TuiCell,
@@ -119,8 +164,10 @@ export class BackupProgressComponent {
 
   protected readonly volumePhasePrefix = BACKUP_VOLUME_PHASE_PREFIX
 
-  readonly pkgs = toSignal(this.patch.watch$('packageData').pipe(take(1)))
-  readonly backupProgress = toSignal(
+  protected readonly pkgs = toSignal(
+    this.patch.watch$('packageData').pipe(take(1)),
+  )
+  protected readonly backupProgress = toSignal(
     this.patch.watch$('serverInfo', 'statusInfo', 'backupProgress'),
   )
 }
