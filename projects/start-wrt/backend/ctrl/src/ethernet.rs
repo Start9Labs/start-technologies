@@ -498,7 +498,7 @@ pub async fn set<C: CtrlContext>(
 }
 
 /// Applies rewritten LAN bridge ports and VLANs.
-async fn reload_bridge_ports() {
+pub(crate) async fn reload_bridge_ports() {
     // `network reload` is sufficient and correct: netifd
     // reprograms an existing bridge member's VLAN/PVID live
     // via RTM_SETLINK/RTM_DELLINK netlink (no teardown, no
