@@ -43,6 +43,40 @@ export const ActivityListParams: z.ZodObject<{
 }).meta({
   id: 'ActivityListParams',
 })
+export const AdoptApplyReq: z.ZodObject<{
+  /**
+   * Confirms replacing every remediable conflict.
+   */
+  resolveConflicts: z.ZodDefault<z.ZodBoolean>
+  /**
+   * The `adopt.status` plan being confirmed.
+   */
+  plan: z.ZodString
+}> = /* @__PURE__ */ object({
+  /**
+   * Confirms replacing every remediable conflict.
+   */
+  resolveConflicts: z
+    .boolean()
+    .default(() => false)
+    .meta({
+      description: 'Confirms replacing every remediable conflict.',
+    }),
+  /**
+   * The `adopt.status` plan being confirmed.
+   */
+  plan: z.string().meta({
+    description: 'The `adopt.status` plan being confirmed.',
+  }),
+}).meta({
+  id: 'AdoptApplyReq',
+})
+export const AdoptChange: z.ZodObject<{
+  file: z.ZodString
+  what: z.ZodString
+}> = /* @__PURE__ */ object({ file: z.string(), what: z.string() }).meta({
+  id: 'AdoptChange',
+})
 export const AnyVerifyingKey: typeof literal_0 = /* @__PURE__ */ literal_0.meta(
   {
     id: 'AnyVerifyingKey',
@@ -288,6 +322,28 @@ export const ConfigView: z.ZodEnum<{
     description:
       'A page of the StartWRT UI, named by its route. Settings, which holds the recovery tools,\nis never one.',
   })
+
+/**
+ * A requirement the router's configuration contradicts. Without a remedy it blocks adoption.
+ */
+export const Conflict: z.ZodObject<{
+  file: z.ZodString
+  found: z.ZodString
+  requirement: z.ZodString
+  remedy: z.ZodDefault<z.ZodNullable<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  file: z.string(),
+  found: z.string(),
+  requirement: z.string(),
+  remedy: z
+    .string()
+    .nullable()
+    .default(() => null),
+}).meta({
+  id: 'Conflict',
+  description:
+    "A requirement the router's configuration contradicts. Without a remedy it blocks adoption.",
+})
 export const DataUsagePeriod: z.ZodEnum<{
   week: 'week'
   month: 'month'
@@ -1405,6 +1461,10 @@ export const SystemInfoResponse: z.ZodObject<{
   theme: z.ZodString
   remoteAccess: z.ZodString
   timezone: z.ZodString
+  /**
+   * A StartWRT firmware image, which firmware updates and factory reset act on.
+   */
+  imageInstall: z.ZodBoolean
 }> = /* @__PURE__ */ object({
   version: z.string(),
   gitHash: z.string(),
@@ -1413,6 +1473,13 @@ export const SystemInfoResponse: z.ZodObject<{
   theme: z.string(),
   remoteAccess: z.string(),
   timezone: z.string(),
+  /**
+   * A StartWRT firmware image, which firmware updates and factory reset act on.
+   */
+  imageInstall: z.boolean().meta({
+    description:
+      'A StartWRT firmware image, which firmware updates and factory reset act on.',
+  }),
 }).meta({
   id: 'SystemInfoResponse',
 })
@@ -1722,6 +1789,93 @@ export const AddKeyParams: z.ZodObject<{
     .default(() => null),
 }).meta({
   id: 'AddKeyParams',
+})
+export const AdoptApplyRes: z.ZodObject<{
+  lan: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  changes: z.ZodArray<typeof AdoptChange>
+  warnings: z.ZodArray<z.ZodString>
+}> = /* @__PURE__ */ object({
+  lan: z
+    .string()
+    .nullable()
+    .default(() => null),
+  changes: z.array(AdoptChange),
+  warnings: z.array(z.string()),
+}).meta({
+  id: 'AdoptApplyRes',
+})
+export const AdoptStatusRes: z.ZodObject<{
+  /**
+   * `apk`, or empty when unstamped.
+   */
+  mode: z.ZodString
+  adopted: z.ZodBoolean
+  /**
+   * The daemon is serving the opt-in screen.
+   */
+  guest: z.ZodBoolean
+  currentLan: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * The LAN address once every remediable conflict is resolved.
+   */
+  lan: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  changes: z.ZodArray<typeof AdoptChange>
+  warnings: z.ZodArray<z.ZodString>
+  conflicts: z.ZodArray<typeof Conflict>
+  /**
+   * A conflict has no remedy; apply refuses regardless.
+   */
+  blocked: z.ZodBoolean
+  /**
+   * Names this preview for `adopt.apply`.
+   */
+  plan: z.ZodString
+}> = /* @__PURE__ */ object({
+  /**
+   * `apk`, or empty when unstamped.
+   */
+  mode: z.string().meta({
+    description: '`apk`, or empty when unstamped.',
+  }),
+  adopted: z.boolean(),
+  /**
+   * The daemon is serving the opt-in screen.
+   */
+  guest: z.boolean().meta({
+    description: 'The daemon is serving the opt-in screen.',
+  }),
+  currentLan: z
+    .string()
+    .nullable()
+    .default(() => null),
+  /**
+   * The LAN address once every remediable conflict is resolved.
+   */
+  lan: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'The LAN address once every remediable conflict is resolved.',
+    }),
+  changes: z.array(AdoptChange),
+  warnings: z.array(z.string()),
+  conflicts: z.array(Conflict),
+  /**
+   * A conflict has no remedy; apply refuses regardless.
+   */
+  blocked: z.boolean().meta({
+    description: 'A conflict has no remedy; apply refuses regardless.',
+  }),
+  /**
+   * Names this preview for `adopt.apply`.
+   */
+  plan: z.string().meta({
+    description: 'Names this preview for `adopt.apply`.',
+  }),
+}).meta({
+  id: 'AdoptStatusRes',
 })
 
 /**
@@ -2666,7 +2820,20 @@ export const SetArgs: z.ZodObject<{
 export const SetupStatusRes: z.ZodObject<{
   setupMode: z.ZodBoolean
   disk: typeof DiskState
-}> = /* @__PURE__ */ object({ setupMode: z.boolean(), disk: DiskState }).meta({
+  /**
+   * Served before login, which guest routing needs.
+   */
+  guest: z.ZodBoolean
+}> = /* @__PURE__ */ object({
+  setupMode: z.boolean(),
+  disk: DiskState,
+  /**
+   * Served before login, which guest routing needs.
+   */
+  guest: z.boolean().meta({
+    description: 'Served before login, which guest routing needs.',
+  }),
+}).meta({
   id: 'SetupStatusRes',
 })
 export const UciFile: z.ZodObject<{
@@ -3278,13 +3445,15 @@ export const PublishedPortsSetResult: z.ZodObject<{
 export const SetInitialPasswordParams: z.ZodObject<{
   password: typeof PasswordType
   /**
-   * IANA timezone name, e.g. "America/New_York". An unknown name is skipped.
+   * IANA timezone name, e.g. "America/New_York". An unknown name, or any name
+   * on a router not yet adopted, is skipped.
    */
   timezone: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   password: PasswordType,
   /**
-   * IANA timezone name, e.g. "America/New_York". An unknown name is skipped.
+   * IANA timezone name, e.g. "America/New_York". An unknown name, or any name
+   * on a router not yet adopted, is skipped.
    */
   timezone: z
     .string()
@@ -3292,7 +3461,7 @@ export const SetInitialPasswordParams: z.ZodObject<{
     .default(() => null)
     .meta({
       description:
-        'IANA timezone name, e.g. "America/New_York". An unknown name is skipped.',
+        'IANA timezone name, e.g. "America/New_York". An unknown name, or any name\non a router not yet adopted, is skipped.',
     }),
 }).meta({
   id: 'SetInitialPasswordParams',
@@ -3374,6 +3543,26 @@ export const Api = {
             ActivityListParams,
           ),
           _RETURN: /* @__PURE__ */ ActivityListResponse,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+      },
+    },
+    adopt: {
+      _PARAMS: /* @__PURE__ */ empty,
+      _CHILDREN: {
+        apply: {
+          _PARAMS: /* @__PURE__ */ AdoptApplyReq.meta({
+            description:
+              'A clap-compatible wrapper that reads the inner value as JSON from stdin\ninstead of from CLI args. Used for commands that take complex structured\ninput (entire profile objects, etc.).\n\nThis is a thin wrapper around `startos::util::serde::StdinDeserializable`\nthat adds a `CommandFactory` impl so it can be used directly as a handler\n`Params` type (rather than flattened inside a `#[derive(Parser)]` struct,\nwhich is how startos uses its version).',
+          }),
+          _RETURN: /* @__PURE__ */ AdoptApplyRes,
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
+        status: {
+          _PARAMS: /* @__PURE__ */ empty,
+          _RETURN: /* @__PURE__ */ AdoptStatusRes,
           _ITEM: /* @__PURE__ */ z.never(),
           _FINAL: /* @__PURE__ */ z.null(),
         },

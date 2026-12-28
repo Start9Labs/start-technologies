@@ -102,7 +102,8 @@ nothing may import it. When in doubt: the official MCP
 ### Textfield facts
 
 `<tui-textfield>` (and `tui-textfield[multi]` for chips) wraps a **native** element:
-`input[tuiInput]`, `input[tuiSelect]`, `input[tuiComboBox]` (`[strict]`, `[matcher]`),
+`input[tuiInput]`, `input[tuiSelect]` (or `select[tuiSelect]`, the native picker
+`TuiNativeSelect`, in the `TuiSelect` bundle), `input[tuiComboBox]` (`[strict]`, `[matcher]`),
 `input[tuiInputNumber]`, `textarea`, date/time/phone/pin variants — all extending `TuiControl`.
 Sizing via `tuiTextfieldSize` on the `tui-textfield` for one field (with
 `tuiTextfieldAppearance` and `tuiTextfieldCleaner`, it arrives with `TuiInput` and needs no
@@ -117,7 +118,8 @@ deprecated aliases.
 A date input opens a calendar only when its textfield holds one:
 `<tui-calendar *tuiDropdown />` beside `input[tuiInputDate]` (`TuiCalendar` arrives with the
 `TuiInputDate` bundle). Without it the calendar icon does nothing. A label sits inside a
-textfield only at size `m` or `l` (forms.md, Field anatomy).
+textfield only when short and at size `m` or `l`, and a select on phones is the native picker
+(forms.md, Field anatomy).
 
 ### Polymorpheus (`@taiga-ui/polymorpheus`)
 
