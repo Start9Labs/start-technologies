@@ -649,6 +649,41 @@ export const HasUnenrolledKeys: z.ZodNull = /* @__PURE__ */ z.null().meta({
   description:
     'Proof that a set of auth keys was unenrolled — removed from the persisted\nand ephemeral signer stores with any continuations they opened killed.\nObtained via [`SignatureAuthorizationContext::unenroll`], or [`Self::unenroll`]\nfrom inside a db transaction.',
 })
+
+/**
+ * An adapter held off the network until the owner picks its profile.
+ */
+export const HeldUsbAdapter: z.ZodObject<{
+  /**
+   * The name the adapter gives itself.
+   */
+  product: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * The recorded ports it may be plugged into.
+   */
+  possible_ports: z.ZodArray<z.ZodString>
+}> = /* @__PURE__ */ object({
+  /**
+   * The name the adapter gives itself.
+   */
+  product: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'The name the adapter gives itself.',
+    }),
+  /**
+   * The recorded ports it may be plugged into.
+   */
+  possible_ports: z.array(z.string()).meta({
+    description: 'The recorded ports it may be plugged into.',
+  }),
+}).meta({
+  id: 'HeldUsbAdapter',
+  description:
+    'An adapter held off the network until the owner picks its profile.',
+})
 export const InjectedDnsRecord: z.ZodObject<{
   name: z.ZodString
   rtype: z.ZodString
@@ -1465,6 +1500,10 @@ export const SystemInfoResponse: z.ZodObject<{
    * A StartWRT firmware image, which firmware updates and factory reset act on.
    */
   imageInstall: z.ZodBoolean
+  /**
+   * A USB adapter has no network until the owner picks its profile.
+   */
+  usbAdapterHeld: z.ZodBoolean
 }> = /* @__PURE__ */ object({
   version: z.string(),
   gitHash: z.string(),
@@ -1479,6 +1518,13 @@ export const SystemInfoResponse: z.ZodObject<{
   imageInstall: z.boolean().meta({
     description:
       'A StartWRT firmware image, which firmware updates and factory reset act on.',
+  }),
+  /**
+   * A USB adapter has no network until the owner picks its profile.
+   */
+  usbAdapterHeld: z.boolean().meta({
+    description:
+      'A USB adapter has no network until the owner picks its profile.',
   }),
 }).meta({
   id: 'SystemInfoResponse',
@@ -1877,6 +1923,23 @@ export const AdoptStatusRes: z.ZodObject<{
 }).meta({
   id: 'AdoptStatusRes',
 })
+export const AssignUsbAdapterRequest: z.ZodObject<{
+  /**
+   * The adapter's network device among `held_usb_adapters`.
+   */
+  adapter: z.ZodString
+  profile: typeof ProfileIdOpt
+}> = /* @__PURE__ */ object({
+  /**
+   * The adapter's network device among `held_usb_adapters`.
+   */
+  adapter: z.string().meta({
+    description: "The adapter's network device among `held_usb_adapters`.",
+  }),
+  profile: ProfileIdOpt,
+}).meta({
+  id: 'AssignUsbAdapterRequest',
+})
 
 /**
  * Enrolled sign-ins indexed by canonical DER64 SPKI.
@@ -2260,6 +2323,11 @@ export const EthernetInfo: z.ZodIntersection<
      * The USB ports among `ports`.
      */
     usb_ports: z.ZodRecord<z.ZodString, typeof UsbPortStatus>
+    /**
+     * USB adapters without a port or a network until `ethernet.assign-usb-adapter` picks
+     * their profile, by network device.
+     */
+    held_usb_adapters: z.ZodRecord<z.ZodString, typeof HeldUsbAdapter>
   }>,
   z.ZodObject<{
     wan_ipv6: z.ZodBoolean
@@ -2283,6 +2351,14 @@ export const EthernetInfo: z.ZodIntersection<
        */
       usb_ports: z.record(z.string(), UsbPortStatus).meta({
         description: 'The USB ports among `ports`.',
+      }),
+      /**
+       * USB adapters without a port or a network until `ethernet.assign-usb-adapter` picks
+       * their profile, by network device.
+       */
+      held_usb_adapters: z.record(z.string(), HeldUsbAdapter).meta({
+        description:
+          'USB adapters without a port or a network until `ethernet.assign-usb-adapter` picks\ntheir profile, by network device.',
       }),
     }),
     object({
@@ -3797,6 +3873,15 @@ export const Api = {
     ethernet: {
       _PARAMS: /* @__PURE__ */ empty,
       _CHILDREN: {
+        'assign-usb-adapter': {
+          _PARAMS: /* @__PURE__ */ AssignUsbAdapterRequest.meta({
+            description:
+              'A clap-compatible wrapper that reads the inner value as JSON from stdin\ninstead of from CLI args. Used for commands that take complex structured\ninput (entire profile objects, etc.).\n\nThis is a thin wrapper around `startos::util::serde::StdinDeserializable`\nthat adds a `CommandFactory` impl so it can be used directly as a handler\n`Params` type (rather than flattened inside a `#[derive(Parser)]` struct,\nwhich is how startos uses its version).',
+          }),
+          _RETURN: /* @__PURE__ */ z.null(),
+          _ITEM: /* @__PURE__ */ z.never(),
+          _FINAL: /* @__PURE__ */ z.null(),
+        },
         edit: {
           _PARAMS: /* @__PURE__ */ z.intersection(
             z.intersection(

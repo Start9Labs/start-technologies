@@ -67,6 +67,8 @@ The physical port: an Ethernet port (e.g., eth0, eth1), or a USB port with a USB
 
 **Not connected** marks a USB port with no adapter plugged in. Remove it with the trash button; it appears again, in the Admin profile, the next time an adapter is plugged into it.
 
+**Needs a profile** marks a USB adapter that may be plugged into a USB port that already has a profile, when the router can't tell. It has no network until you choose its security profile. The router then keeps that profile for the USB port.
+
 ### Security Profile
 
 The security profile that devices plugged into the port join. Changing it briefly disconnects the port, and most of its devices rejoin on the new profile within a few seconds. **Manage Profiles** opens the Profiles page to add or edit profiles.

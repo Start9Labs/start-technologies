@@ -67,6 +67,8 @@ El puerto físico: un puerto Ethernet (p. ej., eth0, eth1) o un puerto USB con u
 
 **No conectado** marca un puerto USB sin adaptador conectado. Quítalo con el botón de la papelera; vuelve a aparecer, en el perfil Admin, la próxima vez que se conecte un adaptador.
 
+**Necesita un perfil** marca un adaptador USB que puede estar conectado a un puerto USB que ya tiene un perfil, cuando el router no puede determinarlo. No tiene red hasta que elijas su perfil de seguridad. El router conserva después ese perfil para el puerto USB.
+
 ### Perfil de seguridad
 
 El perfil de seguridad al que se unen los dispositivos conectados al puerto. Cambiarlo desconecta brevemente el puerto, y la mayoría de sus dispositivos se vuelven a conectar en el nuevo perfil en pocos segundos. **Gestionar perfiles** abre la página de perfiles para añadirlos o editarlos.

@@ -232,6 +232,8 @@ struct SystemInfoResponse {
     remote_access: String,  // wire: `remoteAccess`; "never" (default) | "behind-nat" | "always"
     timezone: String,  // IANA timezone name (e.g. "America/New_York")
     image_install: bool,  // wire: `imageInstall`; true only on a StartWRT firmware image
+    usb_adapter_held: bool,  // wire: `usbAdapterHeld`; a USB adapter has no network until
+                             // `ethernet.assign-usb-adapter` picks its profile
 }
 ```
 
@@ -818,6 +820,16 @@ struct EthernetInfo {
     ethernet: Ethernet,
     /// The USB ports among `ports`
     usb_ports: BTreeMap<String, UsbPortStatus>,
+    /// USB adapters without a port or a network, by network device
+    held_usb_adapters: BTreeMap<String, HeldUsbAdapter>,
+}
+
+#[derive(Serialize)]
+struct HeldUsbAdapter {
+    /// The name the adapter gives itself
+    product: Option<String>,
+    /// The recorded ports it may be plugged into
+    possible_ports: Vec<String>,
 }
 // Response: EthernetInfo
 // Backend: a USB port is a `usb_eth<N>` veth on the LAN bridge, recorded in
@@ -827,6 +839,12 @@ struct EthernetInfo {
 // `ip monitor link` and joins the device to the port's own `br-usb_eth<N>`
 // bridge, whose other member is the veth's peer. A new port takes the lowest
 // unused number.
+//
+// A physical port has a USB 2 side and a SuperSpeed side, and a port recorded by
+// one is found from the other once the kernel pairs them. An adapter whose own
+// side is unrecorded and unpaired is held off the network when a recorded port
+// may be the other side. The daemon looks at it again every second: it joins the
+// recorded port, or a new one, as soon as the kernel's pairing settles which.
 ```
 
 ### `ethernet.set`
@@ -894,9 +912,28 @@ struct RemoveUsbPortRequest {
 }
 // Response: null
 // Backend: fails with InvalidValue while a network device is plugged into the
-// port, NotFound for an unrecorded port. Otherwise takes the port off the LAN
-// bridge and its VLAN, deletes `startwrt.usb_eth<N>` and the port's veth and
-// bridge, then reloads network + firewall.
+// port or a held adapter may be in it, NotFound for an unrecorded port.
+// Otherwise takes the port off the LAN bridge and its VLAN, deletes
+// `startwrt.usb_eth<N>` and the port's veth and bridge, then reloads network +
+// firewall.
+```
+
+### `ethernet.assign-usb-adapter`
+
+```rust
+#[derive(Deserialize)]
+struct AssignUsbAdapterRequest {
+    /// The adapter's network device among `held_usb_adapters`
+    adapter: String,
+    profile: ProfileIdOpt,
+}
+// Response: null
+// Backend: fails with NotFound for an adapter that is not held, MissingProfile
+// for an unknown profile. Otherwise records the adapter's physical port with
+// `option chosen '1'`, in the profile, and waits up to 10 seconds for the daemon
+// to connect the adapter; the Network error after that leaves the port recorded.
+// A chosen port keeps its profile, Admin included, when the kernel later pairs
+// it with another recorded port. Restarts nothing.
 ```
 
 ### `ethernet.edit`
@@ -2781,6 +2818,7 @@ The daemon (`backend/ctrl/src/bins/daemon.rs`) also serves:
 | `ethernet.get`                      | Ethernet        |                             |
 | `ethernet.set`                      | Ethernet        |                             |
 | `ethernet.remove-usb-port`          | Ethernet        |                             |
+| `ethernet.assign-usb-adapter`       | Ethernet        |                             |
 | `ethernet.edit`                     | Ethernet        | CLI editor                  |
 | `devices.list`                      | Devices         |                             |
 | `devices.update`                    | Devices         |                             |

@@ -67,6 +67,8 @@ Le port physique : un port Ethernet (par ex. eth0, eth1) ou un port USB équipé
 
 **Non connecté** indique un port USB sans adaptateur branché. Supprimez-le avec le bouton corbeille ; il réapparaît, dans le profil Admin, la prochaine fois qu’un adaptateur y est branché.
 
+**Profil requis** indique un adaptateur USB peut-être branché sur un port USB qui a déjà un profil, lorsque le routeur ne peut pas le déterminer. Il reste sans réseau tant que vous n’avez pas choisi son profil de sécurité. Le routeur conserve ensuite ce profil pour le port USB.
+
 ### Profil de sécurité
 
 Le profil de sécurité que rejoignent les appareils branchés sur le port. Le changer déconnecte brièvement le port, et la plupart de ses appareils se reconnectent dans le nouveau profil en quelques secondes. **Gérer les profils** ouvre la page Profils pour ajouter ou modifier des profils.

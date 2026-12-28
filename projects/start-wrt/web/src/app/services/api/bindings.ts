@@ -193,6 +193,11 @@ export type Guid = z.output<typeof schemas.Guid>
  * from inside a db transaction.
  */
 export type HasUnenrolledKeys = z.output<typeof schemas.HasUnenrolledKeys>
+
+/**
+ * An adapter held off the network until the owner picks its profile.
+ */
+export type HeldUsbAdapter = z.output<typeof schemas.HeldUsbAdapter>
 export type InjectedDnsRecord = z.output<typeof schemas.InjectedDnsRecord>
 export type IoFormatInput = z.input<typeof schemas.IoFormat>
 export type Ipv4Reservation = z.output<typeof schemas.Ipv4Reservation>
@@ -305,6 +310,9 @@ export type ActivityListResponse = z.output<typeof schemas.ActivityListResponse>
 export type AddKeyParamsInput = z.input<typeof schemas.AddKeyParams>
 export type AdoptApplyRes = z.output<typeof schemas.AdoptApplyRes>
 export type AdoptStatusRes = z.output<typeof schemas.AdoptStatusRes>
+export type AssignUsbAdapterRequestInput = z.input<
+  typeof schemas.AssignUsbAdapterRequest
+>
 
 /**
  * Enrolled sign-ins indexed by canonical DER64 SPKI.

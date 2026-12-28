@@ -136,6 +136,9 @@ export abstract class ApiService {
   abstract ethernetRemoveUsbPort(
     params: RpcParamType<Api, 'ethernet.remove-usb-port'>,
   ): Promise<null>
+  abstract ethernetAssignUsbAdapter(
+    params: RpcParamType<Api, 'ethernet.assign-usb-adapter'>,
+  ): Promise<null>
   abstract sshKeysDelete(params: SshKeysDeleteRequest): Promise<null>
   abstract activityList(
     params?: ActivityListParams,

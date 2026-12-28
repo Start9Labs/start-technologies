@@ -39,6 +39,27 @@ The profile belongs to the router's USB port, not to the adapter:
 
 To remove a USB port from the list, unplug its adapter and click the trash icon in its row. The icon is greyed out while an adapter is plugged in. The network restarts briefly. The port appears again, in the Admin profile, the next time an adapter is plugged into it.
 
+### When an Adapter Needs a Profile
+
+On some PCs, the router can't always tell whether an adapter is plugged into a USB port that already has a profile. It then keeps the adapter off the network, and devices connected through it get no address, until you choose a profile. A banner at the top of every page says so, and [Activity](settings.md#activity) records it.
+
+1. Navigate to `Points of Entry > Ethernet`. The adapter is at the top of the port list, marked "Needs a profile", with the USB ports it may be plugged into.
+
+1. Select its Security Profile from the dropdown and confirm.
+
+The adapter connects within a few seconds, as a new USB port, and the router keeps that profile for the USB port it is plugged into. It may ask once more if you later replace a USB 3 adapter in that port with a USB 2 one, or the reverse.
+
+If the router recognizes the USB port before you choose, the adapter joins that port, or a new one in the Admin profile if the port was never used. The banner then goes away by itself, as it does when you unplug the adapter. Unplugging the adapter and plugging it back into the same port does not help the router recognize it. A USB port the adapter may be plugged into can't be removed from the list until you choose.
+
+If the adapter is your only connection to the router, connect through another Ethernet port or Wi-Fi to choose its profile. Without either, log in as root with a keyboard and screen connected to the router, find the adapter's name under `held_usb_adapters`, and assign its profile, here Admin for `eth2`:
+
+```
+startwrt-cli ethernet get
+echo '{"adapter":"eth2","profile":{"fullname":"Admin"}}' | startwrt-cli ethernet assign-usb-adapter
+```
+
+### Supported Adapters
+
 Adapters with Realtek (RTL8152, RTL8153, RTL8156) or ASIX (AX88179, AX88772) chips work, as do adapters that use the standard USB Ethernet classes (CDC ECM, CDC NCM, RNDIS). The router's USB-C port supplies its power and does not take an adapter. An adapter with a USB-C plug needs a USB-C to USB-A adapter. The WAN port and a managed switch's port must be Ethernet ports.
 
 ## Changing the WAN Port

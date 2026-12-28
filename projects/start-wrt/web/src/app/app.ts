@@ -17,6 +17,7 @@ import { ConfigNotices, CustomConfig } from 'src/app/components/custom-config'
 import { Header } from 'src/app/components/header'
 import { Nav } from 'src/app/components/nav'
 import { StaleUiAlert } from 'src/app/components/stale-ui-alert'
+import { UsbAdapterNotice } from 'src/app/components/usb-adapter-notice'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 import { i18nService } from 'src/app/i18n/i18n.service'
 import { ConfigCheckService } from 'src/app/services/config-check.service'
@@ -49,6 +50,7 @@ import { Language } from 'src/app/utils/languages'
     </aside>
     <main>
       <tui-scrollbar>
+        <app-usb-adapter-notice />
         @if (configCheck.blocked()) {
           <app-custom-config />
         } @else {
@@ -149,6 +151,7 @@ import { Language } from 'src/app/utils/languages'
     StaleUiAlert,
     TuiScrollbar,
     TuiNavigation,
+    UsbAdapterNotice,
     i18nPipe,
   ],
 })

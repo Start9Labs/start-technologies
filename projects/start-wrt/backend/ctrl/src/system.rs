@@ -54,6 +54,8 @@ struct SystemInfoResponse {
     timezone: String,
     /// A StartWRT firmware image, which firmware updates and factory reset act on.
     image_install: bool,
+    /// A USB adapter has no network until the owner picks its profile.
+    usb_adapter_held: bool,
 }
 rpc_toolkit::reflect_ts!(SystemInfoResponse);
 
@@ -114,6 +116,11 @@ async fn info<C: CtrlContext>(ctx: C) -> Result<SystemInfoResponse, Error> {
         remote_access: prefs.remote_access,
         timezone,
         image_install: crate::adopt::is_image_install(),
+        usb_adapter_held: crate::usb_ports::any_held(
+            &crate::usb_ports::Sys::host(),
+            &ctx.uci_root(),
+        )
+        .await,
     })
 }
 
