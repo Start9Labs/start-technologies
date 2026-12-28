@@ -94,10 +94,6 @@ Two more traps surface only when you actually test the login:
 - **Reverse-proxy guards.** StartOS fronts the service with its own proxy, so the request the app sees has a different `Host`/`Origin`/port than it served. Apps with host-header or CSRF validation (qBittorrent's `WebUI\HostHeaderValidation`, many others) reject every proxied request — often with a `401` that looks like a bad password but isn't. Check the app's log for the real reason, and configure the guard rather than switching it off: give its allowed-hosts or allowed-origins list the interface's own addresses (read from `sdk.host.getOwn`). Turn a check off only when the app offers no list — a fallback that trusts the request's own `Host` header admits any site that resolves to the server. Watch the inverse too: a "trust localhost" auth bypass can let proxy-local requests skip the password entirely — disable it.
 - **Config you write while the app runs can be clobbered.** Many apps rewrite their whole config file on shutdown from in-memory state. If your action edits the config and then restarts the service, the shutdown flush overwrites your edit before the new instance reads it. Write config-file changes from `setupMain` _before_ the daemon launches (the previous instance has already stopped and flushed), or apply them through the running app's API instead.
 
-## Examples
-
-See `startos/main.ts` and `startos/manifest/index.ts` in packages that wrap prebuilt images: [ollama](https://github.com/Start9Labs/ollama-startos), [jellyfin](https://github.com/Start9Labs/jellyfin-startos), [vaultwarden](https://github.com/Start9Labs/vaultwarden-startos), [immich](https://github.com/Start9Labs/immich-startos), [home-assistant](https://github.com/Start9Labs/home-assistant-startos).
-
 ## Checklist
 
 - [ ] Image repository, tag, and arches confirmed from the registry (not from memory)
