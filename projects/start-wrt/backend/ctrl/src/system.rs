@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
@@ -119,7 +120,7 @@ async fn info<C: CtrlContext>(ctx: C) -> Result<SystemInfoResponse, Error> {
 
 const DEFAULT_REGISTRY_URL: &str = "https://startwrt-registry.start9.com";
 
-/// The versions this install can update to, oldest first.
+/// Newer releases with notes, oldest first.
 async fn newer_versions(_ctx: ServerContext) -> Result<Vec<VersionInfo>, Error> {
     let found = if crate::adopt::is_image_install() {
         newer_firmware().await
@@ -162,7 +163,7 @@ async fn newer_firmware() -> Result<Vec<VersionInfo>, Error> {
     Ok(result)
 }
 
-/// Every version up to the one the feed offers, with the release notes the registry lists.
+/// Skipped release notes and the package update target.
 async fn newer_package() -> Result<Vec<VersionInfo>, Error> {
     let Some(offered) = crate::update::package::Apk::system()
         .newer_version()
@@ -179,33 +180,29 @@ async fn newer_package() -> Result<Vec<VersionInfo>, Error> {
     Ok(package_versions(env!("CARGO_PKG_VERSION"), &offered, notes))
 }
 
-/// The versions above `running` through `offered`, oldest first. `offered` is last whether or
-/// not the registry lists it; the UI installs the last version.
+/// The last entry names the exact update target apk offered.
 fn package_versions(
     running: &str,
     offered: &str,
-    notes: std::collections::BTreeMap<String, String>,
+    mut notes: BTreeMap<String, String>,
 ) -> Vec<VersionInfo> {
-    let mut versions: Vec<VersionInfo> = notes
-        .into_iter()
-        .filter(|(version, _)| {
-            is_newer_version(version, running) && !is_newer_version(version, offered)
-        })
-        .map(|(version, release_notes)| VersionInfo {
-            version,
-            release_notes,
-        })
-        .collect();
-    if !versions
-        .iter()
-        .any(|v| cmp_versions(&v.version, offered).is_eq())
-    {
-        versions.push(VersionInfo {
-            version: offered.to_owned(),
-            release_notes: String::new(),
-        });
+    let mut offered_notes = notes.remove(offered);
+    let mut versions = Vec::new();
+    for (version, release_notes) in notes {
+        match cmp_versions(&version, offered) {
+            Ordering::Less if is_newer_version(&version, running) => versions.push(VersionInfo {
+                version,
+                release_notes,
+            }),
+            Ordering::Equal if offered_notes.is_none() => offered_notes = Some(release_notes),
+            _ => {}
+        }
     }
     versions.sort_by(|a, b| cmp_versions(&a.version, &b.version));
+    versions.push(VersionInfo {
+        version: offered.to_owned(),
+        release_notes: offered_notes.unwrap_or_default(),
+    });
     versions
 }
 
@@ -223,18 +220,18 @@ fn parse_version(v: &str) -> Option<semver::Version> {
 /// between two betas never register as "newer". Strings that are not valid
 /// semver sort *below* any version that is; two unparseable strings are
 /// `Equal`.
-pub(crate) fn cmp_versions(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn cmp_versions(a: &str, b: &str) -> Ordering {
     match (parse_version(a), parse_version(b)) {
         (Some(a), Some(b)) => a.cmp(&b),
-        (Some(_), None) => std::cmp::Ordering::Greater,
-        (None, Some(_)) => std::cmp::Ordering::Less,
-        (None, None) => std::cmp::Ordering::Equal,
+        (Some(_), None) => Ordering::Greater,
+        (None, Some(_)) => Ordering::Less,
+        (None, None) => Ordering::Equal,
     }
 }
 
 /// `true` iff `candidate` is strictly newer than `current` by semver.
 pub(crate) fn is_newer_version(candidate: &str, current: &str) -> bool {
-    cmp_versions(candidate, current) == std::cmp::Ordering::Greater
+    cmp_versions(candidate, current).is_gt()
 }
 
 /// The registry `startwrt.system.registry` names, else Start9's.
@@ -1097,8 +1094,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_package_install_lists_skipped_versions_and_installs_the_feeds() {
-        let notes = std::collections::BTreeMap::from(
+    fn a_package_install_lists_skipped_release_notes_through_the_feed_version() {
+        let notes = BTreeMap::from(
             ["1.6.0", "1.7.0", "1.8.0", "1.9.0", "2.0.0"]
                 .map(|version| (version.to_owned(), format!("Notes for {version}"))),
         );
@@ -1116,9 +1113,19 @@ mod tests {
             ]
         );
         assert_eq!(
-            listed(package_versions("1.7.0", "1.9.0", Default::default())),
+            listed(package_versions("1.7.0", "1.9.0", BTreeMap::new())),
             [("1.9.0".to_owned(), String::new())]
         );
+    }
+
+    #[test]
+    fn package_notes_do_not_rename_the_apk_target() {
+        let note = "Before You Update";
+        let notes = BTreeMap::from([("v1.9.0".to_owned(), note.to_owned())]);
+        let versions = package_versions("1.7.0", "1.9.0", notes);
+        assert_eq!(versions.len(), 1);
+        assert_eq!(versions[0].version, "1.9.0");
+        assert_eq!(versions[0].release_notes, note);
     }
 
     #[derive(Clone)]

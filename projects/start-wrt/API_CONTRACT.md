@@ -239,13 +239,14 @@ struct SystemInfoResponse {
 
 No auth required. Lists the versions newer than the running one, oldest first. A firmware
 image queries the Start9 registry for versions with an asset for its platform. A package
-install (§ 19) queries only Start9's feed, the list an operator writes at
+install (§ 19) gets its candidate from Start9's feed alone, the list an operator writes at
 `/etc/apk/repositories.d/startwrt.list`, else the package's default at
 `/lib/apk/repositories.d/startwrt.list`, without refreshing apk's shared cache. It lists every
-version the registry lists, on any platform, above the running one and up to that feed's
-candidate, each with its release notes, and ends with the candidate without apk's package release
-(`-r<n>`), with empty notes when the registry lists none. Only the candidate installs. A package
-install without either list, and another build of the running version, get an empty list.
+version the registry lists, on any platform, above the running one and below the feed's
+candidate, with its release notes. The final entry uses the candidate's version from apk without
+its package release (`-r<n>`) and the matching registry notes, or empty notes if none match.
+Only the final entry installs. A package install without either list, and another build of the
+running version, get an empty list.
 Registry URL defaults to `https://startwrt-registry.start9.com` (no trailing slash) and can be
 overridden via UCI: `startwrt.system.registry`.
 
@@ -263,12 +264,13 @@ struct VersionInfo {
 
 ### `system.update`
 
-Initiate an update to a version `system.newer-versions` lists. A firmware image downloads
-the asset from the registry, verifies BLAKE3 hash + Ed25519 signatures, then runs
+Initiate an update. A firmware image can install a version `system.newer-versions` lists. It
+downloads the asset from the registry, verifies BLAKE3 hash + Ed25519 signatures, then runs
 `sysupgrade`.
 
-On a package install (§ 19), `system.update` refuses a router with a file-install checksum pin
-in apk’s world before fetching feeds and directs the caller to the install guide’s first step.
+A package install (§ 19) can install only the last version that `system.newer-versions` lists.
+`system.update` refuses a router with a file-install checksum pin in apk’s world before
+fetching feeds and directs the caller to the install guide’s first step.
 An accepted update fetches the configured feed indexes into a private apk cache. Start9’s
 confirmed package must be the sole replacement candidate in those indexes. `apk upgrade startwrt`
 uses the cached indexes and predownloads uncached remote packages before applying changes. It
