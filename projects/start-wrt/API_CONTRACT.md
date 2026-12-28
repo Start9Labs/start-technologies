@@ -840,13 +840,18 @@ struct HeldUsbAdapter {
 // bridge, whose other member is the veth's peer. A new port takes the lowest
 // unused number.
 //
-// A physical port has a USB 2 side and a SuperSpeed side, and a port recorded by
-// one is found from the other once the kernel pairs them. An adapter whose own
-// side is unrecorded and unpaired is held off the network when a recorded port
-// with a profile other than Admin may be the other side. The daemon looks at it
-// again every second: it joins the recorded port, or a new one, as soon as the
-// kernel's pairing settles which, and a new one in Admin once every port it may
-// be in is in Admin.
+// A physical port has a USB 2 side and a SuperSpeed side. `path` is the key of
+// either one until an adapter is connected while the kernel has the two linked.
+// Then `path` is the USB 2 side's and `option superspeed` the SuperSpeed side's,
+// either side finds the port, linked or not, and any other port recorded for the
+// socket is removed: the latest whose profile the owner picked stays, else the
+// oldest. A later link that contradicts the pair changes and removes nothing.
+//
+// An adapter whose own side is unrecorded and unpaired is held off the network
+// when a port recorded by one side, with a profile other than Admin, may be the
+// other side. The daemon looks at it again every second: it joins the recorded
+// port, or a new one, as soon as the kernel's pairing settles which, and a new
+// one in Admin once every port it may be in is in Admin.
 ```
 
 ### `ethernet.set`

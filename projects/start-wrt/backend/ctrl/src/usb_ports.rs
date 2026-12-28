@@ -33,7 +33,10 @@ const RECHECK: Duration = Duration::from_secs(1);
 #[derive(Debug, TypedSection)]
 #[uci(ty = "usb_port")]
 pub struct UciUsbPort {
+    /// The USB 2 side's key, or either side's until the kernel links the two.
     pub path: String,
+    /// The SuperSpeed side's key, once the kernel has linked the two.
+    pub superspeed: Option<String>,
     /// The owner picked its profile for an adapter held off the network.
     pub chosen: Option<bool>,
 }
@@ -63,9 +66,11 @@ pub struct PhysicalPort {
     /// The USB 2 side's key, else the SuperSpeed side's.
     path: String,
     superspeed: Option<String>,
-    /// Either side gives the same `path`, whichever enumerates first.
-    settled: bool,
-    /// Set while the kernel has not paired the socket's two sides.
+    /// The adapter is on the SuperSpeed side.
+    on_superspeed: bool,
+    /// The kernel has linked the socket's two sides.
+    linked: bool,
+    /// Set while the socket's other side is unknown.
     unpaired: Option<UnpairedPort>,
 }
 
@@ -73,31 +78,54 @@ pub struct PhysicalPort {
 struct UnpairedPort {
     /// The hub port in sysfs.
     port: PathBuf,
-    on_superspeed: bool,
     controller: String,
     /// The controller's root hub for the other side.
     other_root: Option<PathBuf>,
 }
 
 impl PhysicalPort {
-    fn is_recorded_as(&self, path: &str) -> bool {
-        path == self.path || Some(path) == self.superspeed.as_deref()
+    /// Whether a record is this port's. One with both sides goes by the side the adapter is on.
+    fn is_recorded_as(&self, recorded: &UciUsbPort) -> bool {
+        match &recorded.superspeed {
+            None => recorded.path == self.path || Some(&recorded.path) == self.superspeed.as_ref(),
+            Some(_) if self.on_superspeed => recorded.superspeed == self.superspeed,
+            Some(_) => recorded.path == self.path,
+        }
     }
 
-    /// Whether `path` may be the key of this socket's other side.
-    fn may_be(&self, path: &str) -> bool {
+    /// Whether the kernel links one side of a record with both to another port.
+    fn contradicts(&self, recorded: &UciUsbPort) -> bool {
+        self.linked
+            && recorded.superspeed.is_some()
+            && (recorded.path == self.path) != (recorded.superspeed == self.superspeed)
+    }
+
+    fn to_record(&self, chosen: Option<bool>) -> UciUsbPort {
+        UciUsbPort {
+            path: self.path.clone(),
+            superspeed: self.superspeed.clone().filter(|_| self.linked),
+            chosen,
+        }
+    }
+
+    /// Whether a record may hold this socket's other side.
+    fn may_be(&self, recorded: &UciUsbPort) -> bool {
         let Some(unpaired) = &self.unpaired else {
             return false;
         };
-        let Some(key) = path
+        if recorded.superspeed.is_some() {
+            return false;
+        }
+        let Some(key) = recorded
+            .path
             .strip_prefix(&unpaired.controller)
             .and_then(|rest| rest.strip_prefix(':'))
         else {
             return false;
         };
         let chain = match key.strip_prefix("ss:") {
-            None if unpaired.on_superspeed => key,
-            Some(chain) if !unpaired.on_superspeed => chain,
+            None if self.on_superspeed => key,
+            Some(chain) if !self.on_superspeed => chain,
             _ => return false,
         };
         let other_root = unpaired.other_root.as_deref();
@@ -205,8 +233,9 @@ impl Sys {
         let port = port_node(&usb_device)?;
         let chain = port_chain(port.file_name()?.to_str()?)?;
         let on_superspeed = is_superspeed(&root_hub);
-        let (peer, lasting) = peer_chain(&port).unzip();
-        let settled = lasting == Some(true) && (on_superspeed || port.join("peer").exists());
+        let peer = linked_chain(&port);
+        let linked = peer.is_some();
+        let peer = peer.or_else(|| peer_chain(&port));
         let (usb2, superspeed) = if on_superspeed {
             (peer, Some(chain))
         } else {
@@ -221,7 +250,6 @@ impl Sys {
         let unpaired = usb2.is_none() || superspeed.is_none();
         let unpaired = unpaired.then(|| UnpairedPort {
             port,
-            on_superspeed,
             controller: controller.clone(),
             other_root: other_root(&root_hub),
         });
@@ -231,29 +259,33 @@ impl Sys {
                 .map(|chain| format!("{controller}:{chain}"))
                 .or_else(|| superspeed.clone())?,
             superspeed,
-            settled,
+            on_superspeed,
+            linked,
             unpaired,
         })
     }
 }
 
-/// The port chain of the other side of a hub port's socket, and whether it is known
-/// whenever the port exists rather than once another hub enumerates.
+/// The port chain of the hub port the kernel has linked to this one as its socket's other side.
+fn linked_chain(port: &Path) -> Option<String> {
+    let peer = std::fs::canonicalize(port.join("peer")).ok()?;
+    port_chain(peer.file_name()?.to_str()?)
+}
+
+/// The port chain of the other side of a hub port's socket, linked yet or not.
 ///
 /// The kernel pairs a hub port with the same-numbered port of the hub's twin, or, given
 /// firmware location data, with whichever port shares the location.
-fn peer_chain(port: &Path) -> Option<(String, bool)> {
+fn peer_chain(port: &Path) -> Option<String> {
+    if let Some(linked) = linked_chain(port) {
+        return Some(linked);
+    }
     let (hub, n) = port.file_name()?.to_str()?.rsplit_once("-port")?;
-    let located = location(port).is_some_and(|location| location != 0);
-    if is_root_hub(hub) || located {
-        let peer = std::fs::canonicalize(port.join("peer")).ok()?;
-        let peer = peer.file_name()?.to_str()?;
-        let root_ports = is_root_hub(hub) && is_root_hub(peer.rsplit_once("-port")?.0);
-        return Some((port_chain(peer)?, root_ports));
+    if is_root_hub(hub) || location(port).is_some_and(|location| location != 0) {
+        return None;
     }
     let upstream = port_node(port.parent()?.parent()?)?;
-    let (twin, lasting) = peer_chain(&upstream)?;
-    Some((format!("{twin}.{n}"), lasting))
+    Some(format!("{}.{n}", peer_chain(&upstream)?))
 }
 
 /// Whether an unpaired hub port may be in one socket with the port at `chain` under the other
@@ -549,15 +581,19 @@ fn outside_admin(cfgs: &Configs) -> Result<BTreeSet<String>, Error> {
 
 /// The port an adapter in this physical port takes: of several recorded for it, the latest
 /// whose profile the owner picked, else the oldest. A port outside Admin, where a first-seen
-/// one joins, was picked.
+/// one joins, was picked. A record the kernel's link contradicts serves when no other does.
 fn find_recorded(
     cfgs: &Configs,
+    recorded: Vec<(String, UciUsbPort)>,
     port: &PhysicalPort,
 ) -> Result<Option<(String, Vec<String>)>, Error> {
-    let mut same: Vec<(String, UciUsbPort)> = recorded_in_order(cfgs)?
+    let (mut same, others): (Vec<_>, Vec<_>) = recorded
         .into_iter()
-        .filter(|(_, recorded)| port.is_recorded_as(&recorded.path))
-        .collect();
+        .partition(|(_, recorded)| port.is_recorded_as(recorded));
+    if same.is_empty() {
+        same = others;
+        same.retain(|(_, recorded)| port.contradicts(recorded));
+    }
     if same.is_empty() {
         return Ok(None);
     }
@@ -577,12 +613,12 @@ fn find_recorded(
 /// outside Admin.
 fn possible_ports(cfgs: &Configs, port: &PhysicalPort) -> Result<Vec<String>, Error> {
     let recorded = recorded_in_order(cfgs)?;
-    if recorded.iter().any(|(_, r)| port.is_recorded_as(&r.path)) {
+    if recorded.iter().any(|(_, r)| port.is_recorded_as(r)) {
         return Ok(Vec::new());
     }
     let possible: Vec<String> = recorded
         .into_iter()
-        .filter(|(_, r)| port.may_be(&r.path))
+        .filter(|(_, r)| port.may_be(r))
         .map(|(name, _)| name)
         .collect();
     let outside_admin = outside_admin(cfgs)?;
@@ -593,16 +629,15 @@ fn possible_ports(cfgs: &Configs, port: &PhysicalPort) -> Result<Vec<String>, Er
     }
 }
 
-/// Records `path` as the port's key, returning whether it changed.
-fn rekey(cfgs: &mut Configs, name: &str, path: &str) -> Result<bool, Error> {
+/// Records both sides of the port's socket, returning whether that changed its record.
+fn rekey(cfgs: &mut Configs, name: &str, port: &PhysicalPort) -> Result<bool, Error> {
     for section in &mut cfgs["startwrt"].sections {
         if section.name().as_deref() != Some(name) {
             continue;
         }
-        if let Some(mut port) = section.get_typed::<UciUsbPort>()? {
-            if port.path != path {
-                port.path = path.to_owned();
-                section.set(&port)?;
+        if let Some(recorded) = section.get_typed::<UciUsbPort>()? {
+            if recorded.path != port.path || recorded.superspeed != port.superspeed {
+                section.set(&port.to_record(recorded.chosen))?;
                 return Ok(true);
             }
         }
@@ -665,30 +700,25 @@ fn register_config(cfgs: &mut Configs, port: &PhysicalPort) -> Result<Option<Reg
     if !possible_ports(cfgs, port)?.is_empty() {
         return Ok(None);
     }
-    let existing = find_recorded(cfgs, port)?;
+    let recorded = recorded_in_order(cfgs)?;
+    // A side dropped from its record would start in Admin.
+    let contradicted = recorded.iter().any(|(_, r)| port.contradicts(r));
+    let existing = find_recorded(cfgs, recorded, port)?;
     let first_seen = existing.is_none();
     let mut rekeyed = false;
     let mut merged = Vec::new();
     let name = match existing {
         Some((name, others)) => {
-            // An unsettled port may next show only the side another record holds.
-            if port.settled {
+            if port.linked && !contradicted {
                 for other in &others {
                     remove_config(cfgs, other)?;
                 }
                 merged = others;
-                rekeyed = rekey(cfgs, &name, &port.path)?;
+                rekeyed = rekey(cfgs, &name, port)?;
             }
             name
         }
-        None => record(
-            cfgs,
-            &lan,
-            &UciUsbPort {
-                path: port.path.clone(),
-                chosen: None,
-            },
-        )?,
+        None => record(cfgs, &lan, &port.to_record(None))?,
     };
     let joined_bridge = !lan.ports.contains(&name);
     if joined_bridge {
@@ -744,7 +774,7 @@ pub async fn assign<C: CtrlContext>(
             .resolve(profile)?
             .clone();
         let is_held = held(sys, &cfgs)?.contains_key(adapter);
-        let path = sys
+        let port = sys
             .physical_port(adapter)
             .filter(|_| is_held)
             .ok_or_else(|| {
@@ -753,12 +783,8 @@ pub async fn assign<C: CtrlContext>(
                     ErrorKind::NotFound,
                 )
             })?
-            .path;
+            .to_record(Some(true));
         let lan = lan_bridge(&cfgs)?;
-        let port = UciUsbPort {
-            path,
-            chosen: Some(true),
-        };
         let name = record(&mut cfgs, &lan, &port)?;
         let joined = join_config(&mut cfgs, &lan, &name, profile.vlan_tag)?;
         if !joined && profile.vlan_tag != crate::profiles::admin_vlan(&cfgs["startwrt"]) {
@@ -1355,8 +1381,11 @@ mod tests {
         fx.hub("1", 4);
         fx.netdev("eth2", &fx.device("3", "1.3", 0), "");
         fx.netdev("eth3", &fx.device("2", "1.3", 0), "");
-        let sys = fx.sys();
-        assert_eq!(sys.physical_port("eth2"), sys.physical_port("eth3"));
+        let [usb3, usb2] = ["eth2", "eth3"].map(|ifname| fx.sys().physical_port(ifname).unwrap());
+        assert_eq!(
+            (usb3.path, usb3.superspeed, usb3.linked),
+            (usb2.path, usb2.superspeed, usb2.linked)
+        );
     }
 
     #[test]
@@ -1568,12 +1597,62 @@ config bridge-vlan
         recorded(&cfgs).unwrap()
     }
 
+    /// The recorded ports with both sides' keys, less the controller.
+    async fn sides_at(dir: &Path) -> Vec<(String, String, Option<String>)> {
+        let arena = Arena::new();
+        let cfgs = parse_all(dir, &arena, &["startwrt"]).await.unwrap();
+        let chain = |key: String| key.strip_prefix(&format!("{KEY}:")).unwrap().to_owned();
+        recorded_in_order(&cfgs)
+            .unwrap()
+            .into_iter()
+            .map(|(name, port)| (name, chain(port.path), port.superspeed.map(chain)))
+            .collect()
+    }
+
+    fn sides(name: &str, usb2: &str, superspeed: &str) -> (String, String, Option<String>) {
+        (
+            name.to_owned(),
+            usb2.to_owned(),
+            Some(superspeed.to_owned()),
+        )
+    }
+
+    /// Plugs an adapter into the socket at port 3 of a hub's USB 2 half and port 1 of its
+    /// SuperSpeed half, which firmware places. `linked` is whether the hub's other half is up.
+    fn adapter_in_placed_socket(bus: &str, linked: bool) -> Fixture {
+        const SOCKET: u32 = 0x80000001;
+        let fx = Fixture::new();
+        let usb2 = [0x80000002, 0x80000003, SOCKET];
+        let superspeed = [SOCKET, 0x80000002];
+        if linked || bus == "2" {
+            fx.half("2", "1", &usb2);
+        }
+        if linked || bus == "3" {
+            fx.half("3", "1", &superspeed);
+        }
+        if linked {
+            fx.peer(&fx.port("2", "1", 3), &fx.port("3", "1", 1));
+        }
+        let port = if bus == "2" { "1.3" } else { "1.1" };
+        fx.netdev("eth2", &fx.device(bus, port, 0), "");
+        fx
+    }
+
+    /// Registers the adapter in a socket firmware places, returning its port's name.
+    async fn register_placed(dir: &Path, bus: &str, linked: bool) -> String {
+        let fx = adapter_in_placed_socket(bus, linked);
+        let port = fx.sys().physical_port("eth2").unwrap();
+        assert_eq!(port.linked, linked);
+        register(dir, &port).await.unwrap().name
+    }
+
     /// A physical port with one side.
     fn keyed(path: &str) -> PhysicalPort {
         PhysicalPort {
             path: path.to_owned(),
             superspeed: None,
-            settled: false,
+            on_superspeed: false,
+            linked: false,
             unpaired: None,
         }
     }
@@ -1813,6 +1892,133 @@ config profile 'guest'
     }
 
     #[tokio::test]
+    async fn a_socket_linked_once_is_one_port_from_then_on() {
+        for (first, late) in [("3", "3"), ("3", "2"), ("2", "3"), ("2", "2")] {
+            let context = format!("first on bus {first}, late on bus {late}");
+            let dir = tempfile::tempdir().unwrap();
+            configs(dir.path(), &network(&[("eth0", 1)]), PROFILES);
+            let mut names = Vec::new();
+            for (bus, linked) in [(first, true), (late, false), (late, true)] {
+                names.push(register_placed(dir.path(), bus, linked).await);
+            }
+            move_to(dir.path(), "usb_eth0", 20).await;
+            names.push(register_placed(dir.path(), late, false).await);
+            assert_eq!(names, ["usb_eth0"; 4], "{context}");
+            assert_eq!(
+                sides_at(dir.path()).await,
+                [sides("usb_eth0", "1.3", "ss:1.1")],
+                "{context}"
+            );
+            assert_eq!(vlan_of(dir.path(), "usb_eth0").await, Some(20), "{context}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_port_saved_by_one_side_gains_the_other_when_linked() {
+        for saved in ["1.3", "ss:1.1"] {
+            for bus in ["2", "3"] {
+                let context = format!("saved {saved}, bus {bus}");
+                let dir = tempfile::tempdir().unwrap();
+                configs(
+                    dir.path(),
+                    &network(&[("eth0", 1), ("usb_eth0", 20)]),
+                    &(PROFILES.to_owned() + &usb_ports(&[("usb_eth0", &format!("{KEY}:{saved}"))])),
+                );
+                for (bus, linked) in [(bus, true), ("2", false), ("3", false)] {
+                    let name = register_placed(dir.path(), bus, linked).await;
+                    assert_eq!(name, "usb_eth0", "{context}");
+                }
+                assert_eq!(
+                    sides_at(dir.path()).await,
+                    [sides("usb_eth0", "1.3", "ss:1.1")],
+                    "{context}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_port_saved_by_both_sides_is_not_another_sockets() {
+        let dir = tempfile::tempdir().unwrap();
+        let fx = unidentified_adapter(dir.path());
+        assert!(any_held(&fx.sys(), dir.path()).await);
+        let startwrt = std::fs::read_to_string(dir.path().join("startwrt")).unwrap();
+        std::fs::write(
+            dir.path().join("startwrt"),
+            startwrt + &format!("\toption superspeed '{KEY}:ss:1.2'\n"),
+        )
+        .unwrap();
+        assert!(!any_held(&fx.sys(), dir.path()).await);
+        let port = fx.sys().physical_port("eth2").unwrap();
+        assert_eq!(register(dir.path(), &port).await.unwrap().name, "usb_eth1");
+    }
+
+    #[tokio::test]
+    async fn a_saved_pair_outlasts_a_link_that_contradicts_it() {
+        // The kernel links 1.3 with ss:1.1.
+        for (saved, bus, name) in [
+            // By the side the adapter is on.
+            (&[("1.4", "ss:1.1")][..], "3", "usb_eth0"),
+            (&[("1.3", "ss:1.2")], "2", "usb_eth0"),
+            (&[("1.3", "ss:1.2"), ("1.4", "ss:1.1")], "3", "usb_eth1"),
+            (&[("1.3", "ss:1.2"), ("1.4", "ss:1.1")], "2", "usb_eth0"),
+            // By the link, its own side being in none.
+            (&[("1.4", "ss:1.1")], "2", "usb_eth0"),
+            (&[("1.3", "ss:1.2")], "3", "usb_eth0"),
+        ] {
+            let context = format!("{saved:?}, bus {bus}");
+            let dir = tempfile::tempdir().unwrap();
+            let startwrt: String = (0..)
+                .zip(saved)
+                .map(|(n, (usb2, superspeed))| {
+                    usb_ports(&[(&format!("usb_eth{n}"), &format!("{KEY}:{usb2}"))])
+                        + &format!("\toption superspeed '{KEY}:{superspeed}'\n")
+                })
+                .collect();
+            configs(
+                dir.path(),
+                &network(&[("eth0", 1), ("usb_eth0", 20), ("usb_eth1", 30)][..=saved.len()]),
+                &startwrt,
+            );
+            assert_eq!(
+                register_placed(dir.path(), bus, true).await,
+                name,
+                "{context}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("startwrt")).unwrap(),
+                startwrt,
+                "{context}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_contradicted_pair_keeps_other_ports_from_merging() {
+        let dir = tempfile::tempdir().unwrap();
+        configs(
+            dir.path(),
+            &network(&[("eth0", 1), ("usb_eth0", 20), ("usb_eth1", 1)]),
+            &(usb_ports(&[("usb_eth0", &format!("{KEY}:1.4"))])
+                + &format!("\toption superspeed '{KEY}:ss:1.1'\n")
+                + &usb_ports(&[("usb_eth1", &format!("{KEY}:1.3"))])),
+        );
+        for (bus, linked, name) in [
+            ("3", true, "usb_eth0"),
+            ("2", true, "usb_eth1"),
+            ("3", false, "usb_eth0"),
+            ("2", false, "usb_eth1"),
+        ] {
+            assert_eq!(
+                register_placed(dir.path(), bus, linked).await,
+                name,
+                "bus {bus}, linked {linked}"
+            );
+            assert_eq!(recorded_at(dir.path()).await.len(), 2);
+        }
+    }
+
+    #[tokio::test]
     async fn an_adapter_is_not_held_on_a_flat_bridge() {
         let dir = tempfile::tempdir().unwrap();
         let fx = unidentified_adapter(dir.path());
@@ -1937,7 +2143,11 @@ config profile 'guest'
             let port = fx.sys().physical_port("eth2").unwrap();
             let registered = register(dir.path(), &port).await.unwrap();
             assert_eq!(registered.name, name, "{moved:?}");
-            assert_eq!(recorded_at(dir.path()).await.len(), 2, "{moved:?}");
+            assert_eq!(
+                sides_at(dir.path()).await,
+                [sides(name, "1.3", "ss:1.1")],
+                "{moved:?}"
+            );
         }
     }
 
@@ -2045,6 +2255,10 @@ config profile 'guest'
             let port = fx.sys().physical_port("eth2").unwrap();
             assert_eq!(register(dir.path(), &port).await.unwrap().name, "usb_eth1");
             assert_eq!(vlan_of(dir.path(), "usb_eth1").await, Some(vlan));
+            assert_eq!(
+                sides_at(dir.path()).await,
+                [sides("usb_eth1", "1.3", "ss:1.1")]
+            );
         }
     }
 
@@ -2141,7 +2355,7 @@ config profile 'guest'
     async fn a_port_saved_by_its_superspeed_chain_keeps_its_profile() {
         for (bus, halves, rekeyed) in [
             ("3", ["2", "3"].as_slice(), true),
-            ("3", ["3"].as_slice(), true),
+            ("3", ["3"].as_slice(), false),
             ("2", ["2", "3"].as_slice(), true),
             ("2", ["2"].as_slice(), false),
         ] {
@@ -2168,12 +2382,12 @@ config profile 'guest'
                 network,
                 "{context}"
             );
-            let key = if rekeyed { format!("{KEY}:1.1") } else { saved };
-            assert_eq!(
-                recorded_at(dir.path()).await,
-                BTreeMap::from([("usb_eth0".to_owned(), key)]),
-                "{context}"
-            );
+            let recorded = if rekeyed {
+                sides("usb_eth0", "1.1", "ss:1.1")
+            } else {
+                ("usb_eth0".to_owned(), "ss:1.1".to_owned(), None)
+            };
+            assert_eq!(sides_at(dir.path()).await, [recorded], "{context}");
 
             for (bus, halves) in [("2", ["2"]), ("3", ["3"])] {
                 let port = adapter_in_first_socket(bus, &halves)
@@ -2200,6 +2414,15 @@ config profile 'guest'
         let registered = register(dir.path(), &port).await.unwrap();
         assert_eq!(registered.name, "usb_eth1");
         assert!(registered.first_seen);
+        // A side the kernel has not linked is not saved.
+        assert_eq!(
+            sides_at(dir.path()).await,
+            [("usb_eth0", "ss:1.2"), ("usb_eth1", "1.1")].map(|(name, path)| (
+                name.to_owned(),
+                path.to_owned(),
+                None
+            ))
+        );
     }
 
     #[tokio::test]
@@ -2289,40 +2512,40 @@ config profile 'guest'
             let port = fx.sys().physical_port(&ifname).unwrap();
             let registered = register(dir.path(), &port).await.unwrap();
             assert_eq!(registered.name, name, "bus {bus} port {devpath}");
-            assert_eq!(
-                recorded_at(dir.path()).await["usb_eth0"],
-                format!("{KEY}:ss:1.1")
-            );
+            let superspeed = sides_at(dir.path()).await.pop().unwrap().2;
+            let linked = if name == "usb_eth0" {
+                "ss:1.1"
+            } else {
+                "ss:1.3"
+            };
+            assert_eq!(superspeed.as_deref(), Some(linked));
         }
     }
 
     #[tokio::test]
-    async fn ports_paired_by_location_keep_both_records() {
-        let fx = Fixture::new();
-        fx.located_hub("1", 4, &[(3, 1)]);
-        fx.netdev("eth2", &fx.device("3", "1.1", 0), "");
+    async fn two_ports_wait_for_the_link_to_become_one() {
         let dir = tempfile::tempdir().unwrap();
-        let startwrt = usb_ports(&[
-            ("usb_eth0", &format!("{KEY}:1.3")),
-            ("usb_eth1", &format!("{KEY}:ss:1.1")),
-        ]);
         configs(
             dir.path(),
             &network(&[("eth0", 1), ("usb_eth0", 20), ("usb_eth1", 1)]),
-            &startwrt,
+            &usb_ports(&[
+                ("usb_eth0", &format!("{KEY}:1.3")),
+                ("usb_eth1", &format!("{KEY}:ss:1.1")),
+            ]),
         );
-        let port = fx.sys().physical_port("eth2").unwrap();
-        let registered = register(dir.path(), &port).await.unwrap();
-        assert_eq!(registered.name, "usb_eth0");
-        assert!(registered.merged.is_empty());
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("startwrt")).unwrap(),
-            startwrt
-        );
+        for (linked, name, count) in [
+            (false, "usb_eth1", 2),
+            (true, "usb_eth0", 1),
+            (false, "usb_eth0", 1),
+        ] {
+            assert_eq!(register_placed(dir.path(), "3", linked).await, name);
+            assert_eq!(recorded_at(dir.path()).await.len(), count);
+        }
+        assert_eq!(vlan_of(dir.path(), "usb_eth0").await, Some(20));
     }
 
     #[tokio::test]
-    async fn a_root_port_paired_with_a_later_hub_keeps_its_saved_key() {
+    async fn a_root_port_paired_with_a_later_hub_keeps_its_port() {
         let fx = Fixture::new();
         let root = fx.host().join("usb3/3-0:1.0/usb3-port1");
         for port in [&root, &fx.host().join("usb2/2-0:1.0/usb2-port1")] {
@@ -2346,9 +2569,16 @@ config profile 'guest'
         assert_eq!(again.name, first.name);
         assert!(!again.first_seen);
         assert_eq!(
-            recorded_at(dir.path()).await,
-            BTreeMap::from([(first.name, format!("{KEY}:ss:1"))])
+            sides_at(dir.path()).await,
+            [sides(&first.name, "1.3", "ss:1")]
         );
+
+        std::fs::remove_file(root.join("peer")).unwrap();
+        assert_eq!(fx.key("eth2"), Some(format!("{KEY}:ss:1")));
+        let again = register(dir.path(), &fx.sys().physical_port("eth2").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(again.name, first.name);
     }
 
     #[tokio::test]
