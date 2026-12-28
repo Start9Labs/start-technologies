@@ -103,7 +103,7 @@ import {
 } from './api.service'
 import { DhcpHostSection, UciFile, UciSection } from './types'
 import { dhcpLanSlaacDhcpv6 } from 'src/app/routes/lan/routes/ipv6/uci/mocks'
-import { configDnsServers, configHasIpv4 } from 'src/app/routes/outbound/utils'
+import { readWireGuardDraft } from 'src/app/routes/outbound/wireguard-config'
 import { plainServers, tunnelList } from 'src/app/utils/dns'
 import { windowsCover } from 'src/app/utils/schedule'
 import { VPN_PEERS_WOULD_BREAK_CODE } from 'src/app/services/vpn-peers'
@@ -2489,6 +2489,7 @@ export class MockApiService extends ApiService {
     const configMtu = Number(
       /(^|\n)\s*MTU\s*=\s*(\d+)/i.exec(params.config)?.[2],
     )
+    const draft = readWireGuardDraft(params.config)
     this.mockVpnClients = [
       ...this.mockVpnClients,
       {
@@ -2497,14 +2498,14 @@ export class MockApiService extends ApiService {
         target: params.target,
         enabled: true,
         used_by: [],
-        supports_ipv4: configHasIpv4(params.config),
-        supports_ipv6: /(^|\n)\s*Address\s*=[^\n]*:/.test(params.config),
+        supports_ipv4: draft?.hasIpv4 ?? false,
+        supports_ipv6: draft?.hasIpv6 ?? false,
         mtu: configMtu < this.mockDefaultMtu(params.target) ? configMtu : null,
         dns: params.dns
           ? fullList(params.dns)
           : tunnelList(
-              plainServers(configDnsServers(params.config)),
-              configHasIpv4(params.config),
+              plainServers(draft?.dnsServers ?? []),
+              draft?.hasIpv4 ?? false,
             ),
         status: 'idle',
         last_handshake_secs: null,

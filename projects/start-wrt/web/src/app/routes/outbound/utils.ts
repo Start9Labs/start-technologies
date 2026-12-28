@@ -1,95 +1,42 @@
-import {
-  AbstractControl,
-  AsyncValidatorFn,
-  NonNullableFormBuilder,
-  ValidationErrors,
-  Validators,
-} from '@angular/forms'
-import { FormRawValue } from 'src/app/services/form.service'
+import { NonNullableFormBuilder, ValidatorFn, Validators } from '@angular/forms'
+
+import { TranslatedErrors } from 'src/app/i18n/validation-errors'
 import { OutboundVpn } from 'src/app/services/api/api.service'
+import { FormRawValue } from 'src/app/services/form.service'
 import { dnsListForm } from 'src/app/utils/dns'
-import { CustomValidators, isValidIpv4 } from 'src/app/utils/validators'
+import { CustomValidators } from 'src/app/utils/validators'
+import { readWireGuardDraft } from './wireguard-config'
 
 export const OUTBOUND_VALIDATION_ERRORS = {
   required: 'Required',
-  invalidExtension: 'Please upload a .conf file',
+  tuiFormat: 'Please upload a .conf file',
+  tuiSize: 'The file is too large',
+  unreadableFile: 'StartWRT cannot read this file.',
   duplicateName: 'A VPN with this label already exists',
   interfaceNameLength: 'Label is too long (max ~12 characters)',
   min: 'MTU must be at least 1280',
   max: 'MTU must be at most 1500',
-  notWireguard: 'This doesn’t look like a WireGuard .conf file',
+  notWireguard: 'This doesn’t look like a WireGuard config',
   looksLikeOpenvpn: 'OpenVPN configs aren’t supported — only WireGuard',
-}
+} satisfies TranslatedErrors
 
-/** The address entries of a WireGuard .conf's `DNS =` line. */
-export function configDnsServers(config: string): string[] {
-  const line = /^[ \t]*DNS[ \t]*=(.*)$/im.exec(config)?.[1] ?? ''
-  return line
-    .split(',')
-    .map(s => s.trim())
-    .filter(entry => isValidIpv4(entry) || entry.includes(':'))
-}
+const wireguardConfig: ValidatorFn = ({ value }) => {
+  const text = value as string
+  if (!text.trim()) return { required: true }
+  if (readWireGuardDraft(text)) return null
 
-/** Whether a WireGuard .conf's `Address =` lines give the tunnel an IPv4 address. */
-export function configHasIpv4(config: string): boolean {
-  return [...config.matchAll(/^[ \t]*Address[ \t]*=(.*)$/gim)]
-    .flatMap(([, line]) => line!.split(','))
-    .some(entry => isValidIpv4(entry.trim().split('/')[0]!))
-}
-
-function fileExtensionValidator(
-  allowedExtensions: string[],
-): (control: AbstractControl) => ValidationErrors | null {
-  return (control: AbstractControl): ValidationErrors | null => {
-    const file = control.value as File | null
-    if (!file) return null
-
-    const extension = file.name.split('.').pop()?.toLowerCase()
-    if (!extension || !allowedExtensions.includes(extension)) {
-      return { invalidExtension: { allowed: allowedExtensions.join(', ') } }
-    }
-    return null
-  }
-}
-
-/**
- * Async validator that reads the dropped file and confirms it's a WireGuard
- * config. Gives the user instant feedback before submit; the backend
- * (`parse_wireguard_config`) remains the authoritative gate. A WireGuard .conf
- * is an INI file with `[Interface]` + `[Peer]` headers — OpenVPN has neither.
- */
-function wireguardConfigValidator(): AsyncValidatorFn {
-  return async (control: AbstractControl): Promise<ValidationErrors | null> => {
-    const file = control.value as File | null
-    if (!file) return null
-
-    let text: string
-    try {
-      text = await file.text()
-    } catch {
-      // Unreadable file — defer to the backend rather than block on a guess.
-      return null
-    }
-
-    const hasInterface = /^[ \t]*\[interface\][ \t\r]*$/im.test(text)
-    const hasPeer = /^[ \t]*\[peer\][ \t\r]*$/im.test(text)
-    if (hasInterface && hasPeer) return null
-
-    // Distinguish OpenVPN (common mistake) for a more helpful message. These
-    // directives don't collide with any WireGuard .conf key.
-    const openvpnMarkers = [
-      /^[ \t]*client[ \t\r]*$/im,
-      /^[ \t]*dev[ \t]+(tun|tap)/im,
-      /^[ \t]*remote[ \t]+\S/im,
-      /^[ \t]*proto[ \t]+(udp|tcp)/im,
-      /^[ \t]*auth-user-pass/im,
-      /^[ \t]*cipher[ \t]/im,
-      /<ca>|<cert>|<key>|<tls-auth>|<tls-crypt>/i,
-    ]
-    return openvpnMarkers.some(r => r.test(text))
-      ? { looksLikeOpenvpn: true }
-      : { notWireguard: true }
-  }
+  const openvpnMarkers = [
+    /^[ \t]*client[ \t\r]*$/im,
+    /^[ \t]*dev[ \t]+(tun|tap)/im,
+    /^[ \t]*remote[ \t]+\S/im,
+    /^[ \t]*proto[ \t]+(udp|tcp)/im,
+    /^[ \t]*auth-user-pass/im,
+    /^[ \t]*cipher[ \t]/im,
+    /<ca>|<cert>|<key>|<tls-auth>|<tls-crypt>/i,
+  ]
+  return openvpnMarkers.some(r => r.test(text))
+    ? { looksLikeOpenvpn: true }
+    : { notWireguard: true }
 }
 
 const labelValidators = (existingLabels: string[]) => [
@@ -105,8 +52,7 @@ export function getOutboundVpnForm(
   return builder.group({
     label: builder.control('', labelValidators(existingLabels)),
     target: builder.control('Internet', [Validators.required]),
-    // Optional. null = inherit the kernel default. Bounds mirror the backend
-    // (1280 is the IPv6-safe floor for flaky/obfuscated tunnels).
+    // Null uses the tunnel's default MTU.
     mtu: builder.control<number | null>(null, [
       Validators.min(1280),
       Validators.max(1500),
@@ -121,10 +67,7 @@ export function getAddOutboundVpnForm(
 ) {
   return builder.group({
     label: builder.control('', labelValidators(existingLabels)),
-    config: builder.control<File | null>(null, {
-      validators: [Validators.required, fileExtensionValidator(['conf'])],
-      asyncValidators: [wireguardConfigValidator()],
-    }),
+    config: ['', wireguardConfig],
     target: builder.control('Internet', [Validators.required]),
     dns: dnsListForm(builder, 'custom'),
   })
@@ -138,18 +81,7 @@ export interface AddClientDialogData {
 export type OutboundVpnForm = FormRawValue<
   ReturnType<typeof getOutboundVpnForm>
 >
-export type AddOutboundVpnForm = FormRawValue<
-  ReturnType<typeof getAddOutboundVpnForm>
->
 
-/**
- * Compute which VPN labels are safe targets for a given VPN.
- * A target T is unsafe if it is disabled, or if following T's chain eventually
- * reaches selfLabel (cycle). A disabled target's interface is never registered
- * with netifd, so the chain route through it is dropped and this VPN's traffic
- * silently falls back to the WAN — one hop where the user asked for two.
- * Note the cycle walk still traverses the full unfiltered graph.
- */
 export function getSafeTargets(
   selfLabel: string,
   allVpns: OutboundVpn[],
