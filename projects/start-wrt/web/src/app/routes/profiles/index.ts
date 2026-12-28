@@ -366,6 +366,7 @@ class Profiles {
         label: profile
           ? this.i18n.transform('Edit Security Profile')
           : this.i18n.transform('Add Security Profile'),
+        size: 'm',
         data: {
           existing: profile,
           otherProfiles,

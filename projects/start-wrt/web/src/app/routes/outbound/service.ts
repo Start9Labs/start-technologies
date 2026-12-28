@@ -3,6 +3,7 @@ import {
   ApiService,
   DnsList,
   OutboundVpn,
+  OutboundVpnCreateRequest,
 } from 'src/app/services/api/api.service'
 import { FormService } from 'src/app/services/form.service'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
@@ -37,16 +38,10 @@ export class OutboundService extends FormService<OutboundVpn[]> {
     )
   }
 
-  create(data: { label: string; target: string; config: File; dns: DnsList }) {
+  create(data: OutboundVpnCreateRequest) {
     return this.actions.run(
       async () => {
-        const configText = await data.config.text()
-        await this.api.vpnClientCreate({
-          label: data.label,
-          target: data.target,
-          config: configText,
-          dns: data.dns,
-        })
+        await this.api.vpnClientCreate(data)
         this.refresh()
       },
       {
