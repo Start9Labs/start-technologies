@@ -4,7 +4,7 @@
 
 ---
 
-- [Bitcoin Observatory](bitcoin-observatory.md)
+- [Start9 Bitcoin UI](start9-bitcoin-ui.md)
 - [Archival vs Pruned Nodes](archival-vs-pruned.md)
 - [Electrum Servers](electrum-servers.md)
 - [Connecting a Wallet](connecting-wallets.md)
