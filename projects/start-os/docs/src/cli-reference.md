@@ -302,7 +302,7 @@ Remove a public domain from the server host.
 
 ### `start-cli server host binding list`
 
-List network bindings for the server host, with the ID that other commands take as `<BIND_ID>`. The ID is the internal port, or a port range's first internal port, unless the service named the binding.
+List single-port bindings for the server host, with the ID that other commands take as `<BIND_ID>`. For commands that target a port range, use the range's first internal port.
 
 - `--format` — Output format
 
@@ -462,7 +462,7 @@ Remove a public domain from a service host.
 
 ### `start-cli package host binding list`
 
-List network bindings for a service host, with the ID that other commands take as `<BIND_ID>`. The ID is the internal port, or a port range's first internal port, unless the service named the binding.
+List single-port bindings for a service host, with the ID that other commands take as `<BIND_ID>`. For commands that target a port range, use the range's first internal port.
 
 - `--format` — Output format
 

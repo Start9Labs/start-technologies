@@ -96,10 +96,14 @@ function getAddressType(h: T.HostnameInfo): string {
   }
 }
 
-/** Names a binding to a URL plugin action. Plugins built on earlier SDKs read `internalPort`. */
+/** Earlier URL plugins read `internalPort`. */
 export function pluginBindId({ bindId }: T.AddressInfo) {
-  const port = Number(bindId)
-  return { bindId, internalPort: `${port}` === bindId ? port : bindId }
+  const port = Number.parseInt(bindId, 10)
+  return {
+    bindId,
+    internalPort:
+      port >= 0 && port <= 65535 && `${port}` === bindId ? port : bindId,
+  }
 }
 
 @Injectable({

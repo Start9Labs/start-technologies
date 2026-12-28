@@ -141,34 +141,23 @@ test('shared-volume capability defaults to false and preserves explicit opt-in',
   expect(built.osVersion).toBe('0.4.4')
 })
 
-test('an explicit compatibility override cannot understate shared-volume support', () => {
-  for (const osVersion of ['0.4.2', '0.4.1.1']) {
-    expect(() =>
+test.each([false, true])(
+  'the OS requirement cannot predate the SDK with sharedVolumes=%s',
+  sharedVolumes => {
+    const buildFor = (osVersion: string) =>
       buildManifest({
         versionGraph: versions,
-        manifest: setupManifest({
-          ...manifest(),
-          sharedVolumes: true,
-          osVersion,
-        }),
+        manifest: setupManifest({ ...manifest(), sharedVolumes, osVersion }),
         dependencies: Dependencies.of(),
         i18n,
-      }),
-    ).toThrow('Shared volumes require StartOS 0.4.3 or later')
-  }
-  expect(
-    buildManifest({
-      versionGraph: versions,
-      manifest: setupManifest({
-        ...manifest(),
-        sharedVolumes: true,
-        osVersion: '0.4.3',
-      }),
-      dependencies: Dependencies.of(),
-      i18n,
-    }).osVersion,
-  ).toBe('0.4.3')
-})
+      })
+    expect(() => buildFor('0.4.3.1')).toThrow(
+      'This SDK requires StartOS 0.4.4 or later',
+    )
+    expect(buildFor('0.4.4').osVersion).toBe('0.4.4')
+    expect(buildFor('0.4.5').osVersion).toBe('0.4.5')
+  },
+)
 
 test('the default locale is the given package i18n default language', () => {
   const own = setupI18n({}, {}, 'fr_FR')

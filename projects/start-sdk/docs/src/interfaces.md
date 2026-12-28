@@ -263,7 +263,9 @@ const origin = await sdk.MultiHost.of(effects, 'peer').bindPort('peer', {
 
 The first pass binds `8333`. If StartOS assigns another port, `.const()` runs the pass again and the binding forwards to that port. Read `peerPort(effects).const()` in `main.ts` too, and configure the daemon to listen on it. An operator who later reassigns the external port moves the daemon with it.
 
-The external port, the user's address choices and the exported interfaces belong to the ID, so they survive the remap. Dependents resolve the binding by the same ID: `getBridgeAddress(effects, { packageId, hostId: 'peer', bindId: 'peer' })`. IDs use lowercase letters, digits and hyphens. A URL plugin such as Tor can publish an address for a named binding only if it reads `bindId`, which needs SDK 5.1.0 or later. Naming a binding that already shipped under its port number creates a new binding, so [retire](#retiring-a-host-or-binding) the old one in the same release.
+The external port, the user's address choices and the exported interfaces belong to the ID, so they survive the remap. Dependents resolve the binding by the same ID: `getBridgeAddress(effects, { packageId, hostId: 'peer', bindId: 'peer' })`. IDs use lowercase letters, digits and hyphens. A URL plugin such as Tor can publish an address for a named binding only if it reads `bindId`, which needs SDK 5.1.0 or later.
+
+If the binding already shipped under a port-number ID, keep that number as the first argument and pass the changing port in `internalPort`. A different ID creates a new binding without the existing user's settings.
 
 ## Interface Options
 

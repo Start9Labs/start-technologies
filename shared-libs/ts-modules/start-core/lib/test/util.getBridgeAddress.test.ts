@@ -69,6 +69,15 @@ describe('getBridgeAddress', () => {
     }
   })
 
+  test('looks up declared bindings, not inherited object properties', async () => {
+    const opts = { hostId: 'rpc', bindId: 'constructor', ssl: false }
+    expect(await getBridgeAddress(effects(host), opts).once()).toBeNull()
+    const bound = { ...host, bindings: { constructor: host.bindings[8332] } }
+    expect(await getBridgeAddress(effects(bound), opts).once()).toBe(
+      'startos.internal:8332',
+    )
+  })
+
   test('an absent dependency falls back to the server IP', async () => {
     const opts = { hostId: 'socks', packageId: 'tor', bindId: 9050 }
     expect(await getBridgeAddress(effects(null), opts).once()).toBeNull()
