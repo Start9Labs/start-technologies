@@ -256,7 +256,7 @@ if [ "${NVIDIA}" = "1" ]; then
     # install a specific NVIDIA driver version
 
     # ---------------- configuration ----------------
-    NVIDIA_DRIVER_VERSION="\${NVIDIA_DRIVER_VERSION:-580.178.04}"
+    NVIDIA_DRIVER_VERSION="\${NVIDIA_DRIVER_VERSION:-620.85.02}"
 
     BASE_URL="https://download.nvidia.com/XFree86/Linux-${QEMU_ARCH}"
 
@@ -306,21 +306,38 @@ if [ "${NVIDIA}" = "1" ]; then
 
     SRC_PATH="/root/nvidia-\${NVIDIA_DRIVER_VERSION}"
     echo "[nvidia-hook] Extracting installer to \${SRC_PATH}" >&2
+    rm -rf "\${SRC_PATH}"
     sh "\${RUN_PATH}" --extract-only --target "\${SRC_PATH}"
 
-    # UVM refuses to register a GPU whose ATS capability disagrees with the VA space's.
-    # Debian builds no CONFIG_IOMMU_SVA, so UVM pins every VA space to ATS_UNSUPPORTED
-    # while an integrated part like GB10 still advertises ATS — registration then fails
-    # with NV_ERR_INVALID_DEVICE, which UVM never logs, and cuInit reports only
-    # CUDA_ERROR_NOT_INITIALIZED. Dropping the guard forfeits mixing coherent and
-    # non-coherent GPUs in one process, which these images do not support anyway.
-    UVM_VA_SPACE="\${SRC_PATH}/kernel-open/nvidia-uvm/uvm_va_space.c"
-    ATS_GUARD='if (!uvm_va_space_ats_unset(va_space) &&'
-    if ! grep -qF "\${ATS_GUARD}" "\${UVM_VA_SPACE}"; then
-        echo "[nvidia-hook] ATS guard not found in \${UVM_VA_SPACE} — re-verify against this driver" >&2
-        exit 1
-    fi
-    sed -i "s|\${ATS_GUARD}|if (0 \&\& !uvm_va_space_ats_unset(va_space) \&\&|" "\${UVM_VA_SPACE}"
+    # Debian's arm64 kernel lacks the CONFIG_IOMMU_SVA that ATS needs. UVM then offers
+    # pageable memory access through HMM, yet maps no HMM page on a GPU that advertises
+    # ATS, such as GB10. Without ATS, UVM must neither offer that access nor treat the
+    # GPU as an ATS one.
+    echo "[nvidia-hook] Patching UVM for kernels without ATS support" >&2
+    patch -d "\${SRC_PATH}/kernel-open/nvidia-uvm" -p1 --fuzz=0 <<'UVM_PATCH'
+--- a/uvm_gpu.c
++++ b/uvm_gpu.c
+@@ -106,7 +106,7 @@
+     parent_gpu->system_bus.link = get_gpu_link_type(gpu_info->sysmemLink);
+     UVM_ASSERT(parent_gpu->system_bus.link != UVM_GPU_LINK_INVALID);
+ 
+-    parent_gpu->ats_supported = gpu_info->atsSupport;
++    parent_gpu->ats_supported = gpu_info->atsSupport && g_uvm_global.ats.enabled;
+ 
+     parent_gpu->system_bus.link_rate_mbyte_per_s = gpu_info->sysmemLinkRateMBps;
+ 
+--- a/uvm_va_space.c
++++ b/uvm_va_space.c
+@@ -198,7 +198,7 @@
+     if (va_space->initialization_flags & UVM_INIT_FLAGS_DISABLE_PAGEABLE_ACCESS)
+         return;
+ 
+-    if ((g_uvm_global.ats.supported && g_uvm_global.ats.enabled) || uvm_hmm_is_enabled_system_wide())
++    if (g_uvm_global.ats.supported ? g_uvm_global.ats.enabled : uvm_hmm_is_enabled_system_wide())
+         va_space->pageable.access_enabled = true;
+ }
+ 
+UVM_PATCH
 
     echo "[nvidia-hook] Running NVIDIA installer for kernel \${KVER}" >&2
 
@@ -332,7 +349,7 @@ if [ "${NVIDIA}" = "1" ]; then
         --kernel-module-type=open \
         --kernel-name="\${KVER}" \
         --no-x-check \
-        --no-nouveau-check); then
+        --no-incompatible-kernel-module-check); then
 		cat /var/log/nvidia-installer.log
 		exit 1
 	fi
