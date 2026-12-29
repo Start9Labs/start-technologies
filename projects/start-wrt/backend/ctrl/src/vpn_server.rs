@@ -4292,7 +4292,12 @@ config dhcp 'guest'
         let dir = tempfile::tempdir().unwrap();
         setup_base_configs(dir.path());
         for (profile, port, listen, reservation) in [
-            ("guest", 51820, "", "\toption peer_subnet '192.168.255.0/24'\n"),
+            (
+                "guest",
+                51820,
+                "",
+                "\toption peer_subnet '192.168.255.0/24'\n",
+            ),
             ("lan", 51821, "\toption listen_port '51821'\n", ""),
         ] {
             append_to(
