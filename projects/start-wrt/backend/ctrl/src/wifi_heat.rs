@@ -26,20 +26,9 @@ pub async fn run() {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Throttle {
-    airtime_percent: u8,
-    hwmon: PathBuf,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Reading {
-    Clear,
-    Throttled(Throttle),
-}
-
-/// Absent PHYs have no usable reading.
-type Readings = BTreeMap<PathBuf, Reading>;
+/// Percent of its transmit time each radio may use, by sensor: radios can share a PHY.
+/// A radio that is off or has no reading is absent.
+type Readings = BTreeMap<PathBuf, u8>;
 
 async fn read_radios(sysfs: &Path) -> Readings {
     let on = radios_on(&sysfs.join("net")).await;
@@ -48,8 +37,8 @@ async fn read_radios(sysfs: &Path) -> Readings {
         return readings;
     };
     while let Ok(Some(entry)) = entries.next_entry().await {
-        let hwmon = entry.path();
-        let Ok(phy) = tokio::fs::canonicalize(hwmon.join("device")).await else {
+        let sensor = entry.path();
+        let Ok(phy) = tokio::fs::canonicalize(sensor.join("device")).await else {
             continue;
         };
         // The driver retains its last reading while the radio is off.
@@ -57,15 +46,13 @@ async fn read_radios(sysfs: &Path) -> Readings {
             continue;
         }
         // Zero precedes the firmware's first report.
-        let reading = match read_number(&hwmon.join("throttle1")).await {
-            Some(n) if n == u32::from(FULL_AIRTIME) => Reading::Clear,
-            Some(n) if (1..u32::from(FULL_AIRTIME)).contains(&n) => Reading::Throttled(Throttle {
-                airtime_percent: n as u8,
-                hwmon,
-            }),
-            _ => continue,
-        };
-        readings.insert(phy, reading);
+        if let Some(airtime) = read_number(&sensor.join("throttle1"))
+            .await
+            .and_then(|n| u8::try_from(n).ok())
+            .filter(|n| (1..=FULL_AIRTIME).contains(n))
+        {
+            readings.insert(sensor, airtime);
+        }
     }
     readings
 }
@@ -94,8 +81,14 @@ async fn read_number(path: &Path) -> Option<u32> {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Report {
-    Slowed(Throttle),
-    Recovered { times: u32, lasted: Duration },
+    Limited {
+        airtime_percent: u8,
+        sensor: PathBuf,
+    },
+    Recovered {
+        times: u32,
+        lasted: Duration,
+    },
 }
 
 struct Episode {
@@ -111,11 +104,10 @@ struct HeatWatch(Option<Episode>);
 impl HeatWatch {
     /// Recovery requires uninterrupted clear readings from every affected radio.
     fn observe(&mut self, radios: &Readings, now: Instant) -> Option<Report> {
-        let throttled = radios.iter().filter_map(|(phy, reading)| match reading {
-            Reading::Clear => None,
-            Reading::Throttled(throttle) => Some((phy, throttle)),
-        });
-        if let Some((_, worst)) = throttled.clone().min_by_key(|(_, t)| t.airtime_percent) {
+        let limited = radios
+            .iter()
+            .filter(|(_, airtime)| **airtime < FULL_AIRTIME);
+        if let Some((sensor, airtime)) = limited.clone().min_by_key(|(_, airtime)| **airtime) {
             let started = self.0.is_none();
             let episode = self.0.get_or_insert_with(|| Episode {
                 started: now,
@@ -125,18 +117,17 @@ impl HeatWatch {
             });
             episode
                 .affected
-                .extend(throttled.map(|(phy, _)| phy.clone()));
+                .extend(limited.map(|(sensor, _)| sensor.clone()));
             if episode.clear_since.take().is_some() {
                 episode.times += 1;
             }
-            return started.then(|| Report::Slowed(worst.clone()));
+            return started.then(|| Report::Limited {
+                airtime_percent: *airtime,
+                sensor: sensor.clone(),
+            });
         }
         let episode = self.0.as_mut()?;
-        if !episode
-            .affected
-            .iter()
-            .all(|phy| radios.get(phy) == Some(&Reading::Clear))
-        {
+        if !episode.affected.iter().all(|s| radios.contains_key(s)) {
             self.0 = None;
             return None;
         }
@@ -155,24 +146,26 @@ impl HeatWatch {
 
 async fn describe(report: Report) -> String {
     match report {
-        Report::Slowed(Throttle {
+        Report::Limited {
             airtime_percent,
-            hwmon,
-        }) => {
-            let at = read_number(&hwmon.join("temp1_input"))
+            sensor,
+        } => {
+            let at = read_number(&sensor.join("temp1_input"))
                 .await
                 .map(|millidegrees| millidegrees / 1000)
                 .filter(|t| (1..150).contains(t))
                 .map(|t| format!(" (radio at {t} °C)"))
                 .unwrap_or_default();
-            format!("Heat capped a Wi-Fi radio's transmit time at {airtime_percent}%{at}")
+            format!("Heat limited a Wi-Fi radio to sending {airtime_percent}% of the time{at}")
         }
         Report::Recovered { times, lasted } => {
             let lasted = format_duration(lasted);
             if times == 1 {
-                format!("Heat no longer limits Wi-Fi after a {lasted} slowdown")
+                format!("Heat is no longer limiting Wi-Fi, after limiting it for {lasted}")
             } else {
-                format!("Heat no longer limits Wi-Fi after {times} slowdowns over {lasted}")
+                format!(
+                    "Heat is no longer limiting Wi-Fi, after limiting it {times} times over {lasted}"
+                )
             }
         }
     }
@@ -182,10 +175,10 @@ async fn describe(report: Report) -> String {
 mod tests {
     use super::*;
 
-    fn throttle(airtime_percent: u8, hwmon: impl Into<PathBuf>) -> Throttle {
-        Throttle {
+    fn limited(airtime_percent: u8, sensor: impl Into<PathBuf>) -> Report {
+        Report::Limited {
             airtime_percent,
-            hwmon: hwmon.into(),
+            sensor: sensor.into(),
         }
     }
 
@@ -204,24 +197,23 @@ mod tests {
             .collect()
     }
 
-    fn minutes(reading: Reading, minutes: usize) -> impl Iterator<Item = Readings> {
-        std::iter::repeat_n(Readings::from([("phy0".into(), reading)]), minutes * 2)
+    fn minutes(airtime: u8, minutes: usize) -> impl Iterator<Item = Readings> {
+        std::iter::repeat_n(Readings::from([("hwmon0".into(), airtime)]), minutes * 2)
     }
 
     #[test]
     fn repeated_slowdowns_under_one_load_are_one_episode() {
-        let limited = throttle(50, "hwmon0");
         let reports = replay(
-            minutes(Reading::Clear, 16)
-                .chain(minutes(Reading::Throttled(limited.clone()), 3))
-                .chain(minutes(Reading::Clear, 9))
-                .chain(minutes(Reading::Throttled(limited.clone()), 3))
-                .chain(minutes(Reading::Clear, 40)),
+            minutes(100, 16)
+                .chain(minutes(50, 3))
+                .chain(minutes(100, 9))
+                .chain(minutes(50, 3))
+                .chain(minutes(100, 40)),
         );
         assert_eq!(
             reports,
             vec![
-                (Duration::from_secs(16 * 60), Report::Slowed(limited)),
+                (Duration::from_secs(16 * 60), limited(50, "hwmon0")),
                 (
                     Duration::from_secs(46 * 60),
                     Report::Recovered {
@@ -235,46 +227,40 @@ mod tests {
 
     #[test]
     fn a_later_slowdown_starts_a_new_episode() {
-        let later = throttle(25, "hwmon0");
-        let reports = replay(
-            minutes(Reading::Throttled(throttle(50, "hwmon0")), 3)
-                .chain(minutes(Reading::Clear, 20))
-                .chain(minutes(Reading::Throttled(later.clone()), 3)),
-        );
+        let reports = replay(minutes(50, 3).chain(minutes(100, 20)).chain(minutes(25, 3)));
         assert_eq!(reports.len(), 3);
         assert_eq!(
             reports[2],
-            (Duration::from_secs(23 * 60), Report::Slowed(later))
+            (Duration::from_secs(23 * 60), limited(25, "hwmon0"))
         );
     }
 
     #[test]
     fn turning_the_radios_off_ends_an_episode_without_a_report() {
         let reports = replay(
-            minutes(Reading::Throttled(throttle(50, "hwmon0")), 3)
+            minutes(50, 3)
                 .chain([Readings::new()])
-                .chain(minutes(Reading::Clear, 30)),
+                .chain(minutes(100, 30)),
         );
         assert_eq!(reports.len(), 1);
     }
 
     #[test]
     fn a_radio_without_throttling_reports_nothing() {
-        assert!(replay(minutes(Reading::Clear, 120)).is_empty());
+        assert!(replay(minutes(100, 120)).is_empty());
     }
 
     #[tokio::test]
     async fn entries_distinguish_airtime_from_throughput() {
         let root = sysfs(&[("50", "114000", true), ("25", "0", true)]);
-        let warm = throttle(50, root.path().join("hwmon/hwmon0"));
-        let no_temperature = throttle(25, root.path().join("hwmon/hwmon1"));
+        let hwmon = root.path().join("hwmon");
         assert_eq!(
-            describe(Report::Slowed(warm)).await,
-            "Heat capped a Wi-Fi radio's transmit time at 50% (radio at 114 °C)"
+            describe(limited(50, hwmon.join("hwmon0"))).await,
+            "Heat limited a Wi-Fi radio to sending 50% of the time (radio at 114 °C)"
         );
         assert_eq!(
-            describe(Report::Slowed(no_temperature)).await,
-            "Heat capped a Wi-Fi radio's transmit time at 25%"
+            describe(limited(25, hwmon.join("hwmon1"))).await,
+            "Heat limited a Wi-Fi radio to sending 25% of the time"
         );
         assert_eq!(
             describe(Report::Recovered {
@@ -282,7 +268,7 @@ mod tests {
                 lasted: Duration::from_secs(210)
             })
             .await,
-            "Heat no longer limits Wi-Fi after a 3m 30s slowdown"
+            "Heat is no longer limiting Wi-Fi, after limiting it for 3m 30s"
         );
         assert_eq!(
             describe(Report::Recovered {
@@ -290,7 +276,7 @@ mod tests {
                 lasted: Duration::from_secs(900)
             })
             .await,
-            "Heat no longer limits Wi-Fi after 2 slowdowns over 15m 0s"
+            "Heat is no longer limiting Wi-Fi, after limiting it 2 times over 15m 0s"
         );
     }
 
@@ -318,20 +304,38 @@ mod tests {
         root
     }
 
+    fn airtimes(radios: &Readings) -> Vec<u8> {
+        radios.values().copied().collect()
+    }
+
+    #[tokio::test]
+    async fn radios_that_share_a_phy_keep_their_own_readings() {
+        let root = sysfs(&[("50", "114000", true), ("100", "57000", true)]);
+        let device = root.path().join("hwmon/hwmon1/device");
+        std::fs::remove_file(&device).unwrap();
+        std::os::unix::fs::symlink(root.path().join("ieee80211/phy0"), &device).unwrap();
+        assert_eq!(airtimes(&read_radios(root.path()).await), [50, 100]);
+    }
+
+    #[tokio::test]
+    async fn a_radio_without_a_report_yet_has_no_reading() {
+        let root = sysfs(&[("0", "25000", true)]);
+        assert!(read_radios(root.path()).await.is_empty());
+    }
+
     #[tokio::test]
     async fn reports_the_worst_limit_and_requires_recovery_from_both_radios() {
         let root = sysfs(&[("25", "114000", true), ("50", "114000", true)]);
         let mut watch = HeatWatch::default();
         let start = Instant::now();
-        let worst = throttle(25, root.path().join("hwmon/hwmon0"));
         assert_eq!(
             watch.observe(&read_radios(root.path()).await, start),
-            Some(Report::Slowed(worst))
+            Some(limited(25, root.path().join("hwmon/hwmon0")))
         );
         std::fs::write(root.path().join("hwmon/hwmon0/throttle1"), "100\n").unwrap();
         std::fs::remove_dir_all(root.path().join("net/phy1-ap0")).unwrap();
         let radios = read_radios(root.path()).await;
-        assert_eq!(radios.values().collect::<Vec<_>>(), vec![&Reading::Clear]);
+        assert_eq!(airtimes(&radios), [100]);
         for poll in 1..=32 {
             assert_eq!(watch.observe(&radios, start + POLL * poll), None);
         }
@@ -344,11 +348,11 @@ mod tests {
         let start = Instant::now();
         assert!(matches!(
             watch.observe(&read_radios(root.path()).await, start),
-            Some(Report::Slowed(_))
+            Some(Report::Limited { .. })
         ));
         std::fs::remove_file(root.path().join("hwmon/hwmon1/throttle1")).unwrap();
         let radios = read_radios(root.path()).await;
-        assert_eq!(radios.values().collect::<Vec<_>>(), vec![&Reading::Clear]);
+        assert_eq!(airtimes(&radios), [100]);
         for poll in 1..=32 {
             assert_eq!(watch.observe(&radios, start + POLL * poll), None);
         }

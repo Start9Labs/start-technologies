@@ -186,7 +186,7 @@ Changing a profile's subnet or the Network Block is blocked while affected devic
 
 ### Why does Wi-Fi slow down partway through a long download?
 
-An [MT7916 Wi-Fi module](wifi-module.md) limits how much time it spends transmitting when it gets too hot. A long download can slow down, pick up again as the radio cools, and then slow down again. `System > Settings > Activity` shows when the limit kicked in and the radio's temperature if available.
+A Wi-Fi radio gets hot when it sends data to your devices nonstop for many minutes, as in a very large download. If it gets too hot, it protects itself by sending only part of the time until it cools. The download can slow down, pick up again, and slow down again for as long as it runs. If your router's Wi-Fi reports this, `System > Settings > Activity` shows when it happened and, when available, how hot the radio was.
 
 To keep Wi-Fi at full speed:
 
