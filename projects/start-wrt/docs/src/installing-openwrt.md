@@ -14,7 +14,7 @@ StartWRT can be installed as a package on a router already running stock upstrea
 
 ## Install
 
-1.  Over SSH (`ssh root@192.168.1.1`), install Start9's signing key over HTTPS, then install or upgrade StartWRT from the feed:
+1.  Over SSH (`ssh root@192.168.1.1`), install Start9's signing key over HTTPS, then install or upgrade StartWRT from the feed. This step can also upgrade OpenWrt packages that StartWRT depends on, even if they are already installed.
 
     ```
     wget -O /etc/apk/keys/startwrt.pem https://wrt.packages.start9.com/apk/stable/startwrt.pem &&
@@ -148,7 +148,7 @@ Your board's radio definitions are kept, apart from the off switch moved under [
 
 Registry-based OTA updates do not apply in this install mode — the [Updating](updating.md) flow is for Start9 firmware images, and StartWRT will not offer one here: a firmware update would flash a different device's image onto your board.
 
-If you installed 1.6.0 or sideloaded a later APK, run the first [install step](#install) once to switch to the signed feed. Keep StartWRT installed while you do this. After switching, update with:
+If you installed StartWRT from an APK file, run the first [install step](#install) once to switch to the signed feed. Keep StartWRT installed while you do this. After switching, update with:
 
 ```
 apk update
