@@ -636,6 +636,5 @@ export default {
   686: 'Połączyć ten adapter USB?',
   687: 'Urządzenia na {port} dołączą do profilu {profile}. Router zapisuje ten wybór dla portu USB, do którego podłączony jest adapter.',
   688: 'Połącz',
-  689: 'Łączenie adaptera USB...',
-  690: 'Połączono adapter USB',
+  689: 'Profil zapisany. Adapter USB połączy się w ciągu kilku sekund.',
 } satisfies i18n

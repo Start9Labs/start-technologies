@@ -641,6 +641,5 @@ export const ENGLISH: Record<string, number> = {
   'Connect this USB adapter?': 686,
   'Devices on {port} will join the {profile} profile. The router saves this choice for the USB port the adapter is plugged into.': 687,
   'Connect': 688,
-  'Connecting USB adapter...': 689,
-  'USB adapter connected': 690,
+  'Profile saved. The USB adapter connects within a few seconds.': 689,
 }

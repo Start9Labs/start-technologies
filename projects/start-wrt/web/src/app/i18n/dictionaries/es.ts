@@ -636,6 +636,5 @@ export default {
   686: '¿Conectar este adaptador USB?',
   687: 'Los dispositivos en {port} se unirán al perfil {profile}. El router guarda esta elección para el puerto USB al que está conectado el adaptador.',
   688: 'Conectar',
-  689: 'Conectando el adaptador USB...',
-  690: 'Adaptador USB conectado',
+  689: 'Perfil guardado. El adaptador USB se conecta en unos segundos.',
 } satisfies i18n

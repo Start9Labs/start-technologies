@@ -207,22 +207,13 @@ pub async fn remove_usb_port<C: CtrlContext>(
     )
     .await;
     match &result {
-        Ok(()) => {
-            crate::activity::log(
-                "ethernet",
-                "usb-port-removed",
-                true,
-                &format!("Removed {}", req.port),
-                None,
-            );
-            if ctx.effectful() {
-                // netifd would give a later port of the same name this one's VLAN.
-                // A dropped request leaves the reload running.
-                if let Err(e) = tokio::spawn(reload_bridge_ports()).await {
-                    tracing::warn!("Network reload after removing {} failed: {e}", req.port);
-                }
-            }
-        }
+        Ok(()) => crate::activity::log(
+            "ethernet",
+            "usb-port-removed",
+            true,
+            &format!("Removed {}", req.port),
+            None,
+        ),
         Err(e) => crate::activity::log(
             "ethernet",
             "usb-port-removed",
@@ -247,7 +238,7 @@ pub async fn assign_usb_adapter<C: CtrlContext>(
                 "ethernet",
                 "usb-adapter-assigned",
                 true,
-                &format!("Connected USB adapter {adapter} as {port} in the {profile} profile"),
+                &format!("Saved the {profile} profile for USB adapter {adapter}, as {port}"),
                 None,
             );
             Ok(())
@@ -257,7 +248,7 @@ pub async fn assign_usb_adapter<C: CtrlContext>(
                 "ethernet",
                 "usb-adapter-assigned",
                 false,
-                &format!("Failed to connect USB adapter {adapter}"),
+                &format!("Failed to save a profile for USB adapter {adapter}"),
                 Some(&e.to_string()),
             );
             Err(e)
@@ -545,8 +536,8 @@ pub async fn set<C: CtrlContext>(
     }
 }
 
-/// Applies rewritten LAN bridge ports and VLANs.
-pub(crate) async fn reload_bridge_ports() {
+/// Applies rewritten LAN bridge ports and VLANs. Returns whether netifd reloaded.
+pub(crate) async fn reload_bridge_ports() -> bool {
     // `network reload` is sufficient and correct: netifd
     // reprograms an existing bridge member's VLAN/PVID live
     // via RTM_SETLINK/RTM_DELLINK netlink (no teardown, no
@@ -577,9 +568,10 @@ pub(crate) async fn reload_bridge_ports() {
     // it can't re-trigger the lockout above; WiFi clients
     // just briefly reassociate.  Run sequentially so it
     // doesn't race the network reload.
-    let _ =
+    let reloaded =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/network").arg("reload"))
-            .await;
+            .await
+            .is_ok_and(|status| status.success());
     let _ =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("reload"))
             .await;
@@ -587,6 +579,7 @@ pub(crate) async fn reload_bridge_ports() {
     {
         tracing::warn!("WiFi restart failed: {e}");
     }
+    reloaded
 }
 
 /// Bounce (link down/up) any ports whose VLAN assignment changed, so that

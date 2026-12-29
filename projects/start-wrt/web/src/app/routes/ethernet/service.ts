@@ -88,15 +88,16 @@ export class EthernetService extends FormService<EthernetPortView[]> {
     adapter: string,
     profile: ProfileId,
   ): Promise<boolean> {
-    const connected = await this.actions.run(
+    const saved = await this.actions.run(
       () => this.api.ethernetAssignUsbAdapter({ adapter, profile }),
       {
-        loading: this.i18n.transform('Connecting USB adapter...'),
-        success: this.i18n.transform('USB adapter connected'),
+        success: this.i18n.transform(
+          'Profile saved. The USB adapter connects within a few seconds.',
+        ),
       },
     )
     this.refresh()
-    return connected
+    return saved
   }
 
   /** The devices that keep settings for the profile a port leaves; null when refused. */

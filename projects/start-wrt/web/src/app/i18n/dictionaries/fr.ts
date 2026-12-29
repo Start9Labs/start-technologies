@@ -636,6 +636,5 @@ export default {
   686: 'Connecter cet adaptateur USB ?',
   687: 'Les appareils sur {port} rejoindront le profil {profile}. Le routeur enregistre ce choix pour le port USB sur lequel l’adaptateur est branché.',
   688: 'Connecter',
-  689: 'Connexion de l’adaptateur USB...',
-  690: 'Adaptateur USB connecté',
+  689: 'Profil enregistré. L’adaptateur USB se connecte en quelques secondes.',
 } satisfies i18n

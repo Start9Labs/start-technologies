@@ -2442,7 +2442,7 @@ export class MockApiService extends ApiService {
     this.logActivity(
       'ethernet',
       'usb-adapter-assigned',
-      `Connected USB adapter ${adapter} as ${port} in the ${fullname} profile`,
+      `Saved the ${fullname} profile for USB adapter ${adapter}, as ${port}`,
     )
     return null
   }

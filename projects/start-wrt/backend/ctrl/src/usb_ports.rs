@@ -380,6 +380,17 @@ pub fn statuses(sys: &Sys, cfgs: &Configs) -> Result<BTreeMap<String, UsbPortSta
 
 /// The adapters held off the network, by network device.
 pub fn held(sys: &Sys, cfgs: &Configs) -> Result<BTreeMap<String, HeldUsbAdapter>, Error> {
+    Ok(held_in(sys, cfgs)?
+        .into_iter()
+        .map(|(ifname, (_, held))| (ifname, held))
+        .collect())
+}
+
+/// The adapters held off the network, each with the physical port it was seen in.
+fn held_in(
+    sys: &Sys,
+    cfgs: &Configs,
+) -> Result<BTreeMap<String, (PhysicalPort, HeldUsbAdapter)>, Error> {
     let netifd = netifd_names(cfgs)?;
     let recorded = recorded_in_order(cfgs)?;
     let mut held = BTreeMap::new();
@@ -398,10 +409,13 @@ pub fn held(sys: &Sys, cfgs: &Configs) -> Result<BTreeMap<String, HeldUsbAdapter
                 .filter(|product| !product.is_empty());
             held.insert(
                 ifname,
-                HeldUsbAdapter {
-                    product,
-                    possible_ports,
-                },
+                (
+                    port,
+                    HeldUsbAdapter {
+                        product,
+                        possible_ports,
+                    },
+                ),
             );
         }
     }
@@ -514,7 +528,7 @@ fn find_recorded(
     cfgs: &Configs,
     recorded: Vec<(String, UciUsbPort)>,
     port: &PhysicalPort,
-) -> Result<Option<(String, Vec<String>)>, Error> {
+) -> Result<Option<(String, Vec<(String, UciUsbPort)>)>, Error> {
     let (mut same, others): (Vec<_>, Vec<_>) = recorded
         .into_iter()
         .partition(|(_, recorded)| port.is_recorded_as(recorded));
@@ -532,10 +546,7 @@ fn find_recorded(
         .rposition(|(name, recorded)| recorded.chosen == Some(true) || vlan_of(name) != admin)
         .unwrap_or(0);
     let (name, _) = same.remove(kept);
-    Ok(Some((
-        name,
-        same.into_iter().map(|(name, _)| name).collect(),
-    )))
+    Ok(Some((name, same)))
 }
 
 /// The recorded ports an unidentified adapter may be in, when they differ in profile. An
@@ -548,12 +559,15 @@ fn possible_ports(
     if port.identified {
         return Ok(Vec::new());
     }
-    let own = recorded.iter().find(|(_, r)| port.is_recorded_as(r));
-    if own.is_some_and(|(_, r)| r.superspeed.is_some() || r.chosen == Some(true)) {
+    let mut own = recorded.iter().filter(|(_, r)| port.is_recorded_as(r));
+    if own
+        .clone()
+        .any(|(_, r)| r.superspeed.is_some() || r.chosen == Some(true))
+    {
         return Ok(Vec::new());
     }
     let vlan_of = profile_vlans(cfgs)?;
-    let joins = own.map_or_else(
+    let joins = own.next().map_or_else(
         || crate::profiles::admin_vlan(&cfgs["startwrt"]),
         |(name, _)| vlan_of(name),
     );
@@ -590,12 +604,24 @@ fn lan_bridge(cfgs: &Configs) -> Result<NetworkDevice, Error> {
         .ok_or_else(|| Error::new(eyre!("missing LAN bridge"), ErrorKind::MissingLanBridge))
 }
 
-/// Records a physical port under the lowest unused name.
-fn record(cfgs: &mut Configs, lan: &NetworkDevice, port: &UciUsbPort) -> Result<String, Error> {
+/// Records a physical port under the lowest unused name. A removed port's name stays in use
+/// while its links exist.
+fn record(
+    sys: &Sys,
+    cfgs: &mut Configs,
+    lan: &NetworkDevice,
+    port: &UciUsbPort,
+) -> Result<String, Error> {
     let recorded = recorded(cfgs)?;
     let name = (0..)
         .map(|n| format!("{PORT_PREFIX}{n}"))
-        .find(|n| !recorded.contains_key(n) && !lan.ports.contains(n))
+        .find(|n| {
+            !recorded.contains_key(n)
+                && !lan.ports.contains(n)
+                && [n.clone(), bridge(n), uplink(n)]
+                    .iter()
+                    .all(|link| !sys.exists(link))
+        })
         .unwrap_or_default();
     cfgs["startwrt"].append(port, Some(name.as_str()))?;
     Ok(name)
@@ -635,7 +661,11 @@ fn join_config(
 /// Records the physical port and puts its port on the LAN bridge, in the Admin
 /// profile while VLAN filtering is on. `None` holds the adapter off the network: it may
 /// be in a recorded port with another profile.
-fn register_config(cfgs: &mut Configs, port: &PhysicalPort) -> Result<Option<Registered>, Error> {
+fn register_config(
+    sys: &Sys,
+    cfgs: &mut Configs,
+    port: &PhysicalPort,
+) -> Result<Option<Registered>, Error> {
     let lan = lan_bridge(cfgs)?;
     let recorded = recorded_in_order(cfgs)?;
     if !possible_ports(cfgs, &recorded, port)?.is_empty() {
@@ -649,16 +679,23 @@ fn register_config(cfgs: &mut Configs, port: &PhysicalPort) -> Result<Option<Reg
     let mut merged = Vec::new();
     let name = match existing {
         Some((name, others)) => {
-            if port.other.is_some() && !contradicted {
-                for other in &others {
-                    remove_config(cfgs, other)?;
-                }
-                merged = others;
+            let paired = port.other.is_some() && !contradicted;
+            // Unpaired, the other records all hold the adapter's own side.
+            let same_side = port.other.is_none();
+            merged = others
+                .into_iter()
+                .filter(|(_, other)| paired || (same_side && other.superspeed.is_none()))
+                .map(|(name, _)| name)
+                .collect();
+            for other in &merged {
+                remove_config(cfgs, other)?;
+            }
+            if paired {
                 rekeyed = rekey(cfgs, &name, port)?;
             }
             name
         }
-        None => record(cfgs, &lan, &port.to_record(None))?,
+        None => record(sys, cfgs, &lan, &port.to_record(None))?,
     };
     let joined_bridge = !lan.ports.contains(&name);
     if joined_bridge {
@@ -674,12 +711,16 @@ fn register_config(cfgs: &mut Configs, port: &PhysicalPort) -> Result<Option<Reg
     }))
 }
 
-async fn register(uci_root: &Path, port: &PhysicalPort) -> Result<Option<Registered>, Error> {
+async fn register(
+    sys: &Sys,
+    uci_root: &Path,
+    port: &PhysicalPort,
+) -> Result<Option<Registered>, Error> {
     let mut retries = 4;
     loop {
         let arena = Arena::new();
         let mut cfgs = parse_all(uci_root, &arena, &["network", "startwrt"]).await?;
-        let Some(registered) = register_config(&mut cfgs, port)? else {
+        let Some(registered) = register_config(sys, &mut cfgs, port)? else {
             return Ok(None);
         };
         if !registered.first_seen
@@ -697,8 +738,8 @@ async fn register(uci_root: &Path, port: &PhysicalPort) -> Result<Option<Registe
     }
 }
 
-/// Records a held adapter's physical port in a profile the owner picked, replacing the port
-/// recorded for the same side. Returns the names of the port and the profile.
+/// Records a held adapter's physical port in a profile the owner picked, for the watcher to
+/// connect. Returns the names of the port and the profile.
 pub async fn assign<C: CtrlContext>(
     ctx: C,
     sys: &Sys,
@@ -707,29 +748,20 @@ pub async fn assign<C: CtrlContext>(
 ) -> Result<(String, String), Error> {
     let uci_root = ctx.uci_root();
     let mut retries = 4;
-    let (name, fullname, replaced) = loop {
+    loop {
         let arena = Arena::new();
         let mut cfgs = parse_all(&uci_root, &arena, &["network", "startwrt"]).await?;
         let profile = crate::profiles::Lookup::parse(ctx.clone(), &cfgs)?
             .resolve(profile)?
             .clone();
-        let is_held = held(sys, &cfgs)?.contains_key(adapter);
-        let port = sys
-            .physical_port(adapter)
-            .filter(|_| is_held)
-            .ok_or_else(|| {
-                Error::new(
-                    eyre!("{adapter} is not waiting for a profile"),
-                    ErrorKind::NotFound,
-                )
-            })?;
+        let Some((port, _)) = held_in(sys, &cfgs)?.remove(adapter) else {
+            return Err(Error::new(
+                eyre!("{adapter} is not waiting for a profile"),
+                ErrorKind::NotFound,
+            ));
+        };
         let lan = lan_bridge(&cfgs)?;
-        let replaced: Vec<String> = recorded_in_order(&cfgs)?
-            .into_iter()
-            .filter(|(_, recorded)| port.is_recorded_as(recorded))
-            .map(|(name, _)| name)
-            .collect();
-        let name = record(&mut cfgs, &lan, &port.to_record(Some(true)))?;
+        let name = record(sys, &mut cfgs, &lan, &port.to_record(Some(true)))?;
         let joined = join_config(&mut cfgs, &lan, &name, profile.vlan_tag)?;
         if !joined && profile.vlan_tag != crate::profiles::admin_vlan(&cfgs["startwrt"]) {
             return Err(Error::new(
@@ -737,51 +769,11 @@ pub async fn assign<C: CtrlContext>(
                 ErrorKind::InvalidValue,
             ));
         }
-        for port in &replaced {
-            remove_config(&mut cfgs, port)?;
-        }
         match dump_all(&uci_root, cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => retries -= 1,
             Err(e) => return Err(e.into()),
-            Ok(()) => break (name, profile.fullname, replaced),
+            Ok(()) => return Ok((name, profile.fullname)),
         }
-    };
-    if ctx.effectful() {
-        if !replaced.is_empty() {
-            let (sys, name) = (sys.clone(), name.clone());
-            // A dropped request leaves the reload running.
-            let retired = tokio::spawn(async move { retire(&sys, &replaced, &name).await });
-            if let Err(e) = retired.await {
-                tracing::warn!("usb-ports: replacing the port of {adapter}: {e}");
-            }
-        }
-        wait_for_adapter(sys, adapter, &name).await?;
-    }
-    Ok((name, fullname))
-}
-
-/// Waits for the daemon's watcher to connect an adapter whose port is recorded.
-async fn wait_for_adapter(sys: &Sys, adapter: &str, port: &str) -> Result<(), Error> {
-    let bridge = bridge(port);
-    let connected = async {
-        while sys.exists(adapter) {
-            if sys.master(adapter).as_deref() == Some(bridge.as_str()) {
-                return true;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        false
-    };
-    match tokio::time::timeout(RECHECK * 10, connected).await {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(Error::new(
-            eyre!("The profile is saved, but {adapter} was unplugged before it connected"),
-            ErrorKind::NotFound,
-        )),
-        Err(_) => Err(Error::new(
-            eyre!("The profile is saved, but {adapter} has not connected. Unplug it and plug it in again."),
-            ErrorKind::Network,
-        )),
     }
 }
 
@@ -843,36 +835,36 @@ pub async fn remove(sys: &Sys, uci_root: &Path, port: &str, effectful: bool) -> 
         }
     }
     if effectful {
-        delete_links(sys, port).await?;
+        let (sys, port) = (sys.clone(), port.to_owned());
+        // A dropped request leaves the reload running.
+        tokio::spawn(async move { retire(&sys, &[port]).await }).await??;
     }
     Ok(())
 }
 
-async fn delete_links(sys: &Sys, port: &str) -> Result<(), Error> {
-    for ifname in [port, bridge(port).as_str()] {
-        if sys.exists(ifname) {
-            ip(&["link", "del", ifname]).await?;
-        }
+async fn delete_link(sys: &Sys, ifname: &str) -> Result<(), Error> {
+    if sys.exists(ifname) {
+        ip(&["link", "del", ifname]).await?;
     }
     Ok(())
 }
 
-/// Deletes the links of ports whose records another port has taken over.
-async fn retire(sys: &Sys, ports: &[String], into: &str) {
+/// Deletes the links of ports no longer recorded. An adapter leaves its port first; the
+/// port's name stays taken until netifd has dropped its VLAN.
+async fn retire(sys: &Sys, ports: &[String]) -> Result<(), Error> {
     for port in ports {
-        if let Err(e) = delete_links(sys, port).await {
-            tracing::warn!("usb-ports: {port}: {e}");
-        }
-        crate::activity::log(
-            "ethernet",
-            "usb-port-removed",
-            true,
-            &format!("Merged {port} into {into}, which is the same USB port"),
-            None,
-        );
+        delete_link(sys, &bridge(port)).await?;
     }
-    // netifd would give a later port of the same name this one's VLAN.
-    crate::ethernet::reload_bridge_ports().await;
+    if !crate::ethernet::reload_bridge_ports().await {
+        return Err(Error::new(
+            eyre!("The USB port change is saved, but the network did not reload"),
+            ErrorKind::Network,
+        ));
+    }
+    for port in ports {
+        delete_link(sys, port).await?;
+    }
+    Ok(())
 }
 
 async fn command(program: &str, args: &[&str]) -> Result<(), Error> {
@@ -1073,12 +1065,23 @@ async fn handle(
             return Ok(false);
         }
     }
-    let Some(registered) = register(uci_root, &physical).await? else {
+    let Some(registered) = register(sys, uci_root, &physical).await? else {
         return Ok(true);
     };
     let port = registered.name.as_str();
+    for merged in &registered.merged {
+        crate::activity::log(
+            "ethernet",
+            "usb-port-removed",
+            true,
+            &format!("Merged {merged} into {port}, which is the same USB port"),
+            None,
+        );
+    }
     if !registered.merged.is_empty() {
-        retire(sys, &registered.merged, port).await;
+        if let Err(e) = retire(sys, &registered.merged).await {
+            tracing::warn!("usb-ports: {ifname}: {e}");
+        }
     }
     ensure_links(sys, port).await?;
     if sys.master(port).as_deref() != Some(crate::ethernet::DEFAULT_LAN_BRIDGE) {
@@ -1100,12 +1103,12 @@ async fn handle(
             &format!("Added {port} when a network device was plugged into its USB port"),
             None,
         );
-    } else if hold_logged && physical.identified {
+    } else if hold_logged {
         crate::activity::log(
             "ethernet",
             "usb-adapter-joined",
             true,
-            &format!("Connected USB adapter {ifname} to {port}, the USB port it is plugged into"),
+            &format!("Connected USB adapter {ifname} to {port}"),
             None,
         );
     }
@@ -1654,9 +1657,16 @@ config bridge-vlan
         }
     }
 
+    /// A router with no links.
+    fn linkless() -> Sys {
+        Sys::at("/nonexistent")
+    }
+
     /// Registers an adapter that is not held.
     async fn register(uci_root: &Path, port: &PhysicalPort) -> Result<Registered, Error> {
-        Ok(super::register(uci_root, port).await?.expect("held"))
+        Ok(super::register(&linkless(), uci_root, port)
+            .await?
+            .expect("held"))
     }
 
     #[derive(Clone)]
@@ -1785,7 +1795,7 @@ config profile 'guest'
                 &usb_ports(&[("usb_eth0", &format!("{KEY}{saved}"))]),
             );
             let port = fx.sys().physical_port("eth2").unwrap();
-            let registered = super::register(dir.path(), &port).await.unwrap();
+            let registered = super::register(&fx.sys(), dir.path(), &port).await.unwrap();
             assert_eq!(
                 registered.is_none(),
                 held,
@@ -1824,7 +1834,7 @@ config profile 'guest'
                 .flat_map(|held| held.possible_ports)
                 .collect();
             let port = fx.sys().physical_port("eth2").unwrap();
-            let registered = super::register(dir.path(), &port).await.unwrap();
+            let registered = super::register(&fx.sys(), dir.path(), &port).await.unwrap();
             assert_eq!(registered.map(|r| r.name).as_deref(), joins, "{context}");
             let expected: &[&str] = match joins {
                 Some(_) => &[],
@@ -1892,7 +1902,7 @@ config profile 'guest'
             let listed = held_at(&fx.sys(), dir.path()).await;
             assert_eq!(any_held(&fx.sys(), dir.path()).await, held, "{context}");
             let port = fx.sys().physical_port("eth2").unwrap();
-            let registered = super::register(dir.path(), &port).await.unwrap();
+            let registered = super::register(&fx.sys(), dir.path(), &port).await.unwrap();
             if held {
                 assert_eq!(
                     listed["eth2"].possible_ports,
@@ -2242,7 +2252,7 @@ config profile 'guest'
     }
 
     #[tokio::test]
-    async fn a_pick_replaces_the_port_saved_for_the_adapters_side() {
+    async fn the_watcher_replaces_the_port_a_pick_supersedes() {
         for (profile, vlan) in [("Guest", 20), ("Admin", 1)] {
             let dir = tempfile::tempdir().unwrap();
             one_socket_saved_twice(dir.path(), [20, 1]);
@@ -2258,12 +2268,20 @@ config profile 'guest'
                 recorded_at(dir.path()).await,
                 BTreeMap::from([
                     ("usb_eth0".to_owned(), format!("{KEY}:1.3")),
+                    ("usb_eth1".to_owned(), format!("{KEY}:ss:1.1")),
                     ("usb_eth2".to_owned(), format!("{KEY}:ss:1.1")),
                 ])
             );
+            assert_eq!(vlan_of(dir.path(), "usb_eth1").await, Some(1));
+            assert!(held_at(&fx.sys(), dir.path()).await.is_empty());
+
+            let port = fx.sys().physical_port("eth2").unwrap();
+            let registered = register(dir.path(), &port).await.unwrap();
+            assert_eq!(registered.name, "usb_eth2", "{profile}");
+            assert_eq!(registered.merged, ["usb_eth1"], "{profile}");
             let network = std::fs::read_to_string(dir.path().join("network")).unwrap();
             assert!(!network.contains("usb_eth1"), "{network}");
-            assert!(held_at(&fx.sys(), dir.path()).await.is_empty());
+            assert!(recorded_at(dir.path()).await.contains_key("usb_eth0"));
 
             for linked in [false, true, false] {
                 let name = register_placed(dir.path(), "3", linked).await;
@@ -2274,6 +2292,21 @@ config profile 'guest'
                 sides_at(dir.path()).await,
                 [sides("usb_eth2", "1.3", "ss:1.1")]
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_name_stays_taken_while_a_link_has_it() {
+        for link in ["usb_eth0", "br-usb_eth0", "usb_eth0-up"] {
+            let dir = tempfile::tempdir().unwrap();
+            configs(dir.path(), &network(&[("eth0", 1)]), PROFILES);
+            let fx = Fixture::new();
+            std::fs::create_dir_all(fx.path("class/net").join(link)).unwrap();
+            let registered = super::register(&fx.sys(), dir.path(), &keyed("c:1"))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(registered.name, "usb_eth1", "{link}");
         }
     }
 
@@ -2299,25 +2332,6 @@ config profile 'guest'
     }
 
     #[tokio::test]
-    async fn an_adapter_unplugged_before_it_connects_is_an_error() {
-        let fx = Fixture::new();
-        let err = wait_for_adapter(&fx.sys(), "eth2", "usb_eth0")
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("profile is saved"), "{err}");
-
-        fx.netdev("eth2", &fx.device("3", "1", 0), "");
-        symlink(
-            fx.path("class/net/br-usb_eth0"),
-            fx.path("class/net/eth2/master"),
-        )
-        .unwrap();
-        wait_for_adapter(&fx.sys(), "eth2", "usb_eth0")
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test]
     async fn activity_leaves_out_a_short_hold() {
         let dir = tempfile::tempdir().unwrap();
         let fx = unidentified_adapter(dir.path());
@@ -2340,6 +2354,7 @@ config profile 'guest'
         for (adapter, profile, message) in [
             ("eth2", "Gone", "missing profile"),
             ("eth9", "Guest", "not waiting"),
+            ("../net/eth2", "Guest", "not waiting"),
             ("eth2", "IoT", "no VLAN"),
         ] {
             let ctx = TestContext(dir.path().to_owned());

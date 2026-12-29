@@ -855,8 +855,9 @@ struct HeldUsbAdapter {
 // side recorded nowhere counts as Admin, where a new port starts. A port recorded
 // by both sides, or with `option chosen '1'`, settles its own side. The daemon
 // looks at a held adapter again every second, and connects it once the kernel
-// links its socket or the profiles agree. Activity records a hold that lasts five
-// seconds.
+// links its socket, the profiles agree, or `ethernet.assign-usb-adapter` records
+// a profile for it. Activity records a hold that lasts five seconds, and the
+// connection that ends it.
 ```
 
 ### `ethernet.set`
@@ -926,8 +927,10 @@ struct RemoveUsbPortRequest {
 // Backend: fails with InvalidValue while a network device is plugged into the
 // port or a held adapter may be in it, NotFound for an unrecorded port.
 // Otherwise takes the port off the LAN bridge and its VLAN, deletes
-// `startwrt.usb_eth<N>` and the port's veth and bridge, then reloads network +
-// firewall.
+// `startwrt.usb_eth<N>` and the port's bridge, reloads network + firewall, then
+// deletes the port's veth. A Network error from a failed reload leaves the port
+// removed and its veth in place. A new port never takes a name a veth or bridge
+// still has.
 ```
 
 ### `ethernet.assign-usb-adapter`
@@ -941,12 +944,12 @@ struct AssignUsbAdapterRequest {
 }
 // Response: null
 // Backend: fails with NotFound for an adapter that is not held, MissingProfile
-// for an unknown profile. Otherwise records the adapter's physical port with
-// `option chosen '1'`, in the profile, and waits up to 10 seconds for the daemon
-// to connect the adapter. The Network error after that, and NotFound when the
-// adapter is unplugged first, leave the port recorded. A chosen port keeps its
-// profile, Admin included, when the kernel later pairs it with another recorded
-// port. A port already recorded for the adapter's side is removed, which reloads
+// for an unknown profile. Otherwise records the adapter's physical port as a new
+// port with `option chosen '1'`, in the profile, and returns. It changes no
+// link: the daemon connects the adapter when it next looks, within a second. A
+// chosen port keeps its profile, Admin included, when the kernel later pairs it
+// with another recorded port. A port already recorded for the adapter's side
+// alone is removed by the daemon as it connects the adapter, which reloads
 // network + firewall; otherwise nothing restarts.
 ```
 
