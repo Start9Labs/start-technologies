@@ -90,7 +90,12 @@ html,
 body {
   height: 100%;
   isolation: isolate;
-  overflow-x: hidden;
+  overflow-x: clip;
+}
+
+// Keeps focus out from under the sticky header; as the root's scroll-padding, focusing the header itself would scroll the page.
+[tuiNavigationMain] * {
+  scroll-margin-block-start: 3rem;
 }
 
 tui-notification-middle {

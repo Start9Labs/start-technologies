@@ -23,6 +23,8 @@ import { HELP_OPEN, HelpService } from 'src/app/help/help'
   `,
   styles: `
     :host {
+      position: sticky;
+      inset-block-start: 3rem;
       flex: 0 0 auto;
       inline-size: 20.75rem;
       overflow: hidden;
@@ -38,18 +40,18 @@ import { HELP_OPEN, HelpService } from 'src/app/help/help'
       }
     }
 
-    // Fixed inner width so the content doesn't reflow while the host collapses.
+    // Fixed, so the content doesn't reflow as the host collapses; narrower than the host, so its bar clears the page's.
     tui-scrollbar {
       block-size: 100%;
-      inline-size: 20.75rem;
+      inline-size: 20rem;
     }
 
     // On mobile, overlay the content (slide in from the right) instead of
     // reflowing it, matching the nav aside's behavior.
     :host-context(tui-root._mobile) {
-      position: absolute;
+      position: fixed;
       z-index: 1;
-      inset-block: 0;
+      inset-block: 3rem 0;
       inset-inline-end: 0;
       inline-size: min(20.75rem, calc(100vw - 3rem));
       transition: transform var(--tui-duration);
@@ -57,6 +59,10 @@ import { HELP_OPEN, HelpService } from 'src/app/help/help'
       &[inert] {
         inline-size: min(20.75rem, calc(100vw - 3rem));
         transform: translate3d(100%, 0, 0);
+      }
+
+      tui-scrollbar {
+        inline-size: 100%;
       }
     }
   `,

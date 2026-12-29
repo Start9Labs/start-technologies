@@ -10,7 +10,12 @@ import {
   provideBrowserGlobalErrorListeners,
   provideZonelessChangeDetection,
 } from '@angular/core'
-import { provideRouter, TitleStrategy, withRouterConfig } from '@angular/router'
+import {
+  provideRouter,
+  TitleStrategy,
+  withInMemoryScrolling,
+  withRouterConfig,
+} from '@angular/router'
 import {
   AUTH_KEY_STORAGE_KEY,
   i18nService,
@@ -45,7 +50,11 @@ export const appConfig: ApplicationConfig = {
   providers: [
     provideBrowserGlobalErrorListeners(),
     provideZonelessChangeDetection(),
-    provideRouter(routes, withRouterConfig({ onSameUrlNavigation: 'reload' })),
+    provideRouter(
+      routes,
+      withRouterConfig({ onSameUrlNavigation: 'reload' }),
+      withInMemoryScrolling({ scrollPositionRestoration: 'enabled' }),
+    ),
     provideTaiga({ mode: 'dark' }),
     TUNNEL_I18N_PROVIDERS,
     // Restore the saved language on boot (StartTunnel persists it in localStorage).

@@ -46,10 +46,10 @@ a {
 // the input's type to text.
 tui-textfield:has(tui-icon[tuiPassword], input[type='password'])
   input[tuiInput] {
+  --end: calc(var(--t-end) + var(--t-side) + var(--t-padding) + var(--t-space));
+  inline-size: calc((100% - var(--end)) / var(--t-input-scale));
   padding-inline-end: 0;
-  margin-inline-end: calc(
-    var(--t-end) + var(--t-side) + var(--t-padding) + var(--t-space)
-  );
+  margin-inline-end: var(--end);
 }
 
 // Taiga 5's notification is a host directive and carries no margin of its own.
