@@ -4,6 +4,30 @@ import {
   ValueSpecList,
   ValueSpecSelect,
 } from './input/inputSpecTypes'
+import { getDefaultString } from '../util/getDefaultString'
+
+/**
+ * Generates locked random defaults in place, so the form and the submit check hold the same value.
+ *
+ * @throws when a list item holds one, since every row shares the item's spec
+ */
+export function resolveLockedDefaults(spec: InputSpec, list?: string): void {
+  for (const field of Object.values(spec)) {
+    if (field.type === 'object') resolveLockedDefaults(field.spec, list)
+    else if (field.type === 'union')
+      for (const variant of Object.values(field.variants))
+        resolveLockedDefaults(variant.spec, list)
+    else if (field.type === 'list' && field.spec.type === 'object')
+      resolveLockedDefaults(field.spec.spec, field.name)
+    else if (field.type === 'text' && field.disabled && field.default) {
+      if (list !== undefined && typeof field.default === 'object')
+        throw new Error(
+          `disabled text "${field.name}" cannot have a random default in an item of list "${list}": every row would get the same value`,
+        )
+      field.default = getDefaultString(field.default)
+    }
+  }
+}
 
 /**
  * Describes the first disabled field or option that `input` changes, if any.

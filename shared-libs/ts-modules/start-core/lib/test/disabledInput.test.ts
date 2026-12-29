@@ -365,9 +365,56 @@ describe('disabled input', () => {
     ).rejects.toThrow(locked('Field'))
   })
 
-  test('an editable random default stays a generation spec', async () => {
-    const { spec } = await Value.dynamicText(() => random).build({} as any)
-    expect(spec).toMatchObject({ default: random.default })
+  const lockedText = Value.text(random).withDisabled(reason)
+  const open = (item: InputSpec<any>) =>
+    Action.withInput(
+      'configure',
+      metadata,
+      InputSpec.of({
+        rows: Value.list(
+          List.obj({ name: 'Rows', minLength: 2 }, { spec: item }),
+        ),
+      }),
+      async () => null,
+      async () => null,
+    ).getInput({ effects, prefill: null })
+
+  test.each([
+    ['a field', InputSpec.of({ x: lockedText })],
+    [
+      'a field locked by disable',
+      InputSpec.of({ x: Value.text(random) }).disable({ x: true }, reason),
+    ],
+    [
+      'an object field',
+      InputSpec.of({
+        o: Value.object({ name: 'Object' }, InputSpec.of({ x: lockedText })),
+      }),
+    ],
+    [
+      'a union field',
+      InputSpec.of({
+        u: Value.union({
+          name: 'Union',
+          default: 'a',
+          variants: Variants.of({
+            a: { name: 'A', spec: InputSpec.of({ x: lockedText }) },
+          }),
+        }),
+      }),
+    ],
+  ])(
+    'repeated rows cannot share a locked random default: %s',
+    async (_, item) => {
+      await expect(open(item)).rejects.toThrow(
+        'disabled text "Field" cannot have a random default in an item of list "Rows"',
+      )
+    },
+  )
+
+  test('repeated rows each generate an editable random default', async () => {
+    const { spec } = await open(InputSpec.of({ x: Value.text(random) }))
+    expect((spec as any).rows.spec.spec.x.default).toEqual(random.default)
   })
 
   test("a caller's prefill counts as current", async () => {

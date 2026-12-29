@@ -2,7 +2,7 @@ import * as z from '../z'
 import { InitScript } from '../inits'
 import * as T from '../types'
 import { deepMerge, once } from '../util'
-import { findDisabledInput } from './disabledInput'
+import { findDisabledInput, resolveLockedDefaults } from './disabledInput'
 import { InputSpec } from './input/builder'
 import { ExtractInputSpecType } from './input/builder/inputSpec'
 
@@ -134,6 +134,7 @@ class ActionImpl<
         | null
         | undefined) || null
     if (built) {
+      resolveLockedDefaults(built.spec)
       const current = JSON.parse(JSON.stringify(value ?? {}))
       this.prevInputSpec[options.effects.eventId!] = {
         ...built,
