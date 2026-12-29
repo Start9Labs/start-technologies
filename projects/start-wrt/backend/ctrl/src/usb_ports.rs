@@ -17,7 +17,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use uciedit::openwrt::{
     NetworkBridgeVlan, NetworkDevice, NetworkInterface, NetworkVlanPort, NetworkVlanPortTagging,
 };
-use uciedit::{dump_all, parse_all, Arena, Configs, TypedSection};
+use uciedit::{dump_all, parse_all, Arena, Config, Configs, TypedSection};
 
 use crate::prelude::*;
 use crate::profiles::ProfileIdOpt;
@@ -26,6 +26,9 @@ use crate::CtrlContext;
 pub const PORT_PREFIX: &str = "usb_eth";
 
 const PORTS_LOCK: &str = "/var/lock/startwrt-usb-ports.lock";
+
+// The bridge and uplink names must fit Linux's 15-byte interface name limit.
+const MAX_PORT_NUMBER: u32 = 99_999;
 
 /// How often a held adapter is looked at again.
 const RECHECK: Duration = Duration::from_secs(1);
@@ -44,6 +47,13 @@ pub struct UciUsbPort {
     pub superspeed: Option<String>,
     /// The owner picked its profile for an adapter held off the network.
     pub chosen: Option<bool>,
+}
+
+#[derive(TypedSection)]
+#[uci(ty = "usb_port_numbers")]
+struct UciUsbPortNumbers {
+    /// Lower numbers stay unavailable to new ports in this configuration.
+    first: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, visit_rs::VisitFields)]
@@ -620,8 +630,37 @@ fn lan_bridge(cfgs: &Configs) -> Result<NetworkDevice, Error> {
         .ok_or_else(|| Error::new(eyre!("missing LAN bridge"), ErrorKind::MissingLanBridge))
 }
 
-/// Records a physical port under the lowest unused name. A removed port's name stays in use
-/// while its links exist.
+fn saved_port_numbers(
+    config: &Config<'_>,
+) -> Result<Option<(usize, UciUsbPortNumbers)>, uciedit::Error> {
+    config
+        .sections
+        .iter()
+        .enumerate()
+        .find(|(_, section)| section.ty() == UciUsbPortNumbers::TY)
+        .map(|(index, section)| section.get().map(|numbers| (index, numbers)))
+        .transpose()
+}
+
+fn retire_port_number(config: &mut Config<'_>, port: &str) -> Result<(), uciedit::Error> {
+    let Some(number) = port
+        .strip_prefix(PORT_PREFIX)
+        .and_then(|suffix| suffix.parse::<u32>().ok())
+        .filter(|number| *number <= MAX_PORT_NUMBER)
+    else {
+        return Ok(());
+    };
+    let numbers = UciUsbPortNumbers { first: number + 1 };
+    match saved_port_numbers(config)? {
+        Some((index, saved)) if numbers.first > saved.first => {
+            config.sections[index].set(&numbers)?;
+        }
+        Some(_) => (),
+        None => config.append(&numbers, None)?,
+    }
+    Ok(())
+}
+
 fn record(
     sys: &Sys,
     cfgs: &mut Configs,
@@ -629,7 +668,8 @@ fn record(
     port: &UciUsbPort,
 ) -> Result<String, Error> {
     let recorded = recorded(cfgs)?;
-    let name = (0..)
+    let first = saved_port_numbers(&cfgs["startwrt"])?.map_or(0, |(_, numbers)| numbers.first);
+    let name = (first..=MAX_PORT_NUMBER)
         .map(|n| format!("{PORT_PREFIX}{n}"))
         .find(|n| {
             !recorded.contains_key(n)
@@ -638,7 +678,7 @@ fn record(
                     .iter()
                     .all(|link| !sys.exists(link))
         })
-        .unwrap_or_default();
+        .ok_or_else(|| Error::new(eyre!("No USB port names remain"), ErrorKind::InvalidValue))?;
     cfgs["startwrt"].append(port, Some(name.as_str()))?;
     Ok(name)
 }
@@ -816,7 +856,9 @@ fn remove_config(cfgs: &mut Configs, port: &str) -> Result<(), Error> {
             }
         }
     }
-    cfgs["startwrt"].sections.retain(|section| {
+    let startwrt = &mut cfgs["startwrt"];
+    retire_port_number(startwrt, port)?;
+    startwrt.sections.retain(|section| {
         section.name().as_deref() != Some(port) || section.get::<UciUsbPort>().is_err()
     });
     Ok(())
@@ -882,8 +924,7 @@ async fn delete_link(sys: &Sys, ifname: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Deletes the links of ports no longer recorded. An adapter leaves its port first; the
-/// port's name stays taken until netifd has dropped its VLAN.
+/// A retired port's veth stays until netifd has dropped its VLAN.
 async fn retire(sys: &Sys, ports: &[String]) -> Result<(), Error> {
     for port in ports {
         delete_link(sys, &bridge(port)).await?;
@@ -1523,7 +1564,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn removing_a_port_forgets_it() {
+    async fn removing_a_port_forgets_it_without_recycling_its_name() {
         let fx = Fixture::new();
         let dir = tempfile::tempdir().unwrap();
         configs(dir.path(), FILTERING, "");
@@ -1546,8 +1587,50 @@ mod tests {
             .is_err());
         assert_eq!(
             register(dir.path(), &keyed("c:1.3")).await.unwrap().name,
-            "usb_eth0"
+            "usb_eth2"
         );
+    }
+
+    #[tokio::test]
+    async fn a_port_registered_after_a_merge_keeps_its_profile_on_a_stale_save() {
+        use crate::ethernet::{self, Ethernet, EthernetSetRequest, Port};
+        use crate::utils::DeserializeStdin;
+
+        let dir = tempfile::tempdir().unwrap();
+        one_socket_saved_twice(dir.path(), [1, 20]);
+        let ctx = TestContext(dir.path().to_owned());
+        let stale = ethernet::get(ctx.clone()).await.unwrap();
+        assert_eq!(register_placed(dir.path(), "3", true).await, "usb_eth1");
+        let new = register(dir.path(), &keyed("c:1.2")).await.unwrap().name;
+        move_to(dir.path(), &new, 20).await;
+
+        ethernet::set(
+            ctx,
+            DeserializeStdin(EthernetSetRequest {
+                ethernet: Ethernet {
+                    wan_ipv6: stale.wan_ipv6,
+                    wan_port: stale.wan_port,
+                    ports: stale
+                        .ports
+                        .into_iter()
+                        .map(|(name, port)| {
+                            (
+                                name,
+                                Port {
+                                    profile: port.profile.map(Into::into),
+                                    trunk: port.trunk,
+                                },
+                            )
+                        })
+                        .collect(),
+                },
+                preview: false,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(vlan_of(dir.path(), &new).await, Some(20));
+        assert!(!recorded_at(dir.path()).await.contains_key("usb_eth0"));
     }
 
     #[tokio::test]

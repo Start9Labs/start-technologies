@@ -837,8 +837,8 @@ struct HeldUsbAdapter {
 // Ethernet-type USB network device is plugged into that physical USB port. A
 // hub's ports are physical ports of their own. The daemon follows
 // `ip monitor link` and joins the device to the port's own `br-usb_eth<N>`
-// bridge, whose other member is the veth's peer. A new port takes the lowest
-// unused number.
+// bridge, whose other member is the veth's peer. A new port takes an unused
+// number above the retired numbers in the saved configuration.
 //
 // A physical port has a USB 2 side and a SuperSpeed side. The kernel links the
 // two; without ACPI it pairs them by port number alone, so the daemon knows both
@@ -931,8 +931,8 @@ struct RemoveUsbPortRequest {
 // Otherwise takes the port off the LAN bridge and its VLAN, deletes
 // `startwrt.usb_eth<N>` and the port's bridge, reloads network + firewall, then
 // deletes the port's veth. A Network error from a failed reload leaves the port
-// removed and its veth in place. A new port never takes a name a veth or bridge
-// still has.
+// removed and its veth in place. A new port never takes a retired name or one
+// a veth or bridge still has.
 ```
 
 ### `ethernet.assign-usb-adapter`
