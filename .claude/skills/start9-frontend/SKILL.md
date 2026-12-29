@@ -23,20 +23,21 @@ unrelated redesigns in a separate PR; do not turn touching a component into a st
 
 ## Reference files (read on demand — don't preload)
 
-| File                         | Read when                                                                                               |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `references/bootstrap.md`    | creating/touching app.config, main.ts, angular.json, icons, theming, or a new app/repo                  |
-| `references/components.md`   | writing any component or template (selectors, hostDirectives, signal APIs, control flow)                |
-| `references/styling.md`      | about to write ANY CSS (the escalation ladder, breakpoints, tokens)                                     |
-| `references/di.md`           | providers, tokens, inject patterns, shared-library authoring                                            |
-| `references/state.md`        | services, data flow, loading/error UX, API/RPC integration                                              |
-| `references/forms.md`        | any form, validation, or submit flow                                                                    |
-| `references/overlays.md`     | dialogs, confirms, toasts, dropdowns, hints, drawers                                                    |
-| `references/routing.md`      | route files, guards, navigation, URL state                                                              |
-| `references/conventions.md`  | i18n strings, file naming, folder structure, import order                                               |
-| `references/antipatterns.md` | reviewing code, refactoring, or upgrading Angular/Taiga (before→after catalog + verbatim review quotes) |
-| `references/taiga.md`        | unsure of a Taiga 5 API; v4→v5 renames; need→primitive lookup table                                     |
-| `references/recipes.md`      | step-by-step: new page, dialog, form, table, control component, endpoint                                |
+| File                            | Read when                                                                                               |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `references/bootstrap.md`       | creating/touching app.config, main.ts, angular.json, icons, theming, or a new app/repo                  |
+| `references/components.md`      | writing any component or template (selectors, hostDirectives, signal APIs, control flow)                |
+| `references/styling.md`         | about to write ANY CSS (the escalation ladder, breakpoints, tokens)                                     |
+| `references/di.md`              | providers, tokens, inject patterns, shared-library authoring                                            |
+| `references/state.md`           | services, data flow, loading/error UX, API/RPC integration                                              |
+| `references/forms.md`           | any form, validation, or submit flow                                                                    |
+| `references/overlays.md`        | dialogs, confirms, toasts, dropdowns, hints, drawers                                                    |
+| `references/routing.md`         | route files, guards, navigation, URL state                                                              |
+| `references/conventions.md`     | i18n strings, file naming, folder structure, import order                                               |
+| `references/antipatterns.md`    | reviewing code, refactoring, or upgrading Angular/Taiga (before→after catalog + verbatim review quotes) |
+| `references/taiga.md`           | unsure of a Taiga 5 API; v4→v5 renames; need→primitive lookup table                                     |
+| `references/upgrading-taiga.md` | bumping an app's Taiga version                                                                          |
+| `references/recipes.md`         | step-by-step: new page, dialog, form, table, control component, endpoint                                |
 
 Before writing a utility or component, check the shared libraries the app's `FRONTEND.md`
 lists; it may already exist there.
@@ -94,9 +95,10 @@ REST `/_api` on the same origin through `ApiService`; `MockApiService` when `use
 ## Stack
 
 `package.json` is the record of an app's Angular, Taiga, TypeScript and rxjs versions; read it
-before relying on a version-specific API. Taiga is **pinned exact** — bump only with the
-maintainer's blessing. Zoneless is the target state — write all new code zoneless-safe,
-whatever mode the app's `FRONTEND.md` records.
+before relying on a version-specific API. Taiga is **pinned exact**. Whenever you work on an
+app's UI, bump it to the latest release first, following `references/upgrading-taiga.md`.
+Zoneless is the target state — write all new code zoneless-safe, whatever mode the app's
+`FRONTEND.md` records.
 
 ## Doctrine
 
