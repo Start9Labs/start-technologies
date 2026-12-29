@@ -645,7 +645,6 @@ export const ENGLISH: Record<string, number> = {
   'Inbound VPN subnet': 691,
   "This subnet is reserved for an inbound VPN's clients": 692,
   "{profile}'s inbound VPN subnet {subnet} overlaps the upstream network {network}": 693,
-  "The router may lose upstream or Internet access, and the VPN's clients may not reach the network. Delete the inbound VPN and create it again to give it a subnet outside that network. Each of its clients then needs a new configuration.": 694,
-  'Assigned with the first client': 695,
+  'An overlap can prevent the router or VPN clients from reaching the network. Change the upstream network if possible. Only recreate the VPN if the LAN network block has a free /24 that does not overlap any connected network. Deleting the VPN invalidates all its client configurations.': 694,
   'Inbound VPN address': 696,
 }

@@ -60,7 +60,8 @@ impl WgInterface {
         self.disabled.as_deref() == Some("1")
     }
 
-    pub(crate) fn inbound_server_enabled(&self) -> bool {
+    /// False for a disabled server, whose interface keeps no listen port.
+    pub fn listens(&self) -> bool {
         self.listen_port.is_some()
     }
 
@@ -72,7 +73,7 @@ impl WgInterface {
     }
 
     pub(crate) fn stays_down(&self) -> bool {
-        !self.inbound_server_enabled() && self.auto.as_deref() == Some("0")
+        !self.listens() && self.auto.as_deref() == Some("0")
     }
 
     /// Bare IPv4 addresses have a /32 prefix in netifd.
@@ -1326,7 +1327,7 @@ pub async fn list(_ctx: ServerContext) -> Result<VpnServers, Error> {
             Some(VpnServer {
                 profile: vpn_meta.profile_interface.clone(),
                 label: vpn_meta.label.clone(),
-                enabled: wg_iface.inbound_server_enabled(),
+                enabled: wg_iface.listens(),
                 listen_port: vpn_meta.listen_port,
                 endpoint: vpn_meta.endpoint.clone(),
                 public_key,
@@ -2125,7 +2126,7 @@ fn server_enabled(cfgs: &Configs, wg_interface_name: &str) -> bool {
         .iter()
         .find(|s| s.name().as_deref() == Some(wg_interface_name))
         .and_then(|s| s.get::<WgInterface>().ok())
-        .is_some_and(|wg| wg.inbound_server_enabled())
+        .is_some_and(|wg| wg.listens())
 }
 
 /// Where [`place_peer`] put a peer.

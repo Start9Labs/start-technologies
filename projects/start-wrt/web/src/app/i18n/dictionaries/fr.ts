@@ -640,7 +640,6 @@ export default {
   691: 'Sous-réseau du VPN entrant',
   692: 'Ce sous-réseau est réservé aux clients d’un VPN entrant',
   693: 'Le sous-réseau {subnet} du VPN entrant de {profile} chevauche le réseau amont {network}',
-  694: 'Le routeur peut perdre l’accès amont ou à Internet, et les clients du VPN peuvent ne pas atteindre le réseau. Supprimez le VPN entrant et recréez-le pour lui donner un sous-réseau en dehors de ce réseau. Chacun de ses clients a ensuite besoin d’une nouvelle configuration.',
-  695: 'Attribué avec le premier client',
+  694: 'Le chevauchement peut empêcher le routeur ou les clients du VPN d’accéder au réseau. Modifiez le réseau amont si possible. Ne recréez le VPN que si le bloc réseau du LAN contient un /24 libre qui ne chevauche aucun réseau connecté. Supprimer le VPN invalide toutes les configurations de ses clients.',
   696: 'Adresse du VPN entrant',
 } satisfies i18n

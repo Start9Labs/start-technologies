@@ -105,12 +105,8 @@ export function getLanIpv4Form(builder: NonNullableFormBuilder) {
       // form/ip.ts, since the allowed range depends on the selected first
       // octet); only `required` is static here.
       secondOctet: builder.control(getSecondOctet(192), Validators.required),
-      // The 3rd octet is no longer editable here — the Admin Security Profile's
-      // subnet field is the single source of truth for it (and enforces the
-      // per-/24 collision guard that this form lacked). It's kept in the model
-      // (populated from the loaded IP, no UI input) so a network-block change
-      // preserves the current subnet and the summary can show the router IP.
-      routerOctet: builder.control(1),
+      subnetOctet: builder.control(1),
+      hostOctet: builder.control(1),
     }),
   })
 }
@@ -124,11 +120,11 @@ export function buildNetworkBlock(ip: LanIpv4Form['ip']): string {
 
 export function buildRouterIp(ip: LanIpv4Form['ip']): string {
   const second = resolveSecondOctet(ip.firstOctet, ip.secondOctet)
-  return `${ip.firstOctet}.${second}.${ip.routerOctet}.1`
+  return `${ip.firstOctet}.${second}.${ip.subnetOctet}.${ip.hostOctet}`
 }
 
 export function parseIpToForm(ipAddr: string): LanIpv4Form {
-  const [first, second, third] = ipAddr.split('.').map(Number)
+  const [first, second, third, fourth] = ipAddr.split('.').map(Number)
   const firstOctet = (
     FIRST_OCTETS.includes(first as FirstOctet) ? first : 192
   ) as FirstOctet
@@ -137,7 +133,8 @@ export function parseIpToForm(ipAddr: string): LanIpv4Form {
     ip: {
       firstOctet,
       secondOctet: clampSecondOctet(firstOctet, second),
-      routerOctet: third ?? 1,
+      subnetOctet: third ?? 1,
+      hostOctet: fourth ?? 1,
     },
   }
 }

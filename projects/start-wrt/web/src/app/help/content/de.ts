@@ -173,7 +173,7 @@ Der private /16-IP-Block für Ihr Netzwerk. Jedes Sicherheitsprofil erhält sein
 
 ### Router-IP
 
-Die LAN-IP des Routers ist das Gateway (.1) des Subnetzes des Admin-Sicherheitsprofils. Die ersten beiden Oktette stammen aus dem Netzwerkblock oben; das dritte Oktett wird über das Subnetz-Feld des Admin-Profils festgelegt, nicht auf dieser Seite.`,
+Die LAN-IP des Routers ist das Gateway des Subnetzes des Admin-Sicherheitsprofils. Der Netzwerkblock bestimmt die ersten beiden Oktette und das Subnetz-Feld des Admin-Profils das dritte. Das letzte Oktett bleibt unverändert.`,
   '/lan/ipv6': `## LAN – IPv6
 
 ### IPv6

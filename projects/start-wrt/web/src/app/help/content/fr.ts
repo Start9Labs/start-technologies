@@ -173,7 +173,7 @@ Le bloc d’IP privées /16 de votre réseau. Chaque profil de sécurité reçoi
 
 ### IP du routeur
 
-L’IP LAN du routeur est la passerelle (.1) du sous-réseau du profil de sécurité Admin. Les deux premiers octets proviennent du bloc réseau ci-dessus ; le troisième octet est défini par le champ Sous-réseau du profil Admin, pas sur cette page.`,
+L’IP LAN du routeur est la passerelle du sous-réseau du profil de sécurité Admin. Le bloc réseau définit les deux premiers octets et le champ Sous-réseau du profil Admin définit le troisième. Le dernier octet reste inchangé.`,
   '/lan/ipv6': `## LAN – IPv6
 
 ### IPv6

@@ -804,7 +804,7 @@ async fn keep_disabled_vpn_servers_down(root: &Path) -> Result<(), Error> {
         let Ok(mut wg) = section.get::<WgInterface>() else {
             continue;
         };
-        if !wg.is_wireguard() || wg.inbound_server_enabled() || wg.stays_down() {
+        if !wg.is_wireguard() || wg.listens() || wg.stays_down() {
             continue;
         }
         if live {

@@ -640,7 +640,6 @@ export default {
   691: 'Subnetz des eingehenden VPN',
   692: 'Dieses Subnetz ist für die Clients eines eingehenden VPN reserviert',
   693: 'Das Subnetz {subnet} des eingehenden VPN von {profile} überschneidet sich mit dem Upstream-Netzwerk {network}',
-  694: 'Der Router kann den Upstream- oder Internetzugang verlieren, und die Clients des VPN erreichen das Netzwerk möglicherweise nicht. Löschen Sie das eingehende VPN und erstellen Sie es neu, damit es ein Subnetz außerhalb dieses Netzwerks erhält. Jeder seiner Clients benötigt dann eine neue Konfiguration.',
-  695: 'Wird mit dem ersten Client zugewiesen',
+  694: 'Die Überschneidung kann verhindern, dass der Router oder VPN-Clients das Netzwerk erreichen. Ändern Sie nach Möglichkeit das Upstream-Netzwerk. Erstellen Sie das VPN nur dann neu, wenn der LAN-Netzwerkblock ein freies /24 enthält, das sich mit keinem verbundenen Netzwerk überschneidet. Beim Löschen des VPN werden alle Client-Konfigurationen ungültig.',
   696: 'Adresse aus dem eingehenden VPN',
 } satisfies i18n

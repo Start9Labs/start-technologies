@@ -173,7 +173,7 @@ Prywatny blok IP /16 dla Twojej sieci. Każdy profil bezpieczeństwa otrzymuje w
 
 ### IP routera
 
-Adres LAN routera to brama (.1) podsieci profilu bezpieczeństwa Admin. Pierwsze dwa oktety pochodzą z bloku sieci powyżej; trzeci oktet ustawia pole Podsieć profilu Admin, a nie ta strona.`,
+Adres LAN routera to brama podsieci profilu bezpieczeństwa Admin. Blok sieci określa pierwsze dwa oktety, a pole Podsieć profilu Admin określa trzeci. Ostatni oktet pozostaje bez zmian.`,
   '/lan/ipv6': `## LAN – IPv6
 
 ### IPv6

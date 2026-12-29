@@ -18,6 +18,7 @@ import { TuiHeader } from '@taiga-ui/layout'
 import { filter, firstValueFrom } from 'rxjs'
 import { Placeholder } from 'src/app/components/placeholder'
 import { OutboundService } from 'src/app/routes/outbound/service'
+import { ActionService } from 'src/app/services/action.service'
 import {
   ApiService,
   ScheduleWindow,
@@ -45,14 +46,17 @@ import { ProfilesService } from './service'
         </button>
       </aside>
     </header>
-    @for (overlap of wanOverlaps.overlaps(); track overlap.subnet) {
+    @for (
+      overlap of wanOverlaps.overlaps();
+      track overlap.interface + ':' + overlap.inboundVpn
+    ) {
       <div tuiNotification appearance="warning">
         <div tuiTitle>
           {{ describe(overlap) }}
           <div tuiSubtitle>
             @if (overlap.inboundVpn) {
               {{
-                "The router may lose upstream or Internet access, and the VPN's clients may not reach the network. Delete the inbound VPN and create it again to give it a subnet outside that network. Each of its clients then needs a new configuration."
+                'An overlap can prevent the router or VPN clients from reaching the network. Change the upstream network if possible. Only recreate the VPN if the LAN network block has a free /24 that does not overlap any connected network. Deleting the VPN invalidates all its client configurations.'
                   | i18n
               }}
             } @else {
@@ -189,6 +193,7 @@ class Profiles {
   protected readonly service = inject(ProfilesService)
   protected readonly outboundService = inject(OutboundService)
   private readonly api = inject(ApiService)
+  private readonly actions = inject(ActionService)
   private readonly connection = inject(ConnectionService)
   private readonly alerts = inject(TuiNotificationService)
   private readonly window = inject(WA_WINDOW)
@@ -285,22 +290,21 @@ class Profiles {
   }
 
   async edit(profile?: SecurityProfile) {
+    const vpnServers = await this.actions.preview(
+      async () => (await this.api.vpnServerList()).servers,
+    )
+    if (!vpnServers) return
+
     const profiles = this.service.data() || []
     const otherProfiles = profiles.filter(
       p => p.interface !== profile?.interface,
     )
     const thirdOctet = (ip: string) => parseInt(ip.split('.')[2], 10)
     const usedSubnets = otherProfiles.map(p => thirdOctet(p.gateway_ip))
-    const vpnServers = await this.api
-      .vpnServerList()
-      .then(r => r.servers)
-      .catch(() => [])
     const vpnSubnets = vpnServers.flatMap(s =>
       s.peer_subnet ? [thirdOctet(s.peer_subnet)] : [],
     )
-    const vpnSubnet = vpnServers.find(
-      s => profile && s.profile === profile.interface,
-    )?.peer_subnet
+    const vpnServer = vpnServers.find(s => s.profile === profile?.interface)
     const vpns = this.outboundService.data() || []
     // A disabled VPN's tunnel never comes up, so routing a profile through it
     // would blackhole the profile — only offer the enabled ones (the backend
@@ -370,7 +374,7 @@ class Profiles {
           outboundVpns,
           usedSubnets,
           vpnSubnets,
-          vpnSubnet,
+          vpnSubnet: vpnServer ? (vpnServer.peer_subnet ?? null) : undefined,
           subnetBase: {
             firstOctet: subnet.firstOctet,
             secondOctet: subnet.secondOctet,
