@@ -86,6 +86,15 @@ impl WgInterface {
     }
 }
 
+pub(crate) fn wg_interface(cfgs: &Configs, name: &str) -> Option<WgInterface> {
+    cfgs["network"]
+        .sections
+        .iter()
+        .find(|s| s.name().as_deref() == Some(name))
+        .and_then(|s| s.get::<WgInterface>().ok())
+        .filter(WgInterface::is_wireguard)
+}
+
 /// VPN server metadata stored in /etc/config/startwrt
 #[derive(Debug, TypedSection)]
 #[uci(ty = "vpn_server")]
@@ -457,7 +466,7 @@ async fn retire_gateway(interface: &str, withdrawn: bool) -> Result<(), Error> {
 }
 
 /// Explicitly brings up an enabled tunnel, overriding an earlier `ifdown`.
-async fn restart_wireguard_interface(interface_name: &str) -> Result<(), Error> {
+pub(crate) async fn restart_wireguard_interface(interface_name: &str) -> Result<(), Error> {
     // ifdown may fail if interface isn't up yet — that's fine
     let _ =
         crate::run_quiet_async(tokio::process::Command::new("ifdown").arg(interface_name)).await;
@@ -1309,14 +1318,7 @@ pub async fn list(_ctx: ServerContext) -> Result<VpnServers, Error> {
             let _profile_id = profile_lookup.from_interface(&vpn_meta.profile_interface)?;
             let gateway_ip = get_gateway_ip(&cfgs, &vpn_meta.profile_interface).ok()?;
 
-            // Get WireGuard interface
-            let wg_iface = cfgs["network"]
-                .sections
-                .iter()
-                .find(|s| s.name().as_deref() == Some(vpn_meta.interface.as_str()))
-                .and_then(|s| s.get::<WgInterface>().ok())
-                .filter(|wg| wg.is_wireguard())?;
-
+            let wg_iface = wg_interface(&cfgs, &vpn_meta.interface)?;
             let peers = get_peers_for_interface(&cfgs, &vpn_meta.interface);
             let public_key = derive_public_key(&wg_iface.private_key).ok()?;
             let subnet = peer_subnet_of(&cfgs, &vpn_meta.interface);
@@ -2121,12 +2123,7 @@ fn remove_peer_section(
 
 /// Starting a disabled server's interface would undo the disabling.
 fn server_enabled(cfgs: &Configs, wg_interface_name: &str) -> bool {
-    cfgs["network"]
-        .sections
-        .iter()
-        .find(|s| s.name().as_deref() == Some(wg_interface_name))
-        .and_then(|s| s.get::<WgInterface>().ok())
-        .is_some_and(|wg| wg.listens())
+    wg_interface(cfgs, wg_interface_name).is_some_and(|wg| wg.listens())
 }
 
 /// Where [`place_peer`] put a peer.
@@ -4393,6 +4390,58 @@ config dhcp 'guest'
             Some(Ipv4Addr::new(10, 42, 255, 0))
         );
         assert_eq!(wg_addresses(&cfgs, "wg_guest"), vec!["10.42.255.1/24"]);
+        remove_vpn_server(&mut cfgs, "guest").unwrap();
+        assert!(renumbering.enabled_survivors(&cfgs).is_empty());
+    }
+
+    #[tokio::test]
+    async fn renumbering_omits_unassigned_vpns_and_keeps_disabled_state() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_base_configs(dir.path());
+        for (profile, port, listen, address, reservation) in [
+            (
+                "guest",
+                51820,
+                "",
+                "192.168.255.1/24",
+                "\toption peer_subnet '192.168.255.0/24'\n",
+            ),
+            (
+                "lan",
+                51821,
+                "\toption listen_port '51821'\n",
+                "192.168.1.254/32",
+                "",
+            ),
+        ] {
+            append_to(
+                dir.path(),
+                "startwrt",
+                &format!(
+                    "config vpn_server 'wg_{profile}'\n\toption interface 'wg_{profile}'\n\
+                     \toption profile_interface '{profile}'\n\toption label 'VPN'\n\
+                     \toption listen_port '{port}'\n\toption endpoint 'vpn.example.com'\n{reservation}"
+                ),
+            );
+            append_to(
+                dir.path(),
+                "network",
+                &format!(
+                    "config interface 'wg_{profile}'\n\toption proto 'wireguard'\n\
+                     \toption private_key '{}'\n\tlist addresses '{address}'\n{listen}",
+                    gen_key()
+                ),
+            );
+        }
+        let arena = Arena::new();
+        let mut cfgs = parse_all(dir.path(), &arena, ALL_CONFIGS).await.unwrap();
+        let renumbering = move_peer_subnets(&mut cfgs, [10, 42]).unwrap();
+
+        assert_eq!(
+            renumbering.retiring,
+            BTreeSet::from(["wg_guest".to_string()])
+        );
+        assert!(renumbering.enabled_survivors(&cfgs).is_empty());
     }
 
     // === Integration-style tests ===

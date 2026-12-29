@@ -12,7 +12,7 @@ use uciedit::Configs;
 use crate::invoke::Invoke;
 use crate::prelude::*;
 use crate::subnets::Subnets;
-use crate::vpn_server::{vpn_servers, WgInterface};
+use crate::vpn_server::vpn_servers;
 
 /// fw4 loads it inside its table.
 const PATH: &str = "usr/share/nftables.d/table-pre/14-startwrt-gateway-guard.nft";
@@ -85,12 +85,8 @@ fn vpn_gateways(
     wg_interface: &str,
     device_present: impl Fn(&str) -> bool,
 ) -> Vec<Ipv4Addr> {
-    cfgs["network"]
-        .sections
-        .iter()
-        .find(|s| s.name().as_deref() == Some(wg_interface))
-        .and_then(|s| s.get::<WgInterface>().ok())
-        .filter(|wg| wg.is_wireguard() && (!wg.stays_down() || device_present(wg_interface)))
+    crate::vpn_server::wg_interface(cfgs, wg_interface)
+        .filter(|wg| !wg.stays_down() || device_present(wg_interface))
         .map(|wg| wg.ipv4_networks().map(|net| net.addr()).collect())
         .unwrap_or_default()
 }

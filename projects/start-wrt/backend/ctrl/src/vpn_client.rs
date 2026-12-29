@@ -11,7 +11,7 @@ use uciedit::{
 use crate::prelude::*;
 use crate::profiles::reload_system;
 use crate::utils::{DeserializeStdin, HandlerExtSerde};
-use crate::vpn_server::{UciVpnServer, WgInterface};
+use crate::vpn_server::{restart_wireguard_interface, wg_interface, UciVpnServer, WgInterface};
 use crate::wg::WgKey;
 use crate::{CliContext, Error, ErrorKind, ServerContext};
 
@@ -181,27 +181,6 @@ pub fn vpn_client<C: rpc_toolkit::Context>() -> ParentHandler<C> {
 
 // === Implementation ===
 
-/// Restart a WireGuard interface (ifdown + ifup)
-async fn restart_wireguard_interface(interface_name: &str) -> Result<(), Error> {
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("ifdown").arg(interface_name)).await;
-
-    let status = crate::run_quiet_async(tokio::process::Command::new("ifup").arg(interface_name))
-        .await
-        .map_err(|e| Error::new(eyre!("ifup {interface_name}: {e}"), ErrorKind::Network))?;
-    if !status.success() {
-        return Err(Error::new(
-            eyre!(
-                "ifup {interface_name} failed with exit code {:?}",
-                status.code()
-            ),
-            ErrorKind::Network,
-        ));
-    }
-
-    Ok(())
-}
-
 /// Find all VPN clients whose `target` matches a given label (for chain dependency checks).
 fn get_vpn_dependents(cfgs: &Configs, label: &str) -> Vec<String> {
     cfgs["startwrt"]
@@ -221,16 +200,6 @@ fn get_vpn_server_interfaces(cfgs: &Configs) -> std::collections::BTreeSet<Strin
         .filter_map(|s| s.get::<UciVpnServer>().ok())
         .map(|meta| meta.interface.clone())
         .collect()
-}
-
-/// The WireGuard interface section named `name`, if it exists and is one.
-fn wg_interface(cfgs: &Configs, name: &str) -> Option<WgInterface> {
-    cfgs["network"]
-        .sections
-        .iter()
-        .find(|s| s.name().as_deref() == Some(name))
-        .and_then(|s| s.get::<WgInterface>().ok())
-        .filter(|wg| wg.is_wireguard())
 }
 
 /// Reject a profile outbound that isn't a usable outbound VPN client.
