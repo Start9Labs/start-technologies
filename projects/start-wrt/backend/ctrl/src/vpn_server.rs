@@ -52,6 +52,11 @@ impl WgInterface {
     pub fn disabled(&self) -> bool {
         self.disabled.as_deref() == Some("1")
     }
+
+    /// False for a disabled server, whose interface keeps no listen port.
+    pub fn listens(&self) -> bool {
+        self.listen_port.is_some()
+    }
 }
 
 /// VPN server metadata stored in /etc/config/startwrt
@@ -404,6 +409,44 @@ async fn restart_wireguard_interface(interface_name: &str) -> Result<(), Error> 
 }
 
 // === Input Validation ===
+
+/// Brings an enabled server's interface up with its saved config, and takes a
+/// disabled one's down. `network reload` does neither.
+async fn apply_server_interface(wg_interface_name: &str, enabled: bool) -> Result<(), Error> {
+    if enabled {
+        return restart_wireguard_interface(wg_interface_name).await;
+    }
+    let _ =
+        crate::run_quiet_async(tokio::process::Command::new("ifdown").arg(wg_interface_name)).await;
+    Ok(())
+}
+
+/// Every server's WireGuard interface and whether the server is enabled.
+pub(crate) fn server_interfaces(cfgs: &Configs) -> Vec<(String, bool)> {
+    vpn_servers(cfgs)
+        .into_iter()
+        .filter_map(|meta| {
+            let wg = cfgs["network"]
+                .sections
+                .iter()
+                .find(|s| s.name().as_deref() == Some(meta.interface.as_str()))?
+                .get::<WgInterface>()
+                .ok()
+                .filter(WgInterface::is_wireguard)?;
+            Some((meta.interface, wg.listens()))
+        })
+        .collect()
+}
+
+/// Applies each server interface's saved address after a network block
+/// change. Logs failures.
+pub(crate) async fn reapply_server_interfaces(servers: &[(String, bool)]) {
+    for (wg_interface_name, enabled) in servers {
+        if let Err(e) = apply_server_interface(wg_interface_name, *enabled).await {
+            tracing::warn!("Failed to apply the moved address of {wg_interface_name}: {e}");
+        }
+    }
+}
 
 /// Validate that an endpoint string is safe for use in UCI config and WireGuard client configs.
 /// Rejects empty strings, newlines, and whitespace to prevent config injection.
@@ -1230,7 +1273,7 @@ pub async fn list(_ctx: ServerContext) -> Result<VpnServers, Error> {
             Some(VpnServer {
                 profile: vpn_meta.profile_interface.clone(),
                 label: vpn_meta.label.clone(),
-                enabled: wg_iface.listen_port.is_some(),
+                enabled: wg_iface.listens(),
                 listen_port: vpn_meta.listen_port,
                 endpoint: vpn_meta.endpoint.clone(),
                 public_key,
@@ -1357,19 +1400,7 @@ pub async fn set(
                 return Err(err.into());
             }
             Ok(()) => {
-                if config.enabled {
-                    // Restart the interface to ensure it comes up with new config.
-                    // reload_system() alone won't bring up an interface that was
-                    // previously taken down with ifdown.
-                    restart_wireguard_interface(&wg_interface_name).await?;
-                } else {
-                    // Bring the WireGuard interface down to disconnect existing clients.
-                    // reload_system() alone won't tear down an active WireGuard tunnel.
-                    let _ = crate::run_quiet_async(
-                        tokio::process::Command::new("ifdown").arg(&wg_interface_name),
-                    )
-                    .await;
-                }
+                apply_server_interface(&wg_interface_name, config.enabled).await?;
                 reload_system().await?;
                 if let Some(device) = &device {
                     apply_proxy_arp_sysctl(device, proxy_arp).await;
@@ -4255,6 +4286,45 @@ config dhcp 'guest'
             Some(Ipv4Addr::new(10, 42, 255, 0))
         );
         assert_eq!(wg_addresses(&cfgs, "wg_guest"), vec!["10.42.255.1/24"]);
+    }
+
+    #[tokio::test]
+    async fn server_interfaces_list_every_server_with_its_state() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_base_configs(dir.path());
+        for (profile, port, listen) in [
+            ("guest", 51820, ""),
+            ("lan", 51821, "\toption listen_port '51821'\n"),
+        ] {
+            append_to(
+                dir.path(),
+                "startwrt",
+                &format!(
+                    "config vpn_server 'wg_{profile}'\n\toption interface 'wg_{profile}'\n\
+                     \toption profile_interface '{profile}'\n\toption label 'VPN'\n\
+                     \toption listen_port '{port}'\n\toption endpoint 'vpn.example.com'\n"
+                ),
+            );
+            append_to(
+                dir.path(),
+                "network",
+                &format!(
+                    "config interface 'wg_{profile}'\n\toption proto 'wireguard'\n\
+                     \toption private_key '{}'\n{listen}",
+                    gen_key()
+                ),
+            );
+        }
+        let arena = Arena::new();
+        let cfgs = parse_all(dir.path(), &arena, ALL_CONFIGS).await.unwrap();
+
+        assert_eq!(
+            server_interfaces(&cfgs),
+            [
+                ("wg_guest".to_string(), false),
+                ("wg_lan".to_string(), true)
+            ]
+        );
     }
 
     // === Integration-style tests ===

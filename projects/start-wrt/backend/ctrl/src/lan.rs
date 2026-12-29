@@ -317,6 +317,11 @@ pub async fn ipv4_set<C: CtrlContext>(
         } else {
             Default::default()
         };
+        let moved_vpns = if block_changed {
+            crate::vpn_server::server_interfaces(&cfgs)
+        } else {
+            Vec::new()
+        };
 
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
@@ -362,6 +367,7 @@ pub async fn ipv4_set<C: CtrlContext>(
                     );
                     restart_network_services(ifaces).await;
                     removed_vpns.apply_post_reload().await;
+                    crate::vpn_server::reapply_server_interfaces(&moved_vpns).await;
                 }
                 return Ok(());
             }
