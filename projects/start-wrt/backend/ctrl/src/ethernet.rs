@@ -655,18 +655,15 @@ pub(crate) async fn bounce_ports(ports: &[String]) {
         .iter()
         .flat_map(|port| crate::usb_ports::link_targets(&sys, port))
         .collect();
-    if !targets.is_empty() {
-        bounce_links(&targets).await;
+    if targets.is_empty() {
+        return;
     }
-}
-
-pub(crate) async fn bounce_links(targets: &[crate::usb_ports::LinkTarget]) {
-    for target in targets {
+    for target in &targets {
         target.set_link(false).await;
     }
     // IEEE 802.3 break_link_timer: hold down for ≥1.5 s
     tokio::time::sleep(Duration::from_secs(PORT_BOUNCE_DOWN_SECS)).await;
-    for target in targets {
+    for target in &targets {
         target.set_link(true).await;
     }
 }

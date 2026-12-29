@@ -856,9 +856,7 @@ struct HeldUsbAdapter {
 // by both sides, or with `option chosen '1'`, settles its own side. The daemon
 // looks at a held adapter again every second, and connects it once the kernel
 // links its socket or the profiles agree. Activity records a hold that lasts five
-// seconds. After such a hold the daemon connects the adapter, then takes it down
-// for ten seconds, as a profile change does: the devices behind it kept link and
-// may have stopped asking for an address.
+// seconds.
 ```
 
 ### `ethernet.set`

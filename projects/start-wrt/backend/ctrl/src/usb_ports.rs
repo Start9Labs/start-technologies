@@ -417,7 +417,7 @@ pub async fn any_held(sys: &Sys, uci_root: &Path) -> bool {
     held(sys, &cfgs).is_ok_and(|held| !held.is_empty())
 }
 
-/// What is taken down and up to make a port's clients lose link and ask for an address again.
+/// What a profile change takes down and up to make a port's clients lose link.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LinkTarget {
     Interface(String),
@@ -707,16 +707,15 @@ pub async fn assign<C: CtrlContext>(
 ) -> Result<(String, String), Error> {
     let uci_root = ctx.uci_root();
     let mut retries = 4;
-    let (name, fullname, replaced, device) = loop {
+    let (name, fullname, replaced) = loop {
         let arena = Arena::new();
         let mut cfgs = parse_all(&uci_root, &arena, &["network", "startwrt"]).await?;
         let profile = crate::profiles::Lookup::parse(ctx.clone(), &cfgs)?
             .resolve(profile)?
             .clone();
         let is_held = held(sys, &cfgs)?.contains_key(adapter);
-        let (port, device) = sys
+        let port = sys
             .physical_port(adapter)
-            .zip(sys.usb_device(adapter))
             .filter(|_| is_held)
             .ok_or_else(|| {
                 Error::new(
@@ -744,7 +743,7 @@ pub async fn assign<C: CtrlContext>(
         match dump_all(&uci_root, cfgs).await {
             Err(uciedit::Error::Conflict { .. }) if retries > 0 => retries -= 1,
             Err(e) => return Err(e.into()),
-            Ok(()) => break (name, profile.fullname, replaced, device),
+            Ok(()) => break (name, profile.fullname, replaced),
         }
     };
     if ctx.effectful() {
@@ -756,24 +755,17 @@ pub async fn assign<C: CtrlContext>(
                 tracing::warn!("usb-ports: replacing the port of {adapter}: {e}");
             }
         }
-        wait_for_adapter(sys, adapter, &device, &name).await?;
+        wait_for_adapter(sys, adapter, &name).await?;
     }
     Ok((name, fullname))
 }
 
 /// Waits for the daemon's watcher to connect an adapter whose port is recorded.
-async fn wait_for_adapter(
-    sys: &Sys,
-    adapter: &str,
-    device: &Path,
-    port: &str,
-) -> Result<(), Error> {
+async fn wait_for_adapter(sys: &Sys, adapter: &str, port: &str) -> Result<(), Error> {
     let bridge = bridge(port);
     let connected = async {
-        while device.exists() {
-            // The watcher bounces the link of an adapter it has connected.
-            let bouncing = read_trim(device.join("authorized")).as_deref() == Some("0");
-            if bouncing || sys.master(adapter).as_deref() == Some(bridge.as_str()) {
+        while sys.exists(adapter) {
+            if sys.master(adapter).as_deref() == Some(bridge.as_str()) {
                 return true;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1023,13 +1015,7 @@ async fn follow(sys: &Sys, uci_root: &Path, held: &mut Held, ifname: &str) {
             }
         }
         Ok(false) => {
-            let logged = held.remove(ifname).is_some_and(|hold| hold.logged);
-            // A device behind a held adapter has link, and stops asking for an address.
-            if let Some(device) = sys.usb_device(ifname).filter(|_| logged) {
-                tokio::spawn(async move {
-                    crate::ethernet::bounce_links(&[LinkTarget::UsbDevice(device)]).await
-                });
-            }
+            held.remove(ifname);
         }
         Err(e) => {
             let e = e.to_string();
@@ -1344,15 +1330,6 @@ mod tests {
             std::fs::write(net.join("type"), "1").unwrap();
             std::fs::write(net.join("uevent"), uevent).unwrap();
             symlink(&iface, net.join("device")).unwrap();
-            std::fs::write(device.join("authorized"), "1").unwrap();
-        }
-
-        fn join(&self, ifname: &str, port: &str) {
-            symlink(
-                self.path("class/net").join(bridge(port)),
-                self.path("class/net").join(ifname).join("master"),
-            )
-            .unwrap();
         }
     }
 
@@ -2324,45 +2301,20 @@ config profile 'guest'
     #[tokio::test]
     async fn an_adapter_unplugged_before_it_connects_is_an_error() {
         let fx = Fixture::new();
-        let unplugged = fx.path("devices/3-1");
-        let err = wait_for_adapter(&fx.sys(), "eth2", &unplugged, "usb_eth0")
+        let err = wait_for_adapter(&fx.sys(), "eth2", "usb_eth0")
             .await
             .unwrap_err();
         assert!(err.to_string().contains("profile is saved"), "{err}");
 
-        let device = fx.device("3", "1", 0);
-        fx.netdev("eth2", &device, "");
-        fx.join("eth2", "usb_eth0");
-        wait_for_adapter(&fx.sys(), "eth2", &device, "usb_eth0")
+        fx.netdev("eth2", &fx.device("3", "1", 0), "");
+        symlink(
+            fx.path("class/net/br-usb_eth0"),
+            fx.path("class/net/eth2/master"),
+        )
+        .unwrap();
+        wait_for_adapter(&fx.sys(), "eth2", "usb_eth0")
             .await
             .unwrap();
-
-        std::fs::remove_dir_all(fx.path("class/net/eth2")).unwrap();
-        std::fs::write(device.join("authorized"), "0").unwrap();
-        wait_for_adapter(&fx.sys(), "eth2", &device, "usb_eth0")
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn an_adapter_loses_link_after_a_long_hold() {
-        for (long, authorized) in [(false, "1"), (true, "0")] {
-            let dir = tempfile::tempdir().unwrap();
-            let fx = unidentified_adapter(dir.path());
-            let device = fx.sys().usb_device("eth2").unwrap();
-            let mut held = Held::new();
-            follow(&fx.sys(), dir.path(), &mut held, "eth2").await;
-            if long {
-                held.get_mut("eth2").unwrap().since -= LOG_HOLD_AFTER;
-                follow(&fx.sys(), dir.path(), &mut held, "eth2").await;
-            }
-            fx.join("eth2", "usb_eth1");
-            follow(&fx.sys(), dir.path(), &mut held, "eth2").await;
-            tokio::task::yield_now().await;
-            assert!(held.is_empty());
-            let left = read_trim(device.join("authorized"));
-            assert_eq!(left.as_deref(), Some(authorized), "long: {long}");
-        }
     }
 
     #[tokio::test]
