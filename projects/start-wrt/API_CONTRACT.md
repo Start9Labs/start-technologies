@@ -925,7 +925,8 @@ struct RemoveUsbPortRequest {
 }
 // Response: null
 // Backend: fails with InvalidValue while a network device is plugged into the
-// port or a held adapter may be in it, NotFound for an unrecorded port.
+// port, even before attachment, or a held adapter may be in it; NotFound for an
+// unrecorded port.
 // Otherwise takes the port off the LAN bridge and its VLAN, deletes
 // `startwrt.usb_eth<N>` and the port's bridge, reloads network + firewall, then
 // deletes the port's veth. A Network error from a failed reload leaves the port
@@ -945,8 +946,8 @@ struct AssignUsbAdapterRequest {
 // Response: null
 // Backend: fails with NotFound for an adapter that is not held, MissingProfile
 // for an unknown profile. Otherwise records the adapter's physical port as a new
-// port with `option chosen '1'`, in the profile, and returns. It changes no
-// link: the daemon connects the adapter when it next looks, within a second. A
+// port with `option chosen '1'`, in the profile, and returns. Saving does not
+// confirm attachment; the daemon rechecks held adapters once a second. A
 // chosen port keeps its profile, Admin included, when the kernel later pairs it
 // with another recorded port. A port already recorded for the adapter's side
 // alone is removed by the daemon as it connects the adapter, which reloads

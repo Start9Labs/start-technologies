@@ -25,6 +25,8 @@ use crate::CtrlContext;
 
 pub const PORT_PREFIX: &str = "usb_eth";
 
+const PORTS_LOCK: &str = "/var/lock/startwrt-usb-ports.lock";
+
 /// How often a held adapter is looked at again.
 const RECHECK: Duration = Duration::from_secs(1);
 
@@ -148,6 +150,16 @@ impl Sys {
 
     fn exists(&self, ifname: &str) -> bool {
         self.net(ifname).exists()
+    }
+
+    /// Serializes USB port names across allocation, attachment and retirement.
+    async fn lock_ports(&self) -> Result<startos::util::FileLock, Error> {
+        let path = if self.root.as_path() == Path::new("/sys") {
+            PathBuf::from(PORTS_LOCK)
+        } else {
+            self.root.join("usb-ports.lock")
+        };
+        Ok(startos::util::FileLock::new(path, true).await?)
     }
 
     fn interfaces(&self) -> Vec<String> {
@@ -386,6 +398,16 @@ pub fn held(sys: &Sys, cfgs: &Configs) -> Result<BTreeMap<String, HeldUsbAdapter
         .collect())
 }
 
+fn unmanaged_ports<'a>(
+    sys: &'a Sys,
+    netifd: &'a BTreeSet<String>,
+) -> impl Iterator<Item = (String, PhysicalPort)> + 'a {
+    sys.interfaces()
+        .into_iter()
+        .filter(move |ifname| !netifd.contains(ifname) && !sys.in_port(ifname))
+        .filter_map(move |ifname| sys.physical_port(&ifname).map(|port| (ifname, port)))
+}
+
 /// The adapters held off the network, each with the physical port it was seen in.
 fn held_in(
     sys: &Sys,
@@ -394,13 +416,7 @@ fn held_in(
     let netifd = netifd_names(cfgs)?;
     let recorded = recorded_in_order(cfgs)?;
     let mut held = BTreeMap::new();
-    for ifname in sys.interfaces() {
-        if netifd.contains(&ifname) || sys.in_port(&ifname) {
-            continue;
-        }
-        let Some(port) = sys.physical_port(&ifname) else {
-            continue;
-        };
+    for (ifname, port) in unmanaged_ports(sys, &netifd) {
         let possible_ports = possible_ports(cfgs, &recorded, &port)?;
         if !possible_ports.is_empty() {
             let product = sys
@@ -747,6 +763,7 @@ pub async fn assign<C: CtrlContext>(
     profile: &ProfileIdOpt,
 ) -> Result<(String, String), Error> {
     let uci_root = ctx.uci_root();
+    let _lock = sys.lock_ports().await?;
     let mut retries = 4;
     loop {
         let arena = Arena::new();
@@ -807,25 +824,31 @@ fn remove_config(cfgs: &mut Configs, port: &str) -> Result<(), Error> {
 
 /// Removes a port with no network device plugged into it.
 pub async fn remove(sys: &Sys, uci_root: &Path, port: &str, effectful: bool) -> Result<(), Error> {
+    let lock = sys.lock_ports().await?;
     let uplink = uplink(port);
-    if sys.members(&bridge(port)).iter().any(|m| *m != uplink) {
-        return Err(Error::new(
-            eyre!("Unplug the network device from {port} before removing it"),
-            ErrorKind::InvalidValue,
-        ));
-    }
     let mut retries = 4;
     loop {
         let arena = Arena::new();
         let mut cfgs = parse_all(uci_root, &arena, &["network", "startwrt"]).await?;
-        if let Some((adapter, _)) = held(sys, &cfgs)?
-            .into_iter()
-            .find(|(_, held)| held.possible_ports.iter().any(|p| p == port))
-        {
-            return Err(Error::new(
-                eyre!("Choose a profile for {adapter} before removing {port}, which it may be plugged into"),
-                ErrorKind::InvalidValue,
-            ));
+        let netifd = netifd_names(&cfgs)?;
+        let recorded = recorded_in_order(&cfgs)?;
+        if sys.members(&bridge(port)).iter().any(|m| *m != uplink) {
+            return Err(device_in_port(port));
+        }
+        for (ifname, physical) in unmanaged_ports(sys, &netifd) {
+            let possible = possible_ports(&cfgs, &recorded, &physical)?;
+            if possible.iter().any(|name| name == port) {
+                return Err(Error::new(
+                    eyre!("Choose a profile for {ifname} before removing {port}, which it may be plugged into"),
+                    ErrorKind::InvalidValue,
+                ));
+            }
+            if recorded
+                .iter()
+                .any(|(name, row)| name == port && physical.is_recorded_as(row))
+            {
+                return Err(device_in_port(port));
+            }
         }
         remove_config(&mut cfgs, port)?;
         match dump_all(uci_root, cfgs).await {
@@ -836,10 +859,20 @@ pub async fn remove(sys: &Sys, uci_root: &Path, port: &str, effectful: bool) -> 
     }
     if effectful {
         let (sys, port) = (sys.clone(), port.to_owned());
-        // A dropped request leaves the reload running.
-        tokio::spawn(async move { retire(&sys, &[port]).await }).await??;
+        tokio::spawn(async move {
+            let _lock = lock;
+            retire(&sys, &[port]).await
+        })
+        .await??;
     }
     Ok(())
+}
+
+fn device_in_port(port: &str) -> Error {
+    Error::new(
+        eyre!("Unplug the network device from {port} before removing it"),
+        ErrorKind::InvalidValue,
+    )
 }
 
 async fn delete_link(sys: &Sys, ifname: &str) -> Result<(), Error> {
@@ -1029,7 +1062,12 @@ async fn handle(
     ifname: &str,
     hold_logged: bool,
 ) -> Result<bool, Error> {
-    if let Some(port) = uplink_port(ifname) {
+    let uplink = uplink_port(ifname);
+    if uplink.is_none() && !sys.net(ifname).join("device").exists() {
+        return Ok(false);
+    }
+    let _lock = sys.lock_ports().await?;
+    if let Some(port) = uplink {
         // netifd takes a veth's peer for its parent and resets the peer, IPv6
         // last, when it claims the veth.
         disable_ipv6(ifname);
@@ -1115,22 +1153,24 @@ async fn handle(
     Ok(false)
 }
 
-async fn coldplug(sys: &Sys, uci_root: &Path, held: &mut Held) {
-    let ports = async {
+async fn restore_links(sys: &Sys, uci_root: &Path) -> Result<(), Error> {
+    let _lock = sys.lock_ports().await?;
+    let ports = {
         let arena = Arena::new();
         let cfgs = parse_all(uci_root, &arena, &["startwrt"]).await?;
-        recorded(&cfgs)
-    }
-    .await;
-    match ports {
-        Ok(ports) => {
-            for port in ports.keys() {
-                if let Err(e) = ensure_links(sys, port).await {
-                    tracing::warn!("usb-ports: {port}: {e}");
-                }
-            }
+        recorded(&cfgs)?
+    };
+    for port in ports.keys() {
+        if let Err(e) = ensure_links(sys, port).await {
+            tracing::warn!("usb-ports: {port}: {e}");
         }
-        Err(e) => tracing::warn!("usb-ports: reading recorded ports: {e}"),
+    }
+    Ok(())
+}
+
+async fn coldplug(sys: &Sys, uci_root: &Path, held: &mut Held) {
+    if let Err(e) = restore_links(sys, uci_root).await {
+        tracing::warn!("usb-ports: restoring recorded ports: {e}");
     }
     for ifname in sys.interfaces() {
         follow(sys, uci_root, held, &ifname).await;
@@ -2293,6 +2333,29 @@ config profile 'guest'
                 [sides("usb_eth2", "1.3", "ss:1.1")]
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_saved_pick_cannot_be_removed_before_the_watcher_connects_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let fx = unidentified_adapter(dir.path());
+        let sys = fx.sys();
+        let (port, _) = assign(
+            TestContext(dir.path().to_owned()),
+            &sys,
+            "eth2",
+            &named("Guest"),
+        )
+        .await
+        .unwrap();
+        assert!(!sys.exists(&port));
+        let err = remove(&sys, dir.path(), &port, false).await.unwrap_err();
+        assert!(err.to_string().contains("Unplug"), "{err}");
+        assert_eq!(vlan_of(dir.path(), &port).await, Some(20));
+
+        std::fs::remove_dir_all(fx.path("class/net/eth2")).unwrap();
+        remove(&sys, dir.path(), &port, false).await.unwrap();
+        assert!(!recorded_at(dir.path()).await.contains_key(&port));
     }
 
     #[tokio::test]
