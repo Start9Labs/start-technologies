@@ -184,6 +184,17 @@ If StartWRT sits behind another router (for example an ISP router or gateway), o
 
 Changing a profile's subnet or the Network Block is blocked while affected devices have static IP reservations, so remove those first. If affected profiles have [Inbound VPN](inbound-vpn.md) clients, saving asks for confirmation to delete their VPN servers. Recreate those servers and import new client configurations afterward.
 
+### Why does Wi-Fi slow down partway through a long download?
+
+A Wi-Fi module gets hot when it sends data to your devices nonstop for many minutes, as in a very large download. To protect itself, it transmits half of the time or less until it cools. Speed drops for a few minutes, recovers, and can drop again for as long as the download runs. `System > Settings > Activity` shows when this happened and how hot the module was.
+
+To keep Wi-Fi at full speed:
+
+- Give the router open air on all sides. Keep it out of closed cabinets and away from other warm equipment.
+- Use an Ethernet cable for very large downloads.
+- If you installed your own [Wi-Fi module](wifi-module.md), make sure its heat sink is attached.
+- If it still slows down, point a small fan at the router's vents.
+
 ### Why doesn't the router get an Internet address after I replaced my old router?
 
 Some ISPs only give an address to the device they already know, which they identify by its MAC address. In [WAN Settings](wan.md#mac-address), set **MAC Address** to **Custom** and enter the MAC address of your old router's Internet port. Take it from the old router's admin page, not its label, which usually shows a different port's address. Then disconnect the old router.
