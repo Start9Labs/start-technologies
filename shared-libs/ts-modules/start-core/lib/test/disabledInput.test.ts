@@ -136,6 +136,13 @@ describe('disabled input', () => {
       'accepted',
     ],
     ['adds to a disabled field', reason, ['a', 'b'], ['a'], locked('Modes')],
+    [
+      'repeats a choice in a disabled field',
+      reason,
+      ['a', 'a', 'b'],
+      ['a', 'b'],
+      locked('Modes'),
+    ],
     ['clears a disabled field', reason, [], ['a'], locked('Modes')],
   ])('multiselect: %s', async (_, disabled, x, current, expected) => {
     expect(
@@ -323,8 +330,49 @@ describe('disabled input', () => {
     expect(await submit({ x: x(null) }, { x: null }, { x: '' })).toBe(
       'accepted',
     )
+    expect(await submit({ x: x(null) }, { x: ' old ' }, { x: ' old ' })).toBe(
+      'accepted',
+    )
+    expect(await submit({ x: x(null) }, { x: ' old ' }, { x: 'old' })).toBe(
+      locked('Field'),
+    )
+  })
+
+  const random = {
+    name: 'Field',
+    required: true as const,
+    default: { charset: 'a-z', len: 22 },
+  }
+  test.each([
+    ['withDisabled', Value.text(random).withDisabled(reason)],
+    ['dynamicText', Value.dynamicText(() => ({ ...random, disabled: reason }))],
+  ])('%s holds the random default the form opened with', async (_, x) => {
+    const action = Action.withInput(
+      'configure',
+      metadata,
+      InputSpec.of({ x }),
+      async () => null,
+      async () => null,
+    )
+    const { spec } = await action.getInput({ effects, prefill: null })
+    const generated = (spec as any).x.default
+    expect(generated).toMatch(/^[a-z]{22}$/)
+    await expect(
+      action.run({ effects, input: { x: generated } }),
+    ).resolves.toBeNull()
+    await expect(
+      action.run({ effects, input: { x: 'chosen' } }),
+    ).rejects.toThrow(locked('Field'))
+  })
+
+  test('an editable random default stays a generation spec', async () => {
+    const { spec } = await Value.dynamicText(() => random).build({} as any)
+    expect(spec).toMatchObject({ default: random.default })
+  })
+
+  test("a caller's prefill counts as current", async () => {
     expect(
-      await submit({ x: x({ charset: 'a-z', len: 4 }) }, { x: 'abcd' }),
+      await submit({ x: select(['a']) }, { x: 'a' }, { x: 'b' }, { x: 'a' }),
     ).toBe('accepted')
   })
 

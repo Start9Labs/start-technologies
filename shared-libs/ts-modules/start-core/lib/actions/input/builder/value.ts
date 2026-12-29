@@ -14,7 +14,7 @@ import {
   ValueSpecTextarea,
 } from '../inputSpecTypes'
 import { DefaultString } from '../inputSpecTypes'
-import { _, once } from '../../../util'
+import { _, getDefaultString, once } from '../../../util'
 import { withPatterns } from './patternCheck'
 import * as z from '../../../z'
 import { DeepPartial } from '../../../types'
@@ -33,6 +33,13 @@ function literalKeysValidator(
       ...z.ZodLiteral<string>[],
     ],
   )
+}
+
+/** Gives the form and the submit check one value for a locked field's random default. */
+function resolveLockedDefault<Spec extends ValueSpec>(spec: Spec): Spec {
+  return spec.type === 'text' && spec.disabled && spec.default
+    ? { ...spec, default: getDefaultString(spec.default) }
+    : spec
 }
 
 /** Metadata supplied by StartOS after a completed volume upload. */
@@ -494,7 +501,7 @@ export class Value<
       async options => {
         const a = await getA(options)
         return {
-          spec: {
+          spec: resolveLockedDefault<ValueSpecText>({
             type: 'text' as const,
             description: null,
             warning: null,
@@ -509,7 +516,7 @@ export class Value<
             immutable: false,
             generate: a.generate ?? null,
             ...a,
-          },
+          }),
           validator: asRequiredParser(
             withPatterns(z.string().min(1), a.patterns),
             a,
@@ -1562,7 +1569,10 @@ export class Value<
     const v = new Value<Type, StaticValidatedAs, OuterType>(async options => {
       const built = await original.build(options)
       return {
-        spec: { ...built.spec, disabled: message } as ValueSpec,
+        spec: resolveLockedDefault({
+          ...built.spec,
+          disabled: message,
+        } as ValueSpec),
         validator: built.validator,
       }
     }, this.validator)

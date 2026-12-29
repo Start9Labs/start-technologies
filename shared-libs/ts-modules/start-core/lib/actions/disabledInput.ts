@@ -79,8 +79,8 @@ function checkField(
     }
     default: {
       const held = current === undefined ? spec.default : current
-      const generated = typeof held === 'object' && held !== null
-      if (spec.disabled && !generated && normalize(input) !== normalize(held))
+      const submitted = input ?? null
+      if (spec.disabled && submitted !== held && submitted !== formValue(held))
         return locked(path, spec.disabled)
     }
   }
@@ -94,10 +94,7 @@ function checkOptions(
   path: string[],
 ): string | undefined {
   if (typeof disabled === 'string') {
-    if (
-      input.some(key => !held.includes(key)) ||
-      held.some(key => !input.includes(key))
-    )
+    if (JSON.stringify([...input].sort()) !== JSON.stringify([...held].sort()))
       return locked(path, disabled)
   } else if (disabled) {
     const key = input.find(key => disabled.includes(key) && !held.includes(key))
@@ -132,5 +129,5 @@ const locked = (path: string[], reason: string) =>
   `${path.join(' > ')} cannot be changed: ${reason}`
 
 /** The form trims text and submits blank text as `null`. */
-const normalize = (value: unknown) =>
+const formValue = (value: unknown) =>
   typeof value === 'string' ? value.trim() || null : (value ?? null)

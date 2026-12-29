@@ -137,7 +137,7 @@ class ActionImpl<
       const current = JSON.parse(JSON.stringify(value ?? {}))
       this.prevInputSpec[options.effects.eventId!] = {
         ...built,
-        // The form lays a task's input over the action's own values.
+        // Any caller's prefill counts as current: `disabled` is guidance, not access control.
         current: options.prefill
           ? deepMerge(current, options.prefill)
           : current,
