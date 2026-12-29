@@ -25,7 +25,7 @@ function literalKeysValidator(
   values: Record<string, unknown>,
 ): z.ZodType<string> {
   const keys = Object.keys(values)
-  if (keys.length === 0) return z.string()
+  if (keys.length === 0) return z.never('No options are available')
   return z.union(
     keys.map(x => z.literal(x)) as [
       z.ZodLiteral<string>,
