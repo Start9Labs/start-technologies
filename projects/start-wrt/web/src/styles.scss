@@ -1,4 +1,5 @@
 @use '../../../../shared-libs/ts-modules/shared/styles/ios-field-zoom';
+@use '../../../../shared-libs/ts-modules/shared/styles/password-field';
 
 // One variable face spans 100-900. start-wrt's designs use only 400 and 700;
 // intermediate weights now render at their true weight rather than snapping to
@@ -378,20 +379,4 @@ tui-data-list [tuiOption]:disabled {
       opacity: 1;
     }
   }
-}
-
-// Password managers (Bitwarden & co.) anchor their injected autofill icon to
-// the input's border-box, which spans the full textfield — landing the icon on
-// top of the field's trailing control (reveal eye, in-field button) and
-// swallowing its clicks. Trading the end padding for margin keeps the text box
-// identical while ending the input's box before that control, so injected icons
-// sit beside it instead of on top. Matching tuiPassword and not only the type
-// keeps this stable while the password is revealed, when the directive swaps
-// the input's type to text.
-tui-textfield:has(tui-icon[tuiPassword], input[type='password'])
-  input[tuiInput] {
-  --end: calc(var(--t-end) + var(--t-side) + var(--t-padding) + var(--t-space));
-  inline-size: calc((100% - var(--end)) / var(--t-input-scale));
-  padding-inline-end: 0;
-  margin-inline-end: var(--end);
 }
