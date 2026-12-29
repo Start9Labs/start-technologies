@@ -59,6 +59,15 @@ impl WgInterface {
     }
 }
 
+pub(crate) fn wg_interface(cfgs: &Configs, name: &str) -> Option<WgInterface> {
+    cfgs["network"]
+        .sections
+        .iter()
+        .find(|s| s.name().as_deref() == Some(name))
+        .and_then(|s| s.get::<WgInterface>().ok())
+        .filter(WgInterface::is_wireguard)
+}
+
 /// VPN server metadata stored in /etc/config/startwrt
 #[derive(Debug, TypedSection)]
 #[uci(ty = "vpn_server")]
@@ -384,9 +393,8 @@ pub fn vpn_server<C: CtrlContext>() -> ParentHandler<C> {
 
 // === Implementation ===
 
-/// Restart a WireGuard interface to apply peer changes.
-/// This is more reliable than network reload for WireGuard peer updates.
-async fn restart_wireguard_interface(interface_name: &str) -> Result<(), Error> {
+/// Reapplies the saved WireGuard configuration, including peer changes.
+pub(crate) async fn restart_wireguard_interface(interface_name: &str) -> Result<(), Error> {
     // ifdown may fail if interface isn't up yet — that's fine
     let _ =
         crate::run_quiet_async(tokio::process::Command::new("ifdown").arg(interface_name)).await;
@@ -408,10 +416,7 @@ async fn restart_wireguard_interface(interface_name: &str) -> Result<(), Error> 
     Ok(())
 }
 
-// === Input Validation ===
-
-/// Brings an enabled server's interface up with its saved config, and takes a
-/// disabled one's down. `network reload` does neither.
+/// A network reload alone may leave the interface in its old state.
 async fn apply_server_interface(wg_interface_name: &str, enabled: bool) -> Result<(), Error> {
     if enabled {
         return restart_wireguard_interface(wg_interface_name).await;
@@ -421,25 +426,21 @@ async fn apply_server_interface(wg_interface_name: &str, enabled: bool) -> Resul
     Ok(())
 }
 
-/// Every server's WireGuard interface and whether the server is enabled.
-pub(crate) fn server_interfaces(cfgs: &Configs) -> Vec<(String, bool)> {
-    vpn_servers(cfgs)
+/// Excludes interfaces removed by the VPN peer guard.
+pub(crate) fn server_interface_states(
+    cfgs: &Configs,
+    interfaces: Vec<String>,
+) -> Vec<(String, bool)> {
+    interfaces
         .into_iter()
-        .filter_map(|meta| {
-            let wg = cfgs["network"]
-                .sections
-                .iter()
-                .find(|s| s.name().as_deref() == Some(meta.interface.as_str()))?
-                .get::<WgInterface>()
-                .ok()
-                .filter(WgInterface::is_wireguard)?;
-            Some((meta.interface, wg.listens()))
+        .filter_map(|name| {
+            let wg = wg_interface(cfgs, &name)?;
+            Some((name, wg.listens()))
         })
         .collect()
 }
 
-/// Applies each server interface's saved address after a network block
-/// change. Logs failures.
+/// Applies moved addresses without bringing up disabled servers.
 pub(crate) async fn reapply_server_interfaces(servers: &[(String, bool)]) {
     for (wg_interface_name, enabled) in servers {
         if let Err(e) = apply_server_interface(wg_interface_name, *enabled).await {
@@ -1181,9 +1182,8 @@ pub(crate) fn guard_vpn_peers(
     Ok(removed)
 }
 
-/// Moves every peer subnet into a new LAN block, keeping its third octet, with
-/// the server addresses and routes derived from it.
-pub(crate) fn move_peer_subnets(cfgs: &mut Configs, block: [u8; 2]) -> Result<(), Error> {
+/// Returns the interfaces whose peer subnet moved, preserving each third octet.
+pub(crate) fn move_peer_subnets(cfgs: &mut Configs, block: [u8; 2]) -> Result<Vec<String>, Error> {
     let mut moved = Vec::new();
     for section in &mut cfgs["startwrt"].sections {
         let Ok(mut meta) = section.get::<UciVpnServer>() else {
@@ -1206,7 +1206,7 @@ pub(crate) fn move_peer_subnets(cfgs: &mut Configs, block: [u8; 2]) -> Result<()
     if !moved.is_empty() {
         sync_vpn_peer_cross_routes(cfgs)?;
     }
-    Ok(())
+    Ok(moved.into_iter().map(|(interface, _)| interface).collect())
 }
 
 /// Each server's peer subnet and the profile it serves.
@@ -1255,14 +1255,7 @@ pub async fn list(_ctx: ServerContext) -> Result<VpnServers, Error> {
             let _profile_id = profile_lookup.from_interface(&vpn_meta.profile_interface)?;
             let gateway_ip = get_gateway_ip(&cfgs, &vpn_meta.profile_interface).ok()?;
 
-            // Get WireGuard interface
-            let wg_iface = cfgs["network"]
-                .sections
-                .iter()
-                .find(|s| s.name().as_deref() == Some(vpn_meta.interface.as_str()))
-                .and_then(|s| s.get::<WgInterface>().ok())
-                .filter(|wg| wg.is_wireguard())?;
-
+            let wg_iface = wg_interface(&cfgs, &vpn_meta.interface)?;
             let peers = get_peers_for_interface(&cfgs, &vpn_meta.interface);
             let public_key = derive_public_key(&wg_iface.private_key).ok()?;
             let subnet = peer_subnet_of(&cfgs, &vpn_meta.interface);
@@ -4273,28 +4266,34 @@ config dhcp 'guest'
             "network",
             &format!(
                 "config interface 'wg_guest'\n\toption proto 'wireguard'\n\toption private_key '{}'\n\
-                 \tlist addresses '192.168.255.1/24'\n",
+                 \toption listen_port '51820'\n\tlist addresses '192.168.255.1/24'\n",
                 gen_key()
             ),
         );
         let arena = Arena::new();
         let mut cfgs = parse_all(dir.path(), &arena, ALL_CONFIGS).await.unwrap();
 
-        move_peer_subnets(&mut cfgs, [10, 42]).unwrap();
+        let moved = move_peer_subnets(&mut cfgs, [10, 42]).unwrap();
+        assert_eq!(
+            server_interface_states(&cfgs, moved.clone()),
+            [("wg_guest".to_string(), true)]
+        );
         assert_eq!(
             peer_subnet_of(&cfgs, "wg_guest"),
             Some(Ipv4Addr::new(10, 42, 255, 0))
         );
         assert_eq!(wg_addresses(&cfgs, "wg_guest"), vec!["10.42.255.1/24"]);
+        remove_vpn_server(&mut cfgs, "guest").unwrap();
+        assert!(server_interface_states(&cfgs, moved).is_empty());
     }
 
     #[tokio::test]
-    async fn server_interfaces_list_every_server_with_its_state() {
+    async fn renumbering_omits_unassigned_vpns_and_keeps_disabled_state() {
         let dir = tempfile::tempdir().unwrap();
         setup_base_configs(dir.path());
-        for (profile, port, listen) in [
-            ("guest", 51820, ""),
-            ("lan", 51821, "\toption listen_port '51821'\n"),
+        for (profile, port, listen, reservation) in [
+            ("guest", 51820, "", "\toption peer_subnet '192.168.255.0/24'\n"),
+            ("lan", 51821, "\toption listen_port '51821'\n", ""),
         ] {
             append_to(
                 dir.path(),
@@ -4302,7 +4301,7 @@ config dhcp 'guest'
                 &format!(
                     "config vpn_server 'wg_{profile}'\n\toption interface 'wg_{profile}'\n\
                      \toption profile_interface '{profile}'\n\toption label 'VPN'\n\
-                     \toption listen_port '{port}'\n\toption endpoint 'vpn.example.com'\n"
+                     \toption listen_port '{port}'\n\toption endpoint 'vpn.example.com'\n{reservation}"
                 ),
             );
             append_to(
@@ -4316,14 +4315,12 @@ config dhcp 'guest'
             );
         }
         let arena = Arena::new();
-        let cfgs = parse_all(dir.path(), &arena, ALL_CONFIGS).await.unwrap();
+        let mut cfgs = parse_all(dir.path(), &arena, ALL_CONFIGS).await.unwrap();
+        let moved = move_peer_subnets(&mut cfgs, [10, 42]).unwrap();
 
         assert_eq!(
-            server_interfaces(&cfgs),
-            [
-                ("wg_guest".to_string(), false),
-                ("wg_lan".to_string(), true)
-            ]
+            server_interface_states(&cfgs, moved),
+            [("wg_guest".to_string(), false)]
         );
     }
 

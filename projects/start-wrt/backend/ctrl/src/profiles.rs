@@ -1541,23 +1541,23 @@ pub async fn set<C: CtrlContext>(
             }
             _ => false,
         };
-        let restart_ifaces: Vec<String> = if block_changed {
+        let mut restart_ifaces = vec![crate::lan::LAN_INTERFACE.to_string()];
+        let moved_servers = if block_changed {
             let pi: std::collections::HashSet<String> = list_config(ctx.clone(), &cfgs)?
                 .into_iter()
                 .filter(|p| p.interface != crate::lan::LAN_INTERFACE)
                 .map(|p| p.interface)
                 .collect();
-            crate::lan::update_profile_ips_for_block_change(
+            let moved = crate::lan::update_profile_ips_for_block_change(
                 &mut cfgs,
                 old_lan_ip.unwrap(),
                 profile.gateway_ip,
                 &pi,
             )?;
-            let mut v = vec![crate::lan::LAN_INTERFACE.to_string()];
-            v.extend(pi);
-            v
+            restart_ifaces.extend(pi);
+            moved
         } else {
-            vec![crate::lan::LAN_INTERFACE.to_string()]
+            Vec::new()
         };
 
         crate::subnets::check(&before, &cfgs)?;
@@ -1577,11 +1577,7 @@ pub async fn set<C: CtrlContext>(
         } else {
             Default::default()
         };
-        let moved_vpns = if block_changed {
-            crate::vpn_server::server_interfaces(&cfgs)
-        } else {
-            Vec::new()
-        };
+        let moved_vpns = crate::vpn_server::server_interface_states(&cfgs, moved_servers);
 
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
@@ -1608,7 +1604,7 @@ pub async fn set<C: CtrlContext>(
                     dns::apply_smartdns_groups(smartdns_groups).await?;
 
                     if admin_ip_changed {
-                        crate::lan::restart_network_services(restart_ifaces).await;
+                        crate::lan::restart_network_services(restart_ifaces, &moved_vpns).await;
                     } else {
                         // Full network restart (not reload) so an outbound change
                         // that flips IPv6 eligibility re-runs netifd prefix
@@ -1620,7 +1616,6 @@ pub async fn set<C: CtrlContext>(
                         }
                     }
                     removed_vpns.apply_post_reload().await;
-                    crate::vpn_server::reapply_server_interfaces(&moved_vpns).await;
                 }
                 // Keep the schedule crontab in sync: its window-start commands
                 // embed the egress zone ("wan" vs "vpn_<X>"), which depends on
