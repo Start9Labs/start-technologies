@@ -21,7 +21,7 @@ StartWRT can be installed as a package on a router already running stock upstrea
       apk --update-cache --repository "https://wrt.packages.start9.com/apk/stable/$(cat /etc/apk/arch)/packages.adb" add --upgrade startwrt
     ```
 
-    The first install trusts the HTTPS download of Start9's key. `apk` then verifies the feed against its trusted keys. The package adds Start9's feed for later updates; dependencies such as SmartDNS and WireGuard come from your router's normal OpenWrt feeds.
+    The first install trusts the HTTPS download of Start9's key. `apk` then verifies the feed against its trusted keys. The package adds Start9's feed for later updates; dependencies such as SmartDNS and WireGuard come from your router's normal OpenWrt feeds. `--upgrade` also updates the installed OpenWrt packages StartWRT depends on, such as `libubox` and `libmbedtls`, to the versions those feeds offer.
 
     Each StartWRT [GitHub release](https://github.com/Start9Labs/start-technologies/releases) also attaches one APK per architecture. Installing from a file pins that package in apk; the command above replaces that pin with the package name.
 
