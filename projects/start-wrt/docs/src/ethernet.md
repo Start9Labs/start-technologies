@@ -47,7 +47,7 @@ On PCs and some ARM servers, the router can't always tell which USB port an adap
 
 1. Select its Security Profile from the dropdown and confirm.
 
-The adapter connects within a few seconds, as a new USB port, and the router keeps that profile for the USB port it is plugged into. If the list already had an entry for that port, the new one replaces it, and the network restarts briefly. Until the router recognizes that port, it may ask once more if you replace a USB 3 adapter in it with a USB 2 one, or the reverse.
+The adapter connects as a new USB port, and the router keeps that profile for the USB port it is plugged into. The router then briefly disconnects the adapter, and most devices plugged into it join the network within half a minute. If the list already had an entry for that port, the new one replaces it, and the network restarts briefly. Until the router recognizes that port, it may ask once more if you replace a USB 3 adapter in it with a USB 2 one, or the reverse.
 
 If the router recognizes the USB port before you choose, the adapter joins that port, or a new one in the Admin profile if the port was never used. The banner then goes away by itself, as it does when you unplug the adapter. It also goes away if you assign Admin to every port the adapter may be plugged into: the adapter then joins Admin. Unplugging the adapter and plugging it back into the same port does not help the router recognize it. A USB port the adapter may be plugged into can't be removed from the list until you choose.
 
