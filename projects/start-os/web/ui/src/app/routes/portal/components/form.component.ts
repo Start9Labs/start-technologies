@@ -163,14 +163,19 @@ export class FormComponent<
   @Input() note = this.context?.data.note
 
   form = new FormGroup({})
+  private opening: Record<string, unknown> = {}
 
   ngOnInit() {
     this.form = this.formService.createForm(this.spec, this.value)
     this.process(this.operations)
+    this.opening = this.form.getRawValue()
   }
 
   onReset() {
-    this.form = this.formService.createForm(this.spec)
+    this.form = this.formService.createForm(
+      this.spec,
+      this.formService.getResetValue(this.spec, this.opening),
+    )
     tuiMarkControlAsTouchedAndValidate(this.form)
     this.markAsDirty()
   }

@@ -113,6 +113,27 @@ for (const op of ['add', 'replace']) {
   })
 }
 
+test('reset works from the values the form opened with, a task prefill included', () => {
+  const calls = []
+  const model = Object.assign(Object.create(FormComponent.prototype), {
+    spec: { address: { type: 'text' } },
+    value: { address: 'Saved' },
+    operations: [{ op: 'replace', path: '/address', value: 'Task' }],
+    formService: {
+      createForm: (_, value) => {
+        calls.push(value)
+        return new FormBuilder().group({ address: [value.address] })
+      },
+      getResetValue: (_, opening) => opening,
+    },
+  })
+  model.ngOnInit()
+  model.form.controls.address.setValue('Edited')
+  model.onReset()
+  assert.deepEqual(calls, [{ address: 'Saved' }, { address: 'Task' }])
+  assert.deepEqual(model.form.value, { address: 'Task' })
+})
+
 test('field ordering puts acknowledgements after integer and string keys', () => {
   const entries = Object.entries({
     0: { type: 'acknowledgement' },
