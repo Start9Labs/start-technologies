@@ -136,7 +136,7 @@ Supported field types via `Value`:
 - `file` / `dynamicFile` — Prepared volume uploads with nullable or required selection
 - `union` / `dynamicUnion` — Conditional fields based on a discriminator
 
-Built validators run asynchronously before the action handler. A File field reads host-owned byte limits through the internal `getUploadLimits` effect, then validates its prepared capability and resolves OS-authored `UploadedFile` metadata through `resolveUpload`. Filename extension filters belong to the field; the SDK and browser form share their suffix matcher. The form submission carries a string capability; the handler receives metadata after the host has installed the file. `FileInfo` aliases the generated metadata schema rather than defining a second wire shape.
+Built validators run asynchronously before the action handler, followed by a check that the input changes no disabled field or option from the values the form opened with. A File field reads host-owned byte limits through the internal `getUploadLimits` effect, then validates its prepared capability and resolves OS-authored `UploadedFile` metadata through `resolveUpload`. Filename extension filters belong to the field; the SDK and browser form share their suffix matcher. The form submission carries a string capability; the handler receives metadata after the host has installed the file. `FileInfo` aliases the generated metadata schema rather than defining a second wire shape.
 
 ### Dependencies
 
