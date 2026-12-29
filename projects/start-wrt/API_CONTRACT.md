@@ -896,8 +896,9 @@ struct EthernetSetResult {
 // returns to that profile. A save writes the bridge-VLAN/WAN update, then
 // reloads network + firewall. A successful preview does not rule out a write
 // error.
-// A recorded USB port the request omits keeps its profile; a USB port as
-// `wan_port` fails with InvalidValue.
+// A recorded USB port the request omits keeps its profile, and one removed
+// since the request's layout was read stays removed; a USB port as `wan_port`
+// fails with InvalidValue.
 //
 // Trunks: a port with `trunk: true` joins every profile's bridge VLAN tagged,
 // including Admin's, and a profile created later joins it too. Carrying the

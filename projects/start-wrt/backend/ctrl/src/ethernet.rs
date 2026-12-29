@@ -697,6 +697,10 @@ fn set_config(
     }
     let current_vlans = port_vlans(cfgs)?;
     let mut layout = ethernet.ports.clone();
+    // A layout read before a USB port was removed still has it.
+    layout.retain(|name, _| {
+        !name.starts_with(crate::usb_ports::PORT_PREFIX) || bridge.ports.contains(name)
+    });
     // A layout read before a USB port appeared omits it.
     for name in bridge.ports.iter().filter(|p| usb_ports.contains_key(*p)) {
         layout.entry(name.clone()).or_insert_with(|| Port {
@@ -2579,6 +2583,44 @@ config interface 'guest'
                 .map(|p| p.interface.as_str()),
             Some("lan")
         );
+    }
+
+    #[tokio::test]
+    async fn set_leaves_out_a_usb_port_removed_since_the_request_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_usb(dir.path());
+        let ctx = TestContext(dir.path().to_path_buf());
+        let stale = get(ctx.clone()).await.unwrap();
+        assert!(stale.ports.contains_key("usb_eth0"));
+        let sys = crate::usb_ports::Sys::at(dir.path().join("sys"));
+        crate::usb_ports::remove(&sys, dir.path(), "usb_eth0", false)
+            .await
+            .unwrap();
+
+        set(
+            ctx.clone(),
+            DeserializeStdin(Ethernet {
+                wan_ipv6: false,
+                wan_port: None,
+                ports: stale
+                    .ports
+                    .into_iter()
+                    .map(|(name, port)| {
+                        let port = Port {
+                            profile: port.profile.map(Into::into),
+                            trunk: port.trunk,
+                        };
+                        (name, port)
+                    })
+                    .collect(),
+            }),
+        )
+        .await
+        .unwrap();
+        let after = get(ctx).await.unwrap();
+        assert_eq!(after.ports.keys().collect::<Vec<_>>(), ["eth0", "eth1"]);
+        let network = std::fs::read_to_string(dir.path().join("network")).unwrap();
+        assert!(!network.contains("usb_eth0"), "{network}");
     }
 
     #[tokio::test]
