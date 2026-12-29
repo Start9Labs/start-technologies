@@ -34,6 +34,7 @@ In a `TuiNavigation` shell the page itself scrolls: put `<router-outlet />` stra
 `main[tuiNavigationMain]`, with no `tui-scrollbar` and no locked height. Taiga's header and
 aside are sticky and `tui-root` draws the page's scrollbar. The shell adds:
 
+- `display: block` on the shell's host. An inline host lets the header scroll away on a long page.
 - `inline-size: 100%` on the header, and `block-size: calc(100dvh - 3rem)` on each aside.
 - A `0.5rem` end margin on the header's last control, which the page scrollbar would otherwise
   cover ([taiga-ui#15707](https://github.com/taiga-family/taiga-ui/issues/15707)).

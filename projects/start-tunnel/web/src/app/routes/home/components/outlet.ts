@@ -85,7 +85,7 @@ import { UpdateService } from 'src/app/services/update.service'
       margin-inline: 0.25rem 0.5rem;
     }
 
-    // Taiga's page scrollbar takes the clicks in the window's last 15px, over the header too.
+    // Workaround: taiga-ui#15707. The page scrollbar covers the header's end.
     .help-toggle {
       margin-inline: auto 0.5rem;
       border-radius: 2rem;
