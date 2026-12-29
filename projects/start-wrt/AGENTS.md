@@ -382,7 +382,8 @@ subkey: `public <keyring>` gives the key a package installs, and `secret <keyrin
 `gpg --export-secret-subkeys` output into the PEM `STARTWRT_APK_KEY` names
 (`STARTWRT_APK_KEY_PASSPHRASE` unlocks a protected export). To add one, run
 `gpg --quick-add-key <primary fingerprint> nistp521/ecdsa sign` and commit the keyring's new public
-export under `apt/`; for the alpha key, also update the `APT_GPG_PRIVATE_KEY` secret.
+export under `apt/`, in binary (`gpg --export` without `--armor`): apt and GnuPG refuse an armored
+`.gpg` keyring. For the alpha key, also update the `APT_GPG_PRIVATE_KEY` secret.
 `debian/publish.sh` signs apt releases with the primary key, which a signing subkey leaves in place.
 Replacing the production subkey requires migrating installed routers' trust before switching the feed signer.
 
