@@ -31,6 +31,7 @@ import fileText from '@taiga-ui/icons/src/file-text.svg'
 import file from '@taiga-ui/icons/src/file.svg'
 import globeLock from '@taiga-ui/icons/src/globe-lock.svg'
 import globe from '@taiga-ui/icons/src/globe.svg'
+import gripVertical from '@taiga-ui/icons/src/grip-vertical.svg'
 import hardDriveDownload from '@taiga-ui/icons/src/hard-drive-download.svg'
 import hardDriveUpload from '@taiga-ui/icons/src/hard-drive-upload.svg'
 import hatGlasses from '@taiga-ui/icons/src/hat-glasses.svg'
@@ -97,6 +98,7 @@ export const ICONS = {
   '@tui.file-text': fileText,
   '@tui.globe': globe,
   '@tui.globe-lock': globeLock,
+  '@tui.grip-vertical': gripVertical,
   '@tui.hard-drive-download': hardDriveDownload,
   '@tui.hard-drive-upload': hardDriveUpload,
   '@tui.hat-glasses': hatGlasses,

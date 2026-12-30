@@ -7,22 +7,23 @@ use clap::Parser;
 use rpc_toolkit::{from_fn_async_local, HandlerExt as _, ParentHandler};
 use serde::{Deserialize, Serialize};
 use uciedit::openwrt::{
-    DeviceType, Dhcp, FirewallForwarding, FirewallRedirect, FirewallRule, FirewallTarget,
-    FirewallZone, InterfaceProto, NetworkBridgeVlan, NetworkDevice, NetworkInterface, NetworkRoute,
-    NetworkRoute6, NetworkRule, NetworkRule6, ProfileDnsmasq, WifiStation, WifiVlan,
+    DeviceType, Dhcp, DnsmasqUpstream, FirewallForwarding, FirewallRedirect, FirewallRule,
+    FirewallTarget, FirewallZone, InterfaceProto, NetworkBridgeVlan, NetworkDevice,
+    NetworkInterface, NetworkRoute, NetworkRoute6, NetworkRule, NetworkRule6, ProfileDnsmasq,
+    WifiStation, WifiVlan,
 };
 use uciedit::{
     dump_all, parse_all, Arena, Configs, Line, LineComment, Section, Token, TypedSection,
 };
 
-use crate::dns::{self, DnsServer};
+use crate::dns_list::{self, DnsList};
 use crate::ethernet::{find_lan_bridge, lan_vlan, DEFAULT_LAN_BRIDGE, VLAN_IDS};
 use crate::invoke::Invoke;
 use crate::prelude::*;
 use crate::system::UciPreferences;
 use crate::utils::{DeserializeStdin, HandlerExtSerde};
 use crate::vpn_server::VpnRenumbering;
-use crate::CtrlContext;
+use crate::{dns, CtrlContext};
 
 pub const DEFAULT_WAN_ZONE: &str = "wan";
 /// Max length of a generated profile interface id. The binding constraint is the
@@ -82,8 +83,9 @@ pub struct Profile<Id: Ord = ProfileId> {
     pub outbound: String,
     pub lan_access: LanAccess<Id>,
     pub wan_access: WanAccess,
+    /// The profile's own DNS servers.
     #[serde(default)]
-    pub dns_override: Vec<DnsServer>,
+    pub dns: DnsList,
     #[serde(default)]
     pub dns_source: String,
     pub access_to_new_profiles: bool,
@@ -235,7 +237,7 @@ impl From<Profile> for Profile<ProfileIdOpt> {
                 }
             },
             wan_access: profile.wan_access,
-            dns_override: profile.dns_override,
+            dns: profile.dns,
             dns_source: String::new(),
             access_to_new_profiles: profile.access_to_new_profiles,
             owns_lan: profile.owns_lan,
@@ -293,8 +295,6 @@ pub(crate) struct UciProfile {
     #[uci(default)]
     pub wan_access_list: Vec<String>,
     #[uci(default)]
-    pub dns_override: Vec<String>,
-    #[uci(default)]
     pub wan_schedule: Vec<String>,
 }
 
@@ -304,7 +304,7 @@ struct OldProfileState {
     outbound: Option<String>,
     wan_access: Option<String>,
     access_to_new_profiles: bool,
-    dns_override: Vec<String>,
+    dns: DnsList,
     gateway_ip: Option<Ipv4Addr>,
 }
 
@@ -502,7 +502,7 @@ fn wan_access_destinations(wa: &WanAccess) -> Vec<String> {
 }
 
 fn profile_dns(cfgs: &Configs, profile: &Profile) -> dns::ProfileDns {
-    dns::profile_dns(cfgs, &profile.outbound, &profile.dns_override)
+    dns::profile_dns(cfgs, &profile.outbound, &profile.dns)
 }
 
 /// Rewrite DNS forwarding (dnsmasq sections) for ALL profiles.
@@ -514,7 +514,7 @@ pub(crate) fn rewrite_all_dns_forwarding(cfgs: &mut Configs) -> Result<(), Error
         .iter()
         .filter_map(|section| {
             let uci_profile = section.get::<UciProfile>().ok()?;
-            let dns_override = dns::parse_dns_server_list(&uci_profile.dns_override);
+            let dns = dns_list::read_list(cfgs, &dns_list::profile_list(&uci_profile.interface));
             Some(Profile {
                 id: uci_profile.id(),
                 gateway_ip: {
@@ -535,7 +535,7 @@ pub(crate) fn rewrite_all_dns_forwarding(cfgs: &mut Configs) -> Result<(), Error
                 outbound: uci_profile.outbound.unwrap_or_else(|| "wan".into()),
                 lan_access: LanAccess::All, // Not used by rewrite_dns_forwarding
                 wan_access: WanAccess::All, // Not used by rewrite_dns_forwarding
-                dns_override,
+                dns,
                 dns_source: String::new(),
                 access_to_new_profiles: false,
                 owns_lan: false,
@@ -546,6 +546,27 @@ pub(crate) fn rewrite_all_dns_forwarding(cfgs: &mut Configs) -> Result<(), Error
     for profile in &profiles {
         rewrite_dns_forwarding(cfgs, profile)?;
         rewrite_dns_redirect(cfgs, profile)?;
+    }
+    relay_main_dnsmasq(cfgs)
+}
+
+/// Points the router's own dnsmasq at the system forwarder, which caches.
+fn relay_main_dnsmasq(cfgs: &mut Configs) -> Result<(), Error> {
+    let system = format!("127.0.0.1#{}", dns::FORWARDER_SYSTEM_PORT);
+    for section in &mut cfgs["dhcp"].sections {
+        if section.ty() != "dnsmasq" || section.name().is_some_and(|n| n.starts_with("dns_")) {
+            continue;
+        }
+        let Some(mut upstream) = section.get_typed::<DnsmasqUpstream>()? else {
+            continue;
+        };
+        if !upstream.server.contains(&system) {
+            upstream.server.push(system);
+        }
+        upstream.noresolv = Some("1".to_string());
+        upstream.cachesize = Some("0".to_string());
+        section.set(&upstream)?;
+        break;
     }
     Ok(())
 }
@@ -803,33 +824,25 @@ pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> R
         }
     }
 
-    let servers: Vec<String> = match profile_dns(cfgs, profile) {
-        dns::ProfileDns::Group { .. } => vec![format!(
-            "127.0.0.1#{}",
-            dns::smartdns_port_for_vlan(profile.id.vlan_tag)
-        )],
-        dns::ProfileDns::Vpn { servers, via } => servers
-            .into_iter()
-            .map(|ip| format!("{ip}@{via}"))
-            .collect(),
-        dns::ProfileDns::System => vec![format!("127.0.0.1#{}", dns::SMARTDNS_SYSTEM_PORT)],
-        dns::ProfileDns::Isp => vec![],
+    let dns = profile_dns(cfgs, profile);
+    let port = match dns {
+        dns::ProfileDns::Group { .. } => dns::forwarder_port_for_vlan(profile.id.vlan_tag),
+        dns::ProfileDns::System | dns::ProfileDns::Isp => dns::FORWARDER_SYSTEM_PORT,
     };
 
     // Every profile has its own instance: its addn-hosts file is where the
-    // names of devices it can reach are served. With no `server` list and
-    // `noresolv` unset it forwards to resolv.conf.auto like the main one.
-    let isp = servers.is_empty();
-    let noresolv = (!isp).then(|| "1".to_string());
-    // A custom or VPN resolver may answer with private addresses.
+    // names of devices it can reach are served. The instance relays to a
+    // forwarder, which caches.
+    let isp = dns == dns::ProfileDns::Isp;
+    // A forwarder's own servers may answer with private addresses.
     let filter_private = Some(if isp { "1" } else { "0" }.to_string());
-    let mut server = servers;
+    let mut server = vec![format!("127.0.0.1#{port}")];
     // Firefox's DoH canary: an NXDOMAIN here turns off its default-enabled
     // DNS-over-HTTPS on this network.
     server.push("/use-application-dns.net/".to_string());
     cfgs["dhcp"].append(
         &ProfileDnsmasq {
-            noresolv,
+            noresolv: Some("1".to_string()),
             server,
             // An unscoped instance serves every profile's DHCP pool.
             interface: vec![profile.id.interface.clone()],
@@ -844,7 +857,7 @@ pub(crate) fn rewrite_dns_forwarding(cfgs: &mut Configs, profile: &Profile) -> R
             rebind_localhost: isp.then(|| "1".to_string()),
             authoritative: Some("1".to_string()),
             domainneeded: Some("1".to_string()),
-            cachesize: Some("1000".to_string()),
+            cachesize: Some("0".to_string()),
             ednspacket_max: Some("1232".to_string()),
             localuse: Some("0".to_string()),
             leasefile: Some(dnsmasq_leasefile(&profile.id.interface)),
@@ -909,10 +922,7 @@ pub(crate) fn get_config(
         },
         lan_access: LanAccess::SameProfile,
         wan_access: WanAccess::None,
-        dns_override: uciprofile
-            .as_ref()
-            .map(|p| dns::parse_dns_server_list(&p.dns_override))
-            .unwrap_or_default(),
+        dns: dns_list::read_list(cfgs, &dns_list::profile_list(&id.interface)),
         dns_source: String::new(),
         access_to_new_profiles: false,
     };
@@ -1020,10 +1030,8 @@ pub async fn delete<C: CtrlContext>(
             }
             Ok(()) => {
                 if ctx.effectful() {
-                    // Regenerate SmartDNS config after UCI dump so the deleted
-                    // profile's group is removed.
-                    let smartdns_groups = dns::load_smartdns_groups(ctx.uci_root()).await?;
-                    dns::apply_smartdns_groups(smartdns_groups).await?;
+                    dns::apply_forwarders(dns::load_forwarder_groups(ctx.uci_root()).await?)
+                        .await?;
 
                     crate::published_ports::sync_v6_mac_bind_logged(ctx.uci_root()).await;
                     if let Err(e) = crate::lan_guard::sync_ra_allow(ctx.uci_root()).await {
@@ -1097,6 +1105,7 @@ fn delete_config(
     .collect();
     crate::permissions::revoke_on(&mut cfgs["dhcp"], &id.interface)?;
 
+    dns_list::remove_list(cfgs, &dns_list::profile_list(&id.interface));
     // Remove profile and its VPN server metadata from startwrt config
     let wg_interface_name = format!("wg_{}", id.interface);
     cfgs["startwrt"].sections.retain(|section| {
@@ -1364,7 +1373,6 @@ async fn reload_profile_services() {
     let _ =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/odhcpd").arg("restart"))
             .await;
-    dns::restart_smartdns().await;
     crate::published_ports::reload_firewall_logged().await;
     crate::devices::reload_dnsmasq_now().await;
     reapply_schedules_after_reload().await;
@@ -1566,10 +1574,8 @@ pub async fn set<C: CtrlContext>(
             }
             Ok(()) => {
                 if ctx.effectful() {
-                    // Regenerate SmartDNS config after UCI dump so it reflects
-                    // any dns_override changes on this profile.
-                    let smartdns_groups = dns::load_smartdns_groups(ctx.uci_root()).await?;
-                    dns::apply_smartdns_groups(smartdns_groups).await?;
+                    dns::apply_forwarders(dns::load_forwarder_groups(ctx.uci_root()).await?)
+                        .await?;
 
                     if admin_ip_changed {
                         crate::lan::restart_network_services(
@@ -1625,7 +1631,7 @@ pub async fn set<C: CtrlContext>(
                     if old.gateway_ip.is_some() && old.gateway_ip != Some(profile.gateway_ip) {
                         changes.push(format!("gateway: {}", profile.gateway_ip));
                     }
-                    if old.dns_override != dns::serialize_dns_server_list(&profile.dns_override) {
+                    if old.dns != profile.dns {
                         changes.push("DNS".to_string());
                     }
                 }
@@ -1688,6 +1694,16 @@ fn set_config<C: CtrlContext>(
             }
         }
     }
+    let dns = profile.dns.clone().checked()?;
+    let mut old_lists: BTreeMap<String, DnsList> = cfgs["startwrt"]
+        .sections
+        .iter()
+        .filter_map(|s| s.get::<UciProfile>().ok())
+        .map(|p| {
+            let list = dns_list::read_list(cfgs, &dns_list::profile_list(&p.interface));
+            (p.interface, list)
+        })
+        .collect();
     let mut old_state: Option<OldProfileState> = None;
     for section in &mut cfgs["startwrt"].sections {
         if let Some(mut existing_profile) = section.get_typed::<UciProfile>()? {
@@ -1705,15 +1721,15 @@ fn set_config<C: CtrlContext>(
                     outbound: existing_profile.outbound.clone(),
                     wan_access: existing_profile.wan_access.clone(),
                     access_to_new_profiles: existing_profile.access_to_new_profiles,
-                    dns_override: existing_profile.dns_override.clone(),
+                    dns: old_lists
+                        .remove(&existing_profile.interface)
+                        .unwrap_or_default(),
                     gateway_ip: None, // filled from network config below
                 });
                 existing_profile.access_to_new_profiles = grants_access_to_new_profiles(profile);
                 existing_profile.outbound = Some(profile.outbound.clone());
                 existing_profile.wan_access = Some(wan_access_type_str(&profile.wan_access));
                 existing_profile.wan_access_list = wan_access_destinations(&profile.wan_access);
-                existing_profile.dns_override =
-                    dns::serialize_dns_server_list(&profile.dns_override);
                 section.set(&existing_profile)?;
             }
         }
@@ -1734,11 +1750,16 @@ fn set_config<C: CtrlContext>(
             ),
         },
         wan_access: profile.wan_access.clone(),
-        dns_override: profile.dns_override.clone(),
+        dns,
         dns_source: String::new(),
         access_to_new_profiles: grants_access_to_new_profiles(profile),
         owns_lan: profile.owns_lan,
     };
+    dns_list::save_list(
+        cfgs,
+        &dns_list::profile_list(&profile.id.interface),
+        &profile.dns,
+    )?;
     persist_lan_access(
         cfgs,
         &profile.id,
@@ -1945,10 +1966,8 @@ pub async fn create<C: CtrlContext>(
             }
             Ok(()) => {
                 if ctx.effectful() {
-                    // Regenerate SmartDNS config after UCI dump so it reflects
-                    // any dns_override on the new profile.
-                    let smartdns_groups = dns::load_smartdns_groups(ctx.uci_root()).await?;
-                    dns::apply_smartdns_groups(smartdns_groups).await?;
+                    dns::apply_forwarders(dns::load_forwarder_groups(ctx.uci_root()).await?)
+                        .await?;
 
                     crate::dns_inject::ensure_hosts_file(&out.interface).await;
                     crate::gateway_guard::sync_logged(ctx.uci_root()).await;
@@ -1976,6 +1995,7 @@ fn create_config(
     pre_allocated_interface: Option<String>,
 ) -> Result<ProfileId, Error> {
     crate::vpn_client::guard_outbound_available(cfgs, &profile.outbound)?;
+    let dns = profile.dns.clone().checked()?;
     let ipv6 = is_ipv6_enabled(cfgs) && outbound_supports_ipv6(cfgs, &profile.outbound);
     let interface = if profile.owns_lan {
         if Lookup::parse(ctx.clone(), cfgs)?.lan_owner.is_some() {
@@ -2151,7 +2171,6 @@ fn create_config(
             lan_access_list: Vec::new(),
             wan_access: Some(wan_access_type_str(&profile.wan_access)),
             wan_access_list: wan_access_destinations(&profile.wan_access),
-            dns_override: dns::serialize_dns_server_list(&profile.dns_override),
             wan_schedule: Vec::new(),
         },
         Some(&interface),
@@ -2175,11 +2194,16 @@ fn create_config(
             ),
         },
         wan_access: profile.wan_access.clone(),
-        dns_override: profile.dns_override.clone(),
+        dns,
         dns_source: String::new(),
         access_to_new_profiles: grants_access_to_new_profiles(profile),
         owns_lan: profile.owns_lan,
     };
+    dns_list::save_list(
+        cfgs,
+        &dns_list::profile_list(&profile.id.interface),
+        &profile.dns,
+    )?;
     persist_lan_access(
         cfgs,
         &profile.id,
@@ -2300,7 +2324,7 @@ fn rewrite_firewall(
 
     // DNS hijacking: redirect all port 53 traffic to the profile's gateway,
     // where per-profile dnsmasq handles .lan locally and forwards the rest
-    // via SmartDNS (for custom/system DNS) or directly (for VPN DNS).
+    // via startwrt-dnsfwd (for custom/system DNS) or directly (for VPN DNS).
     reconcile_dns_redirect(cfgs, profile, this_zone_name.clone())?;
 
     let mut forwardings = Vec::new();
@@ -3355,7 +3379,6 @@ fn default_admin_profile() -> UciProfile {
         lan_access_list: Vec::new(),
         wan_access: Some("all".into()),
         wan_access_list: Vec::new(),
-        dns_override: Vec::new(),
         wan_schedule: Vec::new(),
     }
 }
@@ -3760,7 +3783,7 @@ pub async fn edit<C: CtrlContext>(ctx: C, args: EditArgs) -> Result<ProfileId, E
             outbound: "wan".to_string(),
             lan_access: LanAccess::All,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: true,
             owns_lan: list(ctx.clone()).await?.is_empty(),
@@ -4836,7 +4859,7 @@ config wifi-vlan
             outbound: "wan".into(),
             lan_access,
             wan_access,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -5642,7 +5665,7 @@ config dhcp 'lan'
             outbound: "wan".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -5727,7 +5750,7 @@ config dhcp 'lan'
             outbound: "wan".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan,
@@ -5784,7 +5807,7 @@ config dhcp 'lan'
             outbound: "wan".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::Whitelist(vec!["1.1.1.1/32".into(), "8.8.8.8/32".into()]),
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -5862,7 +5885,7 @@ config dhcp 'lan'
             outbound: "wan".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::Blacklist(vec!["10.0.0.0/8".into()]),
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -5940,7 +5963,7 @@ config dhcp 'lan'
             outbound: "wan".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::Whitelist(vec!["1.1.1.1/32".into(), "8.8.8.8/32".into()]),
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -6004,7 +6027,7 @@ config dhcp 'lan'
             outbound: "wg_test".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -6125,7 +6148,7 @@ config dhcp 'lan'
             outbound: "wan".into(),
             lan_access: LanAccess::All,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: true,
             owns_lan: true,
@@ -6171,7 +6194,7 @@ config dhcp 'lan'
             outbound: "wg_test".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -6275,7 +6298,7 @@ config dhcp 'lan'
             outbound: "wg_test".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -6337,7 +6360,7 @@ config dhcp 'lan'
             outbound: "wan".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -6384,7 +6407,7 @@ config dhcp 'lan'
             outbound: "wg_test".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -6411,7 +6434,7 @@ config dhcp 'lan'
             outbound: "wan".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -6476,7 +6499,7 @@ config dhcp 'lan'
             outbound: "wg_test".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -6528,7 +6551,7 @@ config dhcp 'lan'
             outbound: "wg_test".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -6553,7 +6576,7 @@ config dhcp 'lan'
             outbound: "wan".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -6601,7 +6624,7 @@ config dhcp 'lan'
             outbound: "wg_test".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -6668,7 +6691,7 @@ config dhcp 'lan'
             outbound: "wg_test".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -6716,7 +6739,7 @@ config dhcp 'lan'
             outbound: "wg_v6".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -6868,7 +6891,7 @@ config rule 'pxr_existing'
             outbound: "wg_v6".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -7070,10 +7093,7 @@ config route 'pxr_gone_x'
             outbound: "wan".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: vec![DnsServer {
-                address: "1.1.1.1".into(),
-                ssl: false,
-            }],
+            dns: dns_list::plain_list(&["1.1.1.1".parse().unwrap()]),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -7121,16 +7141,7 @@ config route 'pxr_gone_x'
             outbound: "wan".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: vec![
-                DnsServer {
-                    address: "1.1.1.1".into(),
-                    ssl: false,
-                },
-                DnsServer {
-                    address: "8.8.8.8".into(),
-                    ssl: false,
-                },
-            ],
+            dns: dns_list::plain_list(&["1.1.1.1".parse().unwrap(), "8.8.8.8".parse().unwrap()]),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -7161,18 +7172,9 @@ config route 'pxr_gone_x'
         .unwrap();
 
         assert_eq!(
-            got.dns_override,
-            vec![
-                DnsServer {
-                    address: "1.1.1.1".into(),
-                    ssl: false
-                },
-                DnsServer {
-                    address: "8.8.8.8".into(),
-                    ssl: false
-                },
-            ],
-            "dns_override should round-trip through UCI"
+            got.dns,
+            dns_list::plain_list(&["1.1.1.1".parse().unwrap(), "8.8.8.8".parse().unwrap()]),
+            "the profile's list should round-trip through UCI"
         );
     }
 
@@ -7201,7 +7203,7 @@ config route 'pxr_gone_x'
             outbound: "wan".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -7220,7 +7222,7 @@ config route 'pxr_gone_x'
             .count();
         assert_eq!(
             redirect_count, 0,
-            "empty dns_override should not create any redirect sections"
+            "a profile without servers should not create any redirect sections"
         );
     }
 
@@ -7461,9 +7463,8 @@ config wifi-iface 'default_radio0'
     }
 
     #[tokio::test]
-    async fn test_collect_smartdns_groups_with_profile_dns() {
+    async fn test_collect_forwarder_groups_with_profile_dns() {
         let dir = tempfile::tempdir().unwrap();
-        // Create startwrt config with a profile that has dns_override
         std::fs::write(
             dir.path().join("startwrt"),
             "\
@@ -7476,32 +7477,47 @@ config profile guest
 \toption fullname 'Guest'
 \toption interface 'guest'
 \toption vlan_tag '101'
-\tlist dns_override '{\"address\":\"1.1.1.1\",\"ssl\":false}'
-\tlist dns_override '{\"address\":\"8.8.8.8\",\"ssl\":true}'
 
-config system_dns system_dns
-\tlist servers '{\"address\":\"9.9.9.9\",\"ssl\":false}'
+config dns_list profile_guest
+\toption enabled '1'
+
+config dns_server
+\toption list 'profile_guest'
+\toption transport 'plain'
+\toption address '1.1.1.1'
+
+config dns_server
+\toption list 'profile_guest'
+\toption transport 'https'
+\toption address '8.8.8.8'
+
+config dns_list wan
+\toption enabled '1'
+
+config dns_server
+\toption list 'wan'
+\toption transport 'plain'
+\toption address '9.9.9.9'
 ",
         )
         .unwrap();
 
         let arena = Arena::new();
         let cfgs = parse_all(dir.path(), &arena, &["startwrt"]).await.unwrap();
-        let groups = dns::collect_smartdns_groups(&cfgs);
+        let groups = dns::collect_forwarder_groups(&cfgs);
 
         // Should have both system and profile groups
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].name, "system");
-        assert_eq!(groups[0].port, dns::SMARTDNS_SYSTEM_PORT);
+        assert_eq!(groups[0].port, dns::FORWARDER_SYSTEM_PORT);
         assert_eq!(groups[1].name, "profile_guest");
-        assert_eq!(groups[1].port, dns::smartdns_port_for_vlan(101));
+        assert_eq!(groups[1].port, dns::forwarder_port_for_vlan(101));
         assert_eq!(groups[1].servers.len(), 2);
     }
 
     #[tokio::test]
-    async fn test_collect_smartdns_groups_no_profile_dns() {
+    async fn test_collect_forwarder_groups_asks_the_isp_without_a_wan_list() {
         let dir = tempfile::tempdir().unwrap();
-        // Profile without dns_override should not produce a SmartDNS group
         std::fs::write(
             dir.path().join("startwrt"),
             "\
@@ -7515,9 +7531,12 @@ config profile lan
 
         let arena = Arena::new();
         let cfgs = parse_all(dir.path(), &arena, &["startwrt"]).await.unwrap();
-        let groups = dns::collect_smartdns_groups(&cfgs);
+        let groups = dns::collect_forwarder_groups(&cfgs);
 
-        assert!(groups.is_empty(), "No groups when no system or profile DNS");
+        assert_eq!(groups.len(), 1, "only the system forwarder");
+        assert_eq!(groups[0].name, "system");
+        assert!(groups[0].servers.is_empty());
+        assert!(groups[0].isp_fallback);
     }
 
     #[tokio::test]
@@ -7536,8 +7555,13 @@ config profile guest
 \toption interface 'guest'
 \toption vlan_tag '101'
 
-config system_dns system_dns
-\tlist servers '{\"address\":\"1.1.1.1\",\"ssl\":false}'
+config dns_list wan
+\toption enabled '1'
+
+config dns_server
+\toption list 'wan'
+\toption transport 'plain'
+\toption address '1.1.1.1'
 ",
         )
         .unwrap();
@@ -7606,7 +7630,7 @@ config zone
         .unwrap();
         rewrite_all_dns_forwarding(&mut cfgs).unwrap();
 
-        // Both profiles should get per-profile dnsmasq sections pointing to SmartDNS
+        // Both profiles should get per-profile dnsmasq sections pointing to the forwarder
         let dns_lan = cfgs["dhcp"]
             .sections
             .iter()
@@ -7635,7 +7659,7 @@ config zone
         );
         assert_eq!(section.authoritative.as_deref(), Some("1"));
         assert_eq!(section.localise_queries.as_deref(), Some("1"));
-        assert_eq!(section.cachesize.as_deref(), Some("1000"));
+        assert_eq!(section.cachesize.as_deref(), Some("0"));
         assert_eq!(
             (
                 section.rebind_protection.as_deref(),
@@ -7645,6 +7669,22 @@ config zone
             (Some("0"), None, Some("0")),
             "a custom resolver may answer with private addresses"
         );
+
+        // The router's own instance relays to the system forwarder, once.
+        rewrite_all_dns_forwarding(&mut cfgs).unwrap();
+        let main = cfgs["dhcp"]
+            .sections
+            .iter()
+            .find(|s| s.ty() == "dnsmasq" && s.name().is_none())
+            .unwrap()
+            .get::<DnsmasqUpstream>()
+            .unwrap();
+        assert_eq!(
+            main.server,
+            vec![format!("127.0.0.1#{}", dns::FORWARDER_SYSTEM_PORT)]
+        );
+        assert_eq!(main.noresolv.as_deref(), Some("1"));
+        assert_eq!(main.cachesize.as_deref(), Some("0"));
     }
 
     /// Write the ISP-mode base fixture: no system DNS, no overrides.
@@ -7729,13 +7769,13 @@ config zone
             assert_eq!(section.localise_queries.as_deref(), Some("1"));
             assert_eq!(
                 section.server,
-                vec!["/use-application-dns.net/".to_string()],
-                "ISP mode: no upstream override, only the Firefox DoH canary"
+                vec![
+                    format!("127.0.0.1#{}", dns::FORWARDER_SYSTEM_PORT),
+                    "/use-application-dns.net/".to_string()
+                ],
+                "ISP mode relays to the system forwarder"
             );
-            assert_eq!(
-                section.noresolv, None,
-                "falls back to resolv.conf.auto like the main instance"
-            );
+            assert_eq!(section.noresolv.as_deref(), Some("1"));
             assert_eq!(
                 (
                     section.authoritative.as_deref(),
@@ -7751,7 +7791,7 @@ config zone
                     Some("1"),
                     Some("1"),
                     Some("1"),
-                    Some("1000"),
+                    Some("0"),
                     Some("1232"),
                     Some("1"),
                     Some("1"),
@@ -7905,7 +7945,7 @@ config dhcp 'guest'
             outbound: "wg_v6".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -8027,7 +8067,7 @@ config dhcp 'guest'
             outbound: "wg_v6".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -8094,7 +8134,7 @@ config dhcp 'guest'
             outbound: "wan".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -8135,7 +8175,7 @@ config dhcp 'guest'
             outbound: "wg_v4".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -8229,7 +8269,7 @@ config dhcp 'guest'
             outbound: "wg_v6".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -8321,7 +8361,7 @@ config dhcp 'guest'
             outbound: "wg_v6".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -8390,7 +8430,7 @@ config dhcp 'guest'
             outbound: "wg_v6".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -8505,7 +8545,7 @@ config dhcp 'guest'
             outbound: "wg0".into(),
             lan_access: LanAccess::All,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: true,
             owns_lan: true,
@@ -8522,7 +8562,7 @@ config dhcp 'guest'
             outbound: "wg0".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -8569,7 +8609,7 @@ config dhcp 'guest'
             outbound: "wan".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -8741,7 +8781,7 @@ config dhcp 'guest'
             outbound: "wan".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -8857,7 +8897,7 @@ config dhcp 'guest'
             outbound: "wan".into(),
             lan_access: LanAccess::All,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -8874,7 +8914,7 @@ config dhcp 'guest'
             outbound: "wan".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -8936,7 +8976,7 @@ config dhcp 'guest'
             outbound: "wan".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -8961,7 +9001,7 @@ config dhcp 'guest'
             outbound: "wan".into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override: Vec::new(),
+            dns: crate::dns_list::DnsList::default(),
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -9344,7 +9384,7 @@ config dhcp 'guest'
         assert!(reserved.contains("guest"));
     }
 
-    fn guest_via(outbound: &str, dns_override: Vec<dns::DnsServer>) -> Profile<ProfileIdOpt> {
+    fn guest_via(outbound: &str, dns: DnsList) -> Profile<ProfileIdOpt> {
         Profile {
             id: ProfileIdOpt {
                 fullname: Some("Guest".into()),
@@ -9355,7 +9395,7 @@ config dhcp 'guest'
             outbound: outbound.into(),
             lan_access: LanAccess::SameProfile,
             wan_access: WanAccess::All,
-            dns_override,
+            dns,
             dns_source: String::new(),
             access_to_new_profiles: false,
             owns_lan: false,
@@ -9368,11 +9408,8 @@ config dhcp 'guest'
         std::fs::write(dir.join(config), contents).unwrap();
     }
 
-    fn plain(address: &str) -> dns::DnsServer {
-        dns::DnsServer {
-            address: address.into(),
-            ssl: false,
-        }
+    fn plain(address: &str) -> DnsList {
+        dns_list::plain_list(&[address.parse().unwrap()])
     }
 
     fn guest_dnsmasq_servers(cfgs: &Configs) -> Option<Vec<String>> {
@@ -9390,14 +9427,14 @@ config dhcp 'guest'
         })
     }
 
-    fn guest_group(cfgs: &Configs) -> Option<dns::SmartDnsGroup> {
-        dns::collect_smartdns_groups(cfgs)
+    fn guest_group(cfgs: &Configs) -> Option<dns::ForwarderGroup> {
+        dns::collect_forwarder_groups(cfgs)
             .into_iter()
             .find(|g| g.name == "profile_guest")
     }
 
     #[tokio::test]
-    async fn test_vpn_profile_without_any_dns_uses_fallback_through_tunnel() {
+    async fn test_vpn_without_servers_uses_cloudflare_dot_through_tunnel() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = TestContext(dir.path().to_path_buf());
         setup_configs_with_ipv6_vpn(dir.path());
@@ -9410,32 +9447,50 @@ config dhcp 'guest'
         )
         .await
         .unwrap();
-        set_config(ctx.clone(), &mut cfgs, &guest_via("wg_v4", Vec::new())).unwrap();
+        set_config(
+            ctx.clone(),
+            &mut cfgs,
+            &guest_via("wg_v4", DnsList::default()),
+        )
+        .unwrap();
 
         assert!(guest_redirected(&cfgs));
         let servers = guest_dnsmasq_servers(&cfgs).expect("per-profile dnsmasq");
-        assert!(servers.contains(&format!("127.0.0.1#{}", dns::smartdns_port_for_vlan(101))));
-        let group = guest_group(&cfgs).expect("profile SmartDNS group");
+        assert!(servers.contains(&format!("127.0.0.1#{}", dns::forwarder_port_for_vlan(101))));
+        let group = guest_group(&cfgs).expect("profile forwarder");
         assert_eq!(group.interface.as_deref(), Some("wg_v4"));
-        assert_eq!(group.servers, dns::fallback_dns_servers());
-        let guest = get_config(ctx, &cfgs, guest_via("wg_v4", Vec::new()).id).unwrap();
-        assert_eq!(guest.dns_source, "fallback");
+        assert_eq!(group.servers, dns_list::tunnel_default(true).servers);
+        let guest = get_config(ctx, &cfgs, guest_via("wg_v4", DnsList::default()).id).unwrap();
+        assert_eq!(guest.dns_source, "vpn");
     }
 
     #[tokio::test]
-    async fn test_vpn_profile_uses_vpn_dns_through_interface() {
+    async fn test_ipv6_only_tunnel_defaults_to_cloudflare_ipv6() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_configs_with_ipv6_vpn(dir.path());
+        append(
+            dir.path(),
+            "network",
+            "\nconfig interface 'wg_six'\n\toption proto 'wireguard'\n\toption private_key 'key'\n\tlist addresses 'fd00:6::2/128'\n",
+        );
+        let arena = Arena::new();
+        let cfgs = parse_all(dir.path(), &arena, &["startwrt", "network"])
+            .await
+            .unwrap();
+        let dns::ProfileDns::Group { servers, .. } =
+            dns::profile_dns(&cfgs, "wg_six", &DnsList::default())
+        else {
+            panic!("a VPN-routed profile forwards through the tunnel");
+        };
+        assert_eq!(servers, dns_list::tunnel_default(false).servers);
+        assert_eq!(servers[0].address.to_string(), "2606:4700:4700::1111");
+    }
+
+    #[tokio::test]
+    async fn test_vpn_profile_uses_vpn_dns_through_tunnel() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = TestContext(dir.path().to_path_buf());
         setup_configs_with_ipv6_vpn(dir.path());
-        let network = std::fs::read_to_string(dir.path().join("network")).unwrap();
-        std::fs::write(
-            dir.path().join("network"),
-            network.replace(
-                "\tlist addresses '10.3.0.2/32'\n",
-                "\tlist addresses '10.3.0.2/32'\n\tlist dns '10.3.0.1'\n",
-            ),
-        )
-        .unwrap();
 
         let arena = Arena::new();
         let mut cfgs = parse_all(
@@ -9445,13 +9500,21 @@ config dhcp 'guest'
         )
         .await
         .unwrap();
-        set_config(ctx.clone(), &mut cfgs, &guest_via("wg_v4", Vec::new())).unwrap();
+        dns_list::write_list(&mut cfgs, &dns_list::vpn_list("wg_v4"), &plain("10.3.0.1")).unwrap();
+        set_config(
+            ctx.clone(),
+            &mut cfgs,
+            &guest_via("wg_v4", DnsList::default()),
+        )
+        .unwrap();
 
         let servers = guest_dnsmasq_servers(&cfgs).expect("per-profile dnsmasq");
-        assert!(servers.contains(&"10.3.0.1@wg_v4".to_string()));
+        assert!(servers.contains(&format!("127.0.0.1#{}", dns::forwarder_port_for_vlan(101))));
         assert!(guest_redirected(&cfgs));
-        assert!(guest_group(&cfgs).is_none());
-        let guest = get_config(ctx, &cfgs, guest_via("wg_v4", Vec::new()).id).unwrap();
+        let group = guest_group(&cfgs).expect("profile forwarder");
+        assert_eq!(group.interface.as_deref(), Some("wg_v4"));
+        assert_eq!(group.servers, plain("10.3.0.1").servers);
+        let guest = get_config(ctx, &cfgs, guest_via("wg_v4", DnsList::default()).id).unwrap();
         assert_eq!(guest.dns_source, "vpn");
     }
 
@@ -9469,14 +9532,14 @@ config dhcp 'guest'
         )
         .await
         .unwrap();
-        let profile = guest_via("wg_v4", vec![plain("1.1.1.1")]);
+        let profile = guest_via("wg_v4", plain("1.1.1.1"));
         set_config(ctx.clone(), &mut cfgs, &profile).unwrap();
 
         let servers = guest_dnsmasq_servers(&cfgs).expect("per-profile dnsmasq");
-        assert!(servers.contains(&format!("127.0.0.1#{}", dns::smartdns_port_for_vlan(101))));
-        let group = guest_group(&cfgs).expect("profile SmartDNS group");
+        assert!(servers.contains(&format!("127.0.0.1#{}", dns::forwarder_port_for_vlan(101))));
+        let group = guest_group(&cfgs).expect("profile forwarder");
         assert_eq!(group.interface.as_deref(), Some("wg_v4"));
-        assert_eq!(group.servers, vec![plain("1.1.1.1")]);
+        assert_eq!(group.servers, plain("1.1.1.1").servers);
     }
 
     #[tokio::test]
@@ -9493,21 +9556,16 @@ config dhcp 'guest'
         )
         .await
         .unwrap();
-        set_config(ctx, &mut cfgs, &guest_via("wan", vec![plain("1.1.1.1")])).unwrap();
+        set_config(ctx, &mut cfgs, &guest_via("wan", plain("1.1.1.1"))).unwrap();
 
         assert_eq!(guest_group(&cfgs).expect("profile group").interface, None);
     }
 
     #[tokio::test]
-    async fn test_heal_dns_forwarding_repairs_saved_vpn_system_fallback() {
+    async fn test_heal_dns_forwarding_repairs_saved_vpn_forwarding() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = TestContext(dir.path().to_path_buf());
         setup_configs_with_ipv6_vpn(dir.path());
-        append(
-            dir.path(),
-            "startwrt",
-            "\nconfig system_dns system_dns\n\tlist servers '{\"address\":\"9.9.9.9\",\"ssl\":true}'\n",
-        );
 
         {
             let arena = Arena::new();
@@ -9518,7 +9576,12 @@ config dhcp 'guest'
             )
             .await
             .unwrap();
-            set_config(ctx.clone(), &mut cfgs, &guest_via("wg_v4", Vec::new())).unwrap();
+            set_config(
+                ctx.clone(),
+                &mut cfgs,
+                &guest_via("wg_v4", DnsList::default()),
+            )
+            .unwrap();
             cfgs["dhcp"]
                 .sections
                 .retain(|s| s.name().as_deref() != Some("dns_guest"));
@@ -9544,7 +9607,7 @@ config dhcp 'guest'
         .unwrap();
         assert!(guest_redirected(&cfgs));
         assert!(guest_dnsmasq_servers(&cfgs)
-            .expect("startup installs the tunnel-bound system fallback")
+            .expect("startup installs the tunnel-bound forwarder")
             .contains(&"127.0.0.1#5401".to_string()));
         assert_eq!(
             guest_group(&cfgs).unwrap().interface.as_deref(),
@@ -9577,7 +9640,7 @@ config dhcp 'guest'
         append(
             dir.path(),
             "startwrt",
-            "\nconfig system_dns system_dns\n\tlist servers '{\"address\":\"9.9.9.9\",\"ssl\":true}'\n",
+            "\nconfig dns_list wan\n\toption enabled '1'\n\nconfig dns_server\n\toption list 'wan'\n\toption transport 'https'\n\toption address '9.9.9.9'\n",
         );
         {
             let arena = Arena::new();
@@ -9588,7 +9651,12 @@ config dhcp 'guest'
             )
             .await
             .unwrap();
-            set_config(ctx.clone(), &mut cfgs, &guest_via("wg_v4", Vec::new())).unwrap();
+            set_config(
+                ctx.clone(),
+                &mut cfgs,
+                &guest_via("wg_v4", DnsList::default()),
+            )
+            .unwrap();
             dump_all(ctx.uci_root(), cfgs).await.unwrap();
         }
         heal_dns_forwarding(ctx.clone()).await.unwrap();
@@ -9605,14 +9673,14 @@ config dhcp 'guest'
     }
 
     #[tokio::test]
-    async fn test_vpn_profile_without_vpn_dns_uses_system_dns_through_tunnel() {
+    async fn test_vpn_profile_ignores_system_dns() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = TestContext(dir.path().to_path_buf());
         setup_configs_with_ipv6_vpn(dir.path());
         append(
             dir.path(),
             "startwrt",
-            "\nconfig system_dns system_dns\n\tlist servers '{\"address\":\"9.9.9.9\",\"ssl\":true}'\n",
+            "\nconfig dns_list wan\n\toption enabled '1'\n\nconfig dns_server\n\toption list 'wan'\n\toption transport 'https'\n\toption address '9.9.9.9'\n",
         );
 
         let arena = Arena::new();
@@ -9623,24 +9691,23 @@ config dhcp 'guest'
         )
         .await
         .unwrap();
-        set_config(ctx.clone(), &mut cfgs, &guest_via("wg_v4", Vec::new())).unwrap();
+        set_config(
+            ctx.clone(),
+            &mut cfgs,
+            &guest_via("wg_v4", DnsList::default()),
+        )
+        .unwrap();
 
         // The redirect is installed, so the instance must have an upstream.
         assert!(guest_redirected(&cfgs));
         let servers = guest_dnsmasq_servers(&cfgs).expect("per-profile dnsmasq");
-        assert!(servers.contains(&format!("127.0.0.1#{}", dns::smartdns_port_for_vlan(101))));
-        assert!(!servers.contains(&format!("127.0.0.1#{}", dns::SMARTDNS_SYSTEM_PORT)));
-        let group = guest_group(&cfgs).expect("profile SmartDNS group");
+        assert!(servers.contains(&format!("127.0.0.1#{}", dns::forwarder_port_for_vlan(101))));
+        assert!(!servers.contains(&format!("127.0.0.1#{}", dns::FORWARDER_SYSTEM_PORT)));
+        let group = guest_group(&cfgs).expect("profile forwarder");
         assert_eq!(group.interface.as_deref(), Some("wg_v4"));
-        assert_eq!(
-            group.servers,
-            vec![dns::DnsServer {
-                address: "9.9.9.9".into(),
-                ssl: true
-            }]
-        );
-        let guest = get_config(ctx, &cfgs, guest_via("wg_v4", Vec::new()).id).unwrap();
-        assert_eq!(guest.dns_source, "system");
+        assert_eq!(group.servers, dns_list::tunnel_default(true).servers);
+        let guest = get_config(ctx, &cfgs, guest_via("wg_v4", DnsList::default()).id).unwrap();
+        assert_eq!(guest.dns_source, "vpn");
     }
 
     const LUCI_IOT_ZONE: &str = "

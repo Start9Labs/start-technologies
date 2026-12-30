@@ -21,7 +21,7 @@ StartWRT can be installed as a package on a router already running stock upstrea
     ssh root@192.168.1.1 'apk add --allow-untrusted /tmp/startwrt.apk'
     ```
 
-    `-O` makes `scp` use the protocol OpenWrt's SSH server supports. Dependencies (SmartDNS, WireGuard, and others) are installed automatically from your router's normal OpenWrt package feeds, so the router needs internet access during the install. `--allow-untrusted` is required because the package is not signed by a key your router already trusts.
+    `-O` makes `scp` use the protocol OpenWrt's SSH server supports. Dependencies (WireGuard and others) are installed automatically from your router's normal OpenWrt package feeds, so the router needs internet access during the install. `--allow-untrusted` is required because the package is not signed by a key your router already trusts.
 
 1.  The install moves LuCI behind StartWRT (so StartWRT can answer on port 80) and starts StartWRT in **guest mode**: it is not managing anything yet. LuCI keeps serving at the router's usual address — `http://192.168.1.1` or `http://openwrt.lan` on a default setup — exactly as before.
 
@@ -84,13 +84,14 @@ After you confirm, StartWRT also:
 
 - **Serves LAN DNS and DHCP** from a new dnsmasq instance, `dns_lan`, that it rebuilds at every boot. On the first adopt, if the LAN address stays the same, it seeds `dns_lan` with compatible IPv4 leases from the old LAN instance when its lease file is available. Settings on your existing dnsmasq instance, such as upstream servers, rebind exceptions and drop-in files like ad blockers, stop applying to LAN devices. Firefox's built-in DNS over HTTPS is switched off on the LAN.
 - **Adds its firewall rules.** DHCP servers and IPv6 router advertisements from other LAN devices are blocked; a device can be allowed to advertise on its page. Connections that arrive through a port forward are accepted before your forward rules, and their replies, like those to IPv6 connections from outside the LAN, leave through the WAN when a profile routes through a VPN. Traffic for hostnames StartWRT routes is delivered to StartWRT. DNS over TCP to the router, and DNS update requests, go through StartWRT. Devices and inbound VPN clients are refused at IPv4 profile gateways and enabled inbound VPN gateways other than their own. The router's mDNS stays off the WAN.
+- **Sends the router's own DNS lookups through its DNS forwarder.** The router's first dnsmasq instance forwards to the forwarder, with its own cache off and its resolv file ignored.
 - **Sets Remote Access to Never**, or to the setting a removed install left behind. Never closes SSH sessions to the router's WAN address.
 - **Serves LuCI over HTTPS only**; `http://` addresses redirect.
 - **Answers port-mapping requests** (PCP, NAT-PMP and UPnP) from LAN devices, refusing each device until you allow automatic port forwarding on its page.
 - **May change Wi-Fi channels.** A radio on a channel it may not transmit on under its country moves to automatic channel selection, and one on an automatic channel with a width only radar channels reach is narrowed to 80 MHz.
 - **Bridges USB Ethernet adapters and tethered phones** into the LAN when they are plugged in.
 - **Recognises devices** by recording each DHCP client's fingerprint and keeping LAN devices' IPv6 addresses for 60 days.
-- **Runs its own services**: the stock SmartDNS service is stopped and disabled in favour of StartWRT's; avahi-daemon (mDNS, with dbus) is enabled and started to learn device names, and nlbwmon to count each device's bandwidth; and cron is started at every boot for StartWRT's schedules.
+- **Runs its own services**: avahi-daemon (mDNS, with dbus) is enabled and started to learn device names, and nlbwmon to count each device's bandwidth; and cron is started at every boot for StartWRT's schedules.
 
 StartWRT re-applies these at every boot, so a later change to the same setting in LuCI is undone.
 
@@ -117,13 +118,12 @@ The preview lists any new unrestricted LAN-to-WAN forwarding. StartWRT adds one 
 
 The first adopt also asks before overriding settings of your own:
 
-| Your setting                                                                                                                            | If you confirm                                                                                   |
-| --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Router advertisement or DHCPv6 options on the LAN (`ra`, `dhcpv6`, `ra_management`) set to something other than the router serving them | They are set to `ra server`, `dhcpv6 server` and `ra_management 1`.                              |
-| A DHCP reservation name that is not a hostname, such as `nas.home`                                                                      | The name is cleared; the device keeps its reserved address but no longer resolves by that name.  |
-| A DHCP event script (`dhcpscript`) on dnsmasq                                                                                           | Your script is removed; StartWRT installs its own there.                                         |
-| A forward rule that blocks forwarded traffic                                                                                            | The rule stays, but no longer applies to connections that arrive through a port forward.         |
-| A SmartDNS configuration of your own at `/etc/smartdns/smartdns.conf`                                                                   | StartWRT writes its own there. Yours is saved with the snapshot and put back when you uninstall. |
+| Your setting                                                                                                                            | If you confirm                                                                                  |
+| --------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Router advertisement or DHCPv6 options on the LAN (`ra`, `dhcpv6`, `ra_management`) set to something other than the router serving them | They are set to `ra server`, `dhcpv6 server` and `ra_management 1`.                             |
+| A DHCP reservation name that is not a hostname, such as `nas.home`                                                                      | The name is cleared; the device keeps its reserved address but no longer resolves by that name. |
+| A DHCP event script (`dhcpscript`) on dnsmasq                                                                                           | Your script is removed; StartWRT installs its own there.                                        |
+| A forward rule that blocks forwarded traffic                                                                                            | The rule stays, but no longer applies to connections that arrive through a port forward.        |
 
 ## Ethernet ports
 
@@ -171,7 +171,7 @@ Your settings are picked up as-is.
 apk del startwrt
 ```
 
-This stops StartWRT and puts LuCI back on its own ports. DNS goes back to the stock services: StartWRT's SmartDNS service stops, the stock one is re-enabled, a SmartDNS configuration of your own that adoption replaced is put back, and on an adopted router each profile's dnsmasq instance returns to the router's upstream DNS servers. StartWRT's firewall rules and scheduled tasks go with the package, along with any dependency that nothing else on the router needs and the settings it brought with it. Removing a package that was never confirmed (still in guest mode) leaves the router as it was before the install. After adoption, the other configuration changes it made are left in place, along with StartWRT's data in `/etc/startwrt/` (the snapshot in `stock-config/` among it), its bandwidth history, and its certificates and keys, so installing the package again keeps the router's identity and the Root CA your devices trust. That install starts in guest mode: StartWRT asks before taking the router over again.
+This stops StartWRT and puts LuCI back on its own ports. DNS goes back to the stock services: StartWRT's DNS forwarder stops, and on an adopted router each profile's dnsmasq instance returns to the router's upstream DNS servers, and the router's first dnsmasq instance gets back the upstream servers and cache that it had before adoption. A SmartDNS configuration of your own that an earlier release replaced is put back. StartWRT's firewall rules and scheduled tasks go with the package, along with any dependency that nothing else on the router needs and the settings it brought with it. Removing a package that was never confirmed (still in guest mode) leaves the router as it was before the install. After adoption, the other configuration changes it made are left in place, along with StartWRT's data in `/etc/startwrt/` (the snapshot in `stock-config/` among it), its bandwidth history, and its certificates and keys, so installing the package again keeps the router's identity and the Root CA your devices trust. That install starts in guest mode: StartWRT asks before taking the router over again.
 
 To return an adopted router to the configuration it had when you confirmed, restore the snapshot after `apk del startwrt` has finished. The manifest records which files existed beforehand, so anything StartWRT created is removed rather than left behind, and the last lines delete the `/etc/sysupgrade.conf` lines the install added, StartWRT's data and bandwidth history, its certificates and keys, and the directories the install created for them:
 

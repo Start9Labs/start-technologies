@@ -10,7 +10,7 @@ Route your network's Internet traffic through one or more WireGuard VPN provider
    - **Label** — A descriptive name of up to 12 characters (e.g. "Mullvad SE", "Proton US").
    - **Config File** — Upload a WireGuard `.conf` file from your VPN provider — drop it into the dialog or click to browse. Most providers (Mullvad, ProtonVPN, IVPN, etc.) offer WireGuard config file downloads from their account dashboard.
    - **Connects via** — How this VPN reaches its own VPN server. The dropdown lists **Internet** along with your existing VPNs. Select **Internet** to connect over your WAN, or select another VPN to carry this one's tunnel, so traffic passes through that VPN first for additional privacy.
-   - **DNS Servers** — Optional. Replaces the DNS servers in the config file's `DNS =` line. See [DNS](#dns).
+   - **DNS** — The DNS servers of the profiles that route through this VPN and inherit their DNS. The config file's `DNS =` line fills the list. See [DNS](#dns).
 
 1. Click "Add VPN".
 
@@ -37,7 +37,7 @@ Neither provider holds both halves. To link you to your destination they would h
 
 A VPN can connect through another only when the tunnel of the VPN that it connects via can carry it: that VPN has an address of the same family (IPv4 or IPv6) and its `AllowedIPs` include this VPN's server address.
 
-If a VPN's config names its server by hostname, the router looks the hostname up through the tunnel of the VPN it connects via, so the lookup never leaves through your WAN. It asks those of the DNS servers that profiles routed through that VPN use (see [DNS](#dns)) that the VPN's tunnel can carry, in plain DNS even when they are set to DNS-over-HTTPS. It uses the server's IPv4 address when that VPN can carry one, and looks the hostname up again if the server stops answering.
+If a VPN's config names its server by hostname, the router looks the hostname up through the tunnel of the VPN it connects via, so the lookup never leaves through your WAN. It asks those of the DNS servers that profiles routed through that VPN use (see [DNS](#dns)) that the VPN's tunnel can carry, in plain DNS whatever protocol they are set to. It uses the server's IPv4 address when that VPN can carry one, and looks the hostname up again if the server stops answering.
 
 If a VPN goes down, every VPN that connects via it stops rather than reconnecting to its server over your WAN, so your home IP is never shown to the provider you meant to hide it from.
 
@@ -60,14 +60,9 @@ A kill switch protects every VPN-routed profile: both IPv4 and IPv6 fail closed.
 
 ## DNS
 
-A profile routed through a VPN sends its DNS queries through the tunnel, using the first of these that is set:
+Each VPN has its own list of DNS servers, like the one in [WAN Settings](wan.md#dns), with a method, and each server can use plain DNS, DoT, DoH or DNSCrypt. The DNS servers in the config file's `DNS =` line fill the list as plain DNS servers. When the config file names none, or you remove the last server, Cloudflare's `1.1.1.1` over DoT fills the list, or its IPv6 address `2606:4700:4700::1111` when the tunnel has no IPv4 address. The list needs at least one server that is on.
 
-1. The profile's own custom DNS servers, including DNS-over-HTTPS servers.
-1. The VPN's **DNS Servers** — from the config file's `DNS =` line, or set on the VPN's detail page.
-1. The custom servers in [WAN Settings](wan.md#dns).
-1. `1.1.1.1` (Cloudflare), by its IPv4 address and its IPv6 address `2606:4700:4700::1111`. The profile's DNS column then shows **Fallback (1.1.1.1)**.
-
-Like the rest of the profile's traffic, these queries fail closed: if the tunnel goes down, DNS stops rather than falling back to your WAN. They never go to your ISP's DNS servers.
+A profile routed through a VPN sends its DNS queries through the tunnel to its own custom servers, or, when it inherits its DNS from the system, to the VPN's servers. Like the rest of the profile's traffic, these queries fail closed: if the tunnel goes down or the servers stop answering, lookups fail rather than falling back to other servers. They never go to your ISP's DNS servers.
 
 ## VPN Detail Page
 
@@ -84,6 +79,7 @@ Click a VPN label in the table to open its detail page, which shows:
 - **Label** — Edit the display name.
 - **Connects via** — Change what this VPN connects via (Internet or another VPN). Only choices that would not create a circular chain are offered.
 - **MTU** — The tunnel's packet size limit. Leave it blank to use the largest MTU that fits, shown in the field and described under [VPN Chaining](#vpn-chaining). Lower it — down to a minimum of 1280 — only if the VPN connects but sites won't load. An MTU in the imported config file is kept only when it is smaller than what fits.
+- **DNS** — This VPN's list of DNS servers. See [DNS](#dns).
 
 To delete a VPN, click "Delete" on its detail page. If any Security Profiles route through the VPN, you will be asked to confirm — those profiles will switch to the regular WAN connection.
 

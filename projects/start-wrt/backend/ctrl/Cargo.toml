@@ -29,6 +29,7 @@ chrono = { version = "0.4.42", features = ["serde", "std"] }
 clap = "4.5.37"
 color-eyre = "0.6.3"
 dirs = "6"
+dnscrypt = { path = "../dnscrypt", default-features = false }
 fd-lock-rs = "0.1.4"
 flate2 = "1"
 form_urlencoded = "1"
@@ -112,4 +113,5 @@ zeroize = "1"
 
 [dev-dependencies]
 ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] }
+minisign-verify = "0.2"
 tokio-tungstenite = { version = "0.26.2", features = ["url"] }
