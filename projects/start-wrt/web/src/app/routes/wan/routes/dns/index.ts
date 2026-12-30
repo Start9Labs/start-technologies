@@ -70,9 +70,9 @@ export default class Dns {
       tuiMarkControlAsTouchedAndValidate(this.form)
       return
     }
-    const { method, servers } = toDnsList(this.form.getRawValue())
+    const { method, dnssec, servers } = toDnsList(this.form.getRawValue())
     const mode = this.form.controls.mode.value as WanDnsMode
-    if (await this.service.save({ mode, method, servers })) {
+    if (await this.service.save({ mode, method, dnssec, servers })) {
       this.form.markAsPristine()
     }
   }

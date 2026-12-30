@@ -662,4 +662,8 @@ export default {
   722: 'Relays auswählen',
   723: 'Geben Sie einen gültigen DNSCrypt-Stempel ein',
   724: 'Wählen Sie mindestens ein Relay',
+  725: 'DNSSEC',
+  726: 'Nicht prüfen',
+  727: 'Prüfen, nicht blockieren',
+  728: 'Erzwingen',
 } satisfies i18n
