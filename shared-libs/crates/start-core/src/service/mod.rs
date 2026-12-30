@@ -521,6 +521,7 @@ impl Service {
                         tokio::fs::create_dir_all(&path).await?;
                     }
                 }
+                ctx.services.restart_stranded(&ctx, &s9pk.as_manifest().id);
                 Self::new(ctx, s9pk, Guid::new(), None, None::<MountGuard>, None)
                     .await
                     .map(Some)
@@ -578,6 +579,7 @@ impl Service {
                 let keep_volumes = !backup.is_fresh().await;
                 cleanup(ctx, id, keep_volumes).await.log_err();
                 report_failed_rollback(ctx, id, backup.restore().await).await?;
+                ctx.services.restart_stranded(ctx, id);
                 backup.remove().await.log_err();
                 ctx.db
                     .mutate(|v| v.as_public_mut().as_package_data_mut().remove(id))

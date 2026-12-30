@@ -15,6 +15,7 @@ use url::Url;
 
 use crate::DATA_DIR;
 use crate::context::RpcContext;
+use crate::control::ControlParams;
 use crate::db::model::package::{
     InstalledState, InstallingInfo, InstallingState, PackageDataEntry, PackageState, RemovingState,
     UpdatingState,
@@ -35,6 +36,7 @@ use crate::status::StatusInfo;
 use crate::util::future::NonDetachingJoinHandle;
 use crate::util::serde::{Base32, Der64};
 use crate::util::sync::SyncMutex;
+use crate::volume::InstallBackup;
 
 const SERVICE_INIT_CONCURRENCY: usize = 4;
 
@@ -188,6 +190,52 @@ impl ServiceMap {
         Ok(())
     }
 
+    /// Restarts the running services that still mount a volume root a rollback of this
+    /// package replaced. Returns immediately; a service with an operation in flight
+    /// restarts once that finishes.
+    pub(super) fn restart_stranded(&self, ctx: &RpcContext, id: &PackageId) {
+        let stranded = match InstallBackup::of(id).superseded_mounts() {
+            Ok(mounts) => !mounts.is_empty(),
+            Err(e) => {
+                tracing::error!("Error finding mounts of the replaced volumes of {id}: {e}");
+                tracing::debug!("{e:?}");
+                false
+            }
+        };
+        if !stranded {
+            return;
+        }
+        for (dependent, service) in self.0.mutate(|map| map.clone()) {
+            let ctx = ctx.clone();
+            let id = id.clone();
+            tokio::spawn(async move {
+                async {
+                    let service = service.read_owned().await;
+                    let Some(container) = service
+                        .as_ref()
+                        .and_then(|s| s.seed.persistent_container.lxc_container.get())
+                    else {
+                        return Ok(());
+                    };
+                    // The service can have remounted or restarted since.
+                    if InstallBackup::of(&id)
+                        .superseded_mounts()?
+                        .iter()
+                        .any(|mount| mount.starts_with(container.rootfs_dir()))
+                    {
+                        tracing::info!(
+                            "Restarting {dependent}: it mounts volumes of {id} from before a rollback"
+                        );
+                        crate::control::restart(ctx, ControlParams { id: dependent }).await?;
+                    }
+                    Ok::<_, Error>(())
+                }
+                .await
+                .log_err();
+            });
+        }
+    }
+
     #[instrument(skip_all)]
     pub async fn install<F, Fut, S: FileSource + Clone>(
         &self,
@@ -261,7 +309,7 @@ impl ServiceMap {
         let mut finalization_progress = progress.add_phase(op_name.into(), Some(50));
         let restoring = recovery_source.is_some();
         if !restoring {
-            crate::volume::InstallBackup::of(&id).begin().await?;
+            InstallBackup::of(&id).begin().await?;
         }
 
         let installing_s9pk = InstallingS9pkGuard::new(&ctx, &id, s9pk.clone().into_dyn());
@@ -400,7 +448,7 @@ impl ServiceMap {
                         // Snapshot the quiesced tree: the rollback point should be the state
                         // the user had when they pressed update.
                         service.quiesce().await?;
-                        crate::volume::InstallBackup::of(&id).snapshot().await?;
+                        InstallBackup::of(&id).snapshot().await?;
                         // A `.const()` re-run can move the data version while the container comes down.
                         data_version = get_data_version(&id).await?;
                         let uninit = if let Some(ref data_ver) = data_version {
@@ -417,7 +465,7 @@ impl ServiceMap {
                         let cleanup = service.uninstall(uninit, false).await?;
                         Some(cleanup)
                     } else {
-                        crate::volume::InstallBackup::of(&id).snapshot().await?;
+                        InstallBackup::of(&id).snapshot().await?;
                         None
                     };
                     let new_service = Service::install(
@@ -446,10 +494,7 @@ impl ServiceMap {
                         cleanup.await?;
                     }
 
-                    crate::volume::InstallBackup::of(&id)
-                        .remove()
-                        .await
-                        .log_err();
+                    InstallBackup::of(&id).remove().await.log_err();
 
                     drop(service);
 

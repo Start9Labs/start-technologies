@@ -165,6 +165,38 @@ impl InstallBackup {
         Ok(())
     }
 
+    /// Mountpoints bound to a volume root that a restore replaced.
+    #[cfg(target_os = "linux")]
+    pub fn superseded_mounts(&self) -> Result<Vec<PathBuf>, Error> {
+        let mounts = procfs::process::Process::myself()
+            .and_then(|process| process.mountinfo())
+            .with_kind(ErrorKind::Filesystem)?;
+        Ok(self.superseded_among(mounts))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn superseded_mounts(&self) -> Result<Vec<PathBuf>, Error> {
+        Ok(Vec::new())
+    }
+
+    // The kernel reports a mount's source under the last name of its root, even once deleted.
+    #[cfg(target_os = "linux")]
+    fn superseded_among(&self, mounts: procfs::process::MountInfos) -> Vec<PathBuf> {
+        let volumes = self.live.parent().and_then(Path::file_name);
+        let root = Path::new(volumes.unwrap_or_default())
+            .join(self.restore_old.file_name().unwrap_or_default());
+        mounts
+            .0
+            .into_iter()
+            .filter(|mount| {
+                Path::new(&mount.root)
+                    .ancestors()
+                    .any(|source| source.ends_with(&root))
+            })
+            .map(|mount| mount.mount_point)
+            .collect()
+    }
+
     /// Drives a half-applied restore — marked by the restore-old tree, which unlike the
     /// live root is never recreated by the load/mount paths — to a terminal state.
     pub async fn resolve_pending(&self) -> Result<(), Error> {
@@ -526,6 +558,80 @@ mod tests {
         assert_eq!(read_marker(&c.ib.live).await.as_deref(), Some("current"));
         assert!(!c.ib.exists().await);
         assert!(tokio::fs::metadata(&c.ib.restore_old).await.is_err());
+        btrfs::delete_tree(&c.ib.live).await?;
+        btrfs::delete_tree(&c.volumes).await?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn superseded_mounts_are_those_of_the_replaced_root() -> Result<(), Error> {
+        let c = case().await?;
+        let mountinfo = [
+            ("/volumes/testpkg.restore-old/data/public", "/lxc/a/dep"),
+            ("/volumes/testpkg/data/public", "/lxc/b/dep"),
+            (
+                "/volumes/other-testpkg.restore-old/data/public",
+                "/lxc/c/dep",
+            ),
+            ("/volumes/other/data/testpkg.restore-old", "/lxc/d/dep"),
+            (
+                "/nested/volumes/testpkg.restore-old/data/main",
+                "/lxc/e/dep",
+            ),
+        ]
+        .map(|(root, target)| format!("31 20 0:40 {root} {target} ro - btrfs /dev/dm-1 rw\n"))
+        .concat();
+        let mounts =
+            <procfs::process::MountInfos as procfs::FromRead>::from_read(mountinfo.as_bytes())
+                .unwrap();
+        assert_eq!(
+            c.ib.superseded_among(mounts),
+            ["/lxc/a/dep", "/lxc/e/dep"].map(PathBuf::from)
+        );
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires BTRFS_TEST_VOLUMES_DIR, btrfs subvolume and mount permissions"]
+    async fn btrfs_restore_supersedes_the_mounts_of_the_old_root() -> Result<(), Error> {
+        use crate::util::Invoke;
+
+        async fn bind(source: &Path, target: &Path) -> Result<(), Error> {
+            tokio::fs::create_dir_all(target).await?;
+            tokio::process::Command::new("mount")
+                .arg("--bind")
+                .args([source, target])
+                .invoke(ErrorKind::Filesystem)
+                .await?;
+            Ok(())
+        }
+
+        let c = btrfs_case().await?;
+        btrfs::create_subvolume(&c.ib.live).await?;
+        seed_tree(&c.ib.live, "before").await?;
+        let stranded = c._tmp.join("stranded");
+        bind(&c.ib.live.join("data"), &stranded).await?;
+        c.ib.begin().await?;
+        assert!(c.ib.snapshot().await?);
+        assert!(c.ib.superseded_mounts()?.is_empty());
+
+        c.ib.restore().await?;
+        let remounted = c._tmp.join("remounted");
+        bind(&c.ib.live.join("data"), &remounted).await?;
+        let superseded = c.ib.superseded_mounts();
+        for target in [&stranded, &remounted] {
+            tokio::process::Command::new("umount")
+                .arg(target)
+                .invoke(ErrorKind::Filesystem)
+                .await?;
+        }
+
+        // Propagation can list one mount at several paths.
+        let superseded = superseded?;
+        assert!(superseded.contains(&stranded));
+        assert!(superseded.iter().all(|mount| mount.ends_with("stranded")));
         btrfs::delete_tree(&c.ib.live).await?;
         btrfs::delete_tree(&c.volumes).await?;
         Ok(())
