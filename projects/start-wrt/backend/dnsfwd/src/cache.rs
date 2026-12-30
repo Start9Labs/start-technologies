@@ -2,14 +2,13 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use hickory_net::proto::op::{Message, OpCode, Query, ResponseCode};
-use hickory_net::proto::rr::RData;
+use hickory_net::proto::op::{DnsResponse, Message, OpCode, Query, ResponseCode};
+use hickory_net::proto::rr::RecordType;
 
 const CAPACITY: usize = 1000;
-/// Upper bound on how long any answer is kept, whatever its TTL.
 const MAX_TTL: u32 = 86_400;
 
-/// Answers keyed by question and the EDNS DO and CD bits, held for their TTL.
+/// Responses to ordinary recursive queries, excluding transaction-specific data.
 #[derive(Default)]
 pub struct Cache {
     entries: Mutex<HashMap<Key, Entry>>,
@@ -18,7 +17,8 @@ pub struct Cache {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key {
     question: Query,
-    dnssec_ok: bool,
+    edns_dnssec_ok: Option<bool>,
+    authentic_data: bool,
     checking_disabled: bool,
 }
 
@@ -33,16 +33,25 @@ impl Key {
         let [question] = query.queries.as_slice() else {
             return None;
         };
-        (query.metadata.op_code == OpCode::Query).then(|| Self {
+        if query.metadata.op_code != OpCode::Query
+            || !query.metadata.recursion_desired
+            || query.metadata.truncation
+            || query.all_sections().next().is_some()
+            || carries_context(query)
+        {
+            return None;
+        }
+        Some(Self {
             question: question.clone(),
-            dnssec_ok: query.edns.as_ref().is_some_and(|e| e.flags().dnssec_ok),
+            edns_dnssec_ok: query.edns.as_ref().map(|edns| edns.flags().dnssec_ok),
+            authentic_data: query.metadata.authentic_data,
             checking_disabled: query.metadata.checking_disabled,
         })
     }
 }
 
 impl Cache {
-    /// The stored answer to `query`, with its TTLs reduced by the time held.
+    /// The cached reply with its remaining TTLs.
     pub fn get(&self, query: &Message) -> Option<Message> {
         let key = Key::of(query)?;
         let now = Instant::now();
@@ -68,23 +77,17 @@ impl Cache {
         Some(answer)
     }
 
-    pub fn clear(&self) {
-        self.entries.lock().unwrap().clear();
-    }
-
-    /// Stores `answer` when its records allow caching.
-    pub fn insert(&self, query: &Message, answer: &Message) {
+    /// Caches a reusable reply to a matching question.
+    pub fn insert(&self, query: &Message, answer: &DnsResponse) {
         let Some(key) = Key::of(query) else {
             return;
         };
-        let Some(ttl) = cache_ttl(answer).filter(|ttl| *ttl > 0) else {
+        if answer.queries != query.queries || answer.metadata.op_code != query.metadata.op_code {
             return;
-        };
+        }
         let stored = Instant::now();
-        let entry = Entry {
-            answer: answer.clone(),
-            stored,
-            expires: stored + Duration::from_secs(u64::from(ttl.min(MAX_TTL))),
+        let Some(entry) = Entry::new(answer, key.question.query_type(), stored) else {
+            return;
         };
         let mut entries = self.entries.lock().unwrap();
         if entries.len() >= CAPACITY && !entries.contains_key(&key) {
@@ -103,25 +106,48 @@ impl Cache {
     }
 }
 
-/// Seconds that `answer` may be cached: the lowest answer TTL, or for a negative
-/// answer the SOA's negative TTL (RFC 2308). `None` when it must not be cached.
-fn cache_ttl(answer: &Message) -> Option<u32> {
-    if answer.metadata.truncation || answer.queries.len() != 1 {
-        return None;
+impl Entry {
+    fn new(answer: &DnsResponse, query_type: RecordType, stored: Instant) -> Option<Self> {
+        if answer.metadata.truncation || carries_context(answer) {
+            return None;
+        }
+        let negative = match answer.metadata.response_code {
+            ResponseCode::NXDomain => true,
+            ResponseCode::NoError => !answer.answers.iter().any(|record| {
+                query_type == RecordType::ANY || record.record_type() == query_type
+            }),
+            _ => return None,
+        };
+        let mut ttl = answer
+            .all_sections()
+            .map(|record| record.ttl)
+            .min()?
+            .min(MAX_TTL);
+        if negative {
+            ttl = ttl.min(answer.negative_ttl()?);
+        }
+        if ttl == 0 {
+            return None;
+        }
+        let mut message = (**answer).clone();
+        if negative {
+            for record in &mut message.authorities {
+                if record.record_type() == RecordType::SOA {
+                    record.ttl = ttl;
+                }
+            }
+        }
+        Some(Self {
+            answer: message,
+            stored,
+            expires: stored + Duration::from_secs(u64::from(ttl)),
+        })
     }
-    let negative = match answer.metadata.response_code {
-        ResponseCode::NXDomain => true,
-        ResponseCode::NoError => answer.answers.is_empty(),
-        _ => return None,
-    };
-    if !negative {
-        return answer.answers.iter().map(|record| record.ttl).min();
-    }
-    answer
-        .authorities
-        .iter()
-        .find_map(|record| match &record.data {
-            RData::SOA(soa) => Some(record.ttl.min(soa.minimum)),
-            _ => None,
+}
+
+fn carries_context(message: &Message) -> bool {
+    message.signature().is_some()
+        || message.edns.as_ref().is_some_and(|edns| {
+            edns.version() != 0 || edns.flags().z != 0 || !edns.options().as_ref().is_empty()
         })
 }

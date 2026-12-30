@@ -11,7 +11,6 @@ mod upstream;
 
 use hickory_net::proto::op::{Edns, Message, MessageType, OpCode, ResponseCode};
 
-use crate::cache::Cache;
 use crate::config::{Config, Method};
 pub use crate::listen::serve;
 use crate::servers::Servers;
@@ -21,7 +20,6 @@ use crate::upstream::Error;
 pub struct Forwarder {
     servers: Servers,
     method: Method,
-    cache: Cache,
 }
 
 /// UDP payload size advertised in replies that the forwarder writes itself.
@@ -32,7 +30,6 @@ impl Forwarder {
         Ok(Self {
             servers: Servers::new(config)?,
             method: config.method,
-            cache: Cache::default(),
         })
     }
 
@@ -50,15 +47,12 @@ impl Forwarder {
         if query.metadata.message_type != MessageType::Query {
             return None;
         }
-        let (upstreams, changed) = self.servers.current().await;
-        if changed {
-            self.cache.clear();
-        }
-        let (code, bytes) = match self.cache.get(&query) {
+        let servers = self.servers.current();
+        let (code, bytes) = match servers.cache.get(&query) {
             Some(cached) => (cached.metadata.response_code, cached.to_vec().ok()?),
-            None => match methods::resolve(&upstreams, self.method, &query).await {
+            None => match methods::resolve(&servers.upstreams, self.method, &query).await {
                 Some(answer) => {
-                    self.cache.insert(&query, &answer);
+                    servers.cache.insert(&query, &answer);
                     let code = answer.metadata.response_code;
                     let mut bytes = answer.into_buffer();
                     bytes[..2].copy_from_slice(&query.metadata.id.to_be_bytes());

@@ -26,6 +26,22 @@ impl BoundProvider {
         }
     }
 
+    /// None for a scope that conflicts with the configured egress.
+    pub(crate) fn with_scope(&self, scope: Option<&InterfaceName>) -> Option<Self> {
+        if self
+            .device
+            .as_ref()
+            .zip(scope)
+            .is_some_and(|(device, scope)| device != scope)
+        {
+            return None;
+        }
+        Some(Self {
+            runtime: self.runtime.clone(),
+            device: self.device.clone().or_else(|| scope.cloned()),
+        })
+    }
+
     fn socket(&self, addr: SocketAddr, kind: Type) -> io::Result<Socket> {
         let socket = Socket::new(Domain::for_address(addr), kind, None)?;
         if let Some(device) = &self.device {
@@ -85,5 +101,20 @@ impl RuntimeProvider for BoundProvider {
             socket.bind(&local_addr.into())?;
             UdpSocket::from_std(socket.into())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_resolver_scope_supplies_the_socket_device() {
+        let scope = InterfaceName::try_from("lo".to_owned()).unwrap();
+        let provider = BoundProvider::new(None).with_scope(Some(&scope)).unwrap();
+        let socket = provider
+            .socket("[::]:0".parse().unwrap(), Type::DGRAM)
+            .unwrap();
+        assert_eq!(socket.device().unwrap().as_deref(), Some(b"lo".as_slice()));
     }
 }

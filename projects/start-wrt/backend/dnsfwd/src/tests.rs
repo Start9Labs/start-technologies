@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use hickory_net::proto::op::{Edns, Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_net::proto::rr::rdata::opt::{EdnsCode, EdnsOption};
-use hickory_net::proto::rr::rdata::{A, SOA, TXT};
+use hickory_net::proto::rr::rdata::{A, CNAME, SOA, TXT};
 use hickory_net::proto::rr::{Name, RData, Record, RecordType};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -27,8 +27,9 @@ struct Behavior {
     close_tcp: bool,
     /// TTL of every record. Zero keeps answers out of the cache.
     ttl: u32,
-    /// Adds an authority SOA with this negative TTL to error answers.
+    /// Adds an authority SOA with this minimum TTL.
     soa_minimum: Option<u32>,
+    cname_only: bool,
 }
 
 /// Each query that a mock received, and whether it came over TCP.
@@ -109,6 +110,7 @@ impl Mock {
             name: None,
             path: None,
             timeout_ms,
+            scope: None,
         }
     }
 }
@@ -149,6 +151,12 @@ async fn respond(
     }
     if behavior.truncate_udp && !tcp {
         reply.metadata.truncation = true;
+    } else if behavior.cname_only {
+        reply.answers.push(Record::from_rdata(
+            name,
+            behavior.ttl,
+            RData::CNAME(CNAME(Name::from_ascii("target.example.com.").unwrap())),
+        ));
     } else if behavior.rcode.is_none() {
         let marker = Ipv4Addr::new(10, 0, 0, behavior.marker);
         reply.answers.push(Record::from_rdata(
@@ -625,6 +633,56 @@ async fn the_dnssec_ok_and_checking_disabled_bits_are_cached_apart() {
 }
 
 #[tokio::test]
+async fn cache_does_not_share_replies_across_edns_presence_or_ad() {
+    let mock = Mock::spawn(Behavior {
+        ttl: 300,
+        ..Default::default()
+    })
+    .await;
+    let forwarder = forwarder(Method::InOrder, None, vec![mock.server(1000)]);
+    let plain = query(1);
+    let mut no_edns = query(2);
+    no_edns.edns = None;
+    let mut ad = query(3);
+    ad.metadata.authentic_data = true;
+    for message in [&plain, &no_edns, &ad, &no_edns, &ad, &plain] {
+        ask(&forwarder, message, true).await;
+    }
+    assert_eq!(mock.queries().len(), 3);
+}
+
+#[tokio::test]
+async fn queries_with_edns_options_or_without_recursion_bypass_the_cache() {
+    let mock = Mock::spawn(Behavior {
+        ttl: 300,
+        ..Default::default()
+    })
+    .await;
+    let forwarder = forwarder(Method::InOrder, None, vec![mock.server(1000)]);
+    let ordinary = query(1);
+    let mut option = query(2);
+    option
+        .edns
+        .as_mut()
+        .unwrap()
+        .options_mut()
+        .insert(EdnsOption::Unknown(65001, vec![1]));
+    let mut no_recursion = query(3);
+    no_recursion.metadata.recursion_desired = false;
+    for message in [
+        &ordinary,
+        &option,
+        &no_recursion,
+        &option,
+        &no_recursion,
+        &ordinary,
+    ] {
+        ask(&forwarder, message, true).await;
+    }
+    assert_eq!(mock.queries().len(), 5);
+}
+
+#[tokio::test]
 async fn answers_without_a_ttl_are_not_cached() {
     let mock = Mock::spawn(Behavior::default()).await;
     let forwarder = forwarder(Method::InOrder, None, vec![mock.server(1000)]);
@@ -652,7 +710,30 @@ async fn negative_answers_are_cached_only_with_an_soa() {
 
         assert_eq!(reply.metadata.response_code, ResponseCode::NXDomain);
         assert_eq!(mock.queries().len(), upstream_queries, "{soa_minimum:?}");
+        if upstream_queries == 1 {
+            assert!(reply.authorities[0].ttl <= soa_minimum.unwrap());
+        }
     }
+}
+
+#[tokio::test]
+async fn a_cached_cname_without_data_carries_the_negative_ttl() {
+    let mock = Mock::spawn(Behavior {
+        rcode: Some(ResponseCode::NoError),
+        ttl: 300,
+        soa_minimum: Some(30),
+        cname_only: true,
+        ..Default::default()
+    })
+    .await;
+    let forwarder = forwarder(Method::InOrder, None, vec![mock.server(1000)]);
+
+    ask(&forwarder, &query(1), true).await;
+    let cached = ask(&forwarder, &query(2), true).await;
+
+    assert_eq!(cached.answers[0].record_type(), RecordType::CNAME);
+    assert!(cached.authorities[0].ttl <= 30);
+    assert_eq!(mock.queries().len(), 1);
 }
 
 #[tokio::test]

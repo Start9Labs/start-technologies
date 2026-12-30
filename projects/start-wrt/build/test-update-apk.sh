@@ -56,7 +56,7 @@ ROUTER_ARCH=x86_64 PACKAGED_IMAGE=0 deploy
 grep -Fxq "$test_dir/startwrt-x86_64.apk" "$DEPLOY_LOG"
 
 packaged_binary() {
-	local bins=(target/{aarch64,x86_64,riscv64gc}-unknown-linux-musl/release/startwrt)
+	local bins=(target/{aarch64,x86_64,riscv64gc}-unknown-linux-musl/release/{startwrt,startwrt-dnsfwd})
 	MAKEFLAGS= make -f "$mk" -n "${bins[@]/#/--assume-old=}" PROFILE=release \
 		"STARTWRT_APK_PREFIX=$test_dir/built-" "$test_dir/built-$1.apk" |
 		tr '\\\n' '  ' | sed -n "s|.*STARTWRT_PREBUILT=\([^ ]*\) .*STARTWRT_PKGARCHES=$1 .*|\1|p"
@@ -66,3 +66,15 @@ for arch in aarch64_cortex-a53 aarch64_cortex-a72 aarch64_cortex-a76 aarch64_gen
 done
 [ "$(packaged_binary x86_64)" = target/x86_64-unknown-linux-musl/release/startwrt ]
 [ "$(packaged_binary riscv64_generic)" = target/riscv64gc-unknown-linux-musl/release/startwrt ]
+
+missing_forwarder_rebuilds_pair() {
+	local arch="$1" apk_arch="$2" plan
+	local main="target/$arch-unknown-linux-musl/fixture/startwrt"
+	plan=$(MAKEFLAGS= make -f "$mk" -n "--assume-old=$main" \
+		"--assume-old=$test_dir/web-dist" "STARTWRT_WEB_DIST=$test_dir/web-dist" PROFILE=fixture \
+		"STARTWRT_APK_PREFIX=$test_dir/built-" "$test_dir/built-$apk_arch.apk")
+	grep -Fq "RUST_ARCH=$arch PROFILE=fixture ./projects/start-wrt/build/build-rust.sh" <<<"$plan"
+}
+missing_forwarder_rebuilds_pair aarch64 aarch64_generic
+missing_forwarder_rebuilds_pair x86_64 x86_64
+missing_forwarder_rebuilds_pair riscv64gc riscv64_generic

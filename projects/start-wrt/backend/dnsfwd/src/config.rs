@@ -1,4 +1,4 @@
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,36 +31,47 @@ pub struct ResolvFile {
 }
 
 impl ResolvFile {
-    /// The servers that `text` names. Scoped addresses are skipped.
+    /// Plain DNS servers in file order, retaining netifd's link-local interface scopes.
     pub fn servers(&self, text: &str) -> Vec<Server> {
-        let mut addresses: Vec<IpAddr> = Vec::new();
+        let mut servers = Vec::new();
         for line in text.lines() {
             let mut words = line.split_whitespace();
             if words.next() != Some("nameserver") {
                 continue;
             }
-            if let Some(address) = words.next().and_then(|word| word.parse().ok()) {
-                if !addresses.contains(&address) {
-                    addresses.push(address);
-                }
-            }
-        }
-        addresses
-            .into_iter()
-            .map(|address| Server {
+            let Some((address, scope)) = words.next().and_then(nameserver_address) else {
+                continue;
+            };
+            let server = Server {
                 transport: Transport::Plain,
                 address,
                 port: None,
                 name: None,
                 path: None,
                 timeout_ms: self.timeout_ms,
-            })
-            .collect()
+                scope,
+            };
+            if !servers.contains(&server) {
+                servers.push(server);
+            }
+        }
+        servers
     }
 }
 
+fn nameserver_address(word: &str) -> Option<(IpAddr, Option<InterfaceName>)> {
+    let Some((address, scope)) = word.split_once('%') else {
+        return Some((word.parse().ok()?, None));
+    };
+    let address: Ipv6Addr = address.parse().ok()?;
+    if !address.is_unicast_link_local() {
+        return None;
+    }
+    Some((address.into(), Some(scope.to_owned().try_into().ok()?)))
+}
+
 /// A Linux interface name suitable for socket binding.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub struct InterfaceName(Arc<str>);
 
@@ -97,7 +108,7 @@ pub enum Transport {
     Https,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Server {
     pub transport: Transport,
@@ -110,6 +121,8 @@ pub struct Server {
     #[serde(default)]
     pub path: Option<String>,
     pub timeout_ms: u64,
+    #[serde(skip)]
+    pub(crate) scope: Option<InterfaceName>,
 }
 
 impl Server {
@@ -287,20 +300,34 @@ mod tests {
     }
 
     #[test]
-    fn reads_each_nameserver_once() {
+    fn reads_each_nameserver_and_scope_once() {
         let file = ResolvFile {
             path: "/tmp/resolv.conf.auto".into(),
             timeout_ms: 2000,
         };
         let servers = file.servers(
             "# Interface wan\nnameserver 192.0.2.53\nsearch lan\n  nameserver\t2001:db8::53\n\
-             nameserver 192.0.2.53\nnameserver fe80::1%wan\nnameserver bogus\n",
+             nameserver 192.0.2.53\nnameserver fe80::1%wan\nnameserver fe80::1%wan\n\
+             nameserver fe80::1%wan2\nnameserver bogus\n",
         );
-        let addresses: Vec<String> = servers
+        let endpoints: Vec<_> = servers
             .iter()
-            .map(|s| s.socket_addr().to_string())
+            .map(|s| {
+                (
+                    s.socket_addr().to_string(),
+                    s.scope.as_ref().map(InterfaceName::as_bytes),
+                )
+            })
             .collect();
-        assert_eq!(addresses, ["192.0.2.53:53", "[2001:db8::53]:53"]);
+        assert_eq!(
+            endpoints,
+            [
+                ("192.0.2.53:53".into(), None),
+                ("[2001:db8::53]:53".into(), None),
+                ("[fe80::1]:53".into(), Some(b"wan".as_slice())),
+                ("[fe80::1]:53".into(), Some(b"wan2".as_slice())),
+            ]
+        );
         assert!(servers
             .iter()
             .all(|s| s.transport == Transport::Plain && s.timeout_ms == 2000));
