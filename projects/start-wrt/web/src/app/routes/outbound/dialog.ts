@@ -1,4 +1,11 @@
-import { Component, computed, effect, inject, signal } from '@angular/core'
+import {
+  Component,
+  computed,
+  effect,
+  inject,
+  linkedSignal,
+  signal,
+} from '@angular/core'
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop'
 import {
   FormsModule,
@@ -30,6 +37,7 @@ import { injectContext, PolymorpheusComponent } from '@taiga-ui/polymorpheus'
 import {
   catchError,
   defer,
+  distinctUntilChanged,
   EMPTY,
   map,
   merge,
@@ -77,7 +85,7 @@ import { readWireGuardDraft } from './wireguard-config'
         />
       </tui-textfield>
       <tui-error formControlName="label" />
-      @if (!config().trim()) {
+      @if (!config().text.trim()) {
         <label tuiInputFiles class="g-action" [style.min-block-size.rem]="6">
           <input tuiInputFiles accept=".conf" [formControl]="file" />
           <ng-template>
@@ -104,15 +112,15 @@ import { readWireGuardDraft } from './wireguard-config'
         ></textarea>
       </tui-textfield>
       <tui-error formControlName="config" />
-      @if (restriction(); as warning) {
+      @if (routingNotice(); as notice) {
         <div
           tuiNotification
           tuiAnimated
-          [appearance]="warning.widened ? 'info' : 'warning'"
+          [appearance]="notice.widened ? 'info' : 'warning'"
         >
           <div tuiTitle>
-            <b>{{ warning.title }}</b>
-            @if (!warning.widened) {
+            <b>{{ notice.title }}</b>
+            @if (!notice.widened) {
               <div tuiSubtitle>
                 {{
                   "Profiles routed through this VPN can't reach the rest of the internet."
@@ -125,9 +133,9 @@ import { readWireGuardDraft } from './wireguard-config'
             <input
               type="checkbox"
               tuiCheckbox
-              [ngModel]="warning.widened"
+              [ngModel]="notice.widened"
               [ngModelOptions]="{ standalone: true }"
-              (ngModelChange)="toggleAllowAll()"
+              (ngModelChange)="toggleAllowAll($event)"
             />
             {{ 'Allow every address to be reached through this VPN' | i18n }}
           </label>
@@ -142,7 +150,7 @@ import { readWireGuardDraft } from './wireguard-config'
         <legend>{{ 'DNS' | i18n }}</legend>
         <app-dns-list
           [form]="form.controls.dns"
-          [whenEmpty]="tunnelDefault(ipv4())"
+          [whenEmpty]="fallbackDns()"
         />
       </fieldset>
       <footer>
@@ -199,7 +207,6 @@ class AddClient {
     this.builder,
     this.context.data.existingLabels,
   )
-  protected readonly tunnelDefault = tunnelDefault
   protected readonly dnsValid = toSignal(
     this.form.controls.dns.statusChanges.pipe(map(s => s !== 'INVALID')),
     { initialValue: true },
@@ -212,29 +219,29 @@ class AddClient {
   protected readonly config = toSignal(
     this.form.controls.config.valueChanges.pipe(
       startWith(this.form.controls.config.value),
+      distinctUntilChanged(),
+      map(text => ({ text })),
     ),
     { requireSync: true },
   )
 
-  private readonly draft = computed(() => readWireGuardDraft(this.config()))
-  protected readonly ipv4 = computed(() => this.draft()?.preferIpv4 ?? true)
-  /** The config before the box was ticked, and the config that ticking it wrote. */
-  private readonly allowAll = signal<{
-    original: string
-    written: string
-  } | null>(null)
-  /** Unset once the config differs from what ticking the box wrote. */
-  private readonly widenedFrom = computed(() => {
-    const state = this.allowAll()
-    return state?.written === this.config() ? state.original : null
+  private readonly draft = computed(() =>
+    readWireGuardDraft(this.config().text),
+  )
+  private readonly routingRestriction = computed(() =>
+    this.draft()?.routingRestriction(),
+  )
+  // A later edit discards undo, even if the text matches again.
+  private readonly routeUndo = linkedSignal({
+    source: this.config,
+    computation: (): { original: string; allowedIps: string[] } | null => null,
   })
-  protected readonly restriction = computed(() => {
-    const original = this.widenedFrom()
-    const widened = original !== null
-    const draft = widened ? readWireGuardDraft(original) : this.draft()
-    const restriction = draft?.routingRestriction()
-    if (!restriction) return null
-    const ranges = restriction.allowedIps.join(', ')
+  protected readonly routingNotice = computed(() => {
+    const undo = this.routeUndo()
+    const allowedIps = undo?.allowedIps ?? this.routingRestriction()?.allowedIps
+    if (!allowedIps) return null
+    const widened = undo !== null
+    const ranges = allowedIps.join(', ')
     const title = ranges
       ? fill(
           this.i18n.transform(
@@ -249,14 +256,27 @@ class AddClient {
             ? 'The config allowed no destinations'
             : 'This VPN has no allowed destinations',
         )
-    return { widened, title, routeAll: restriction.routeAll }
+    return { widened, title }
   })
 
-  // Preserves DNS edits while the imported servers and fallback stay unchanged.
+  // Retains imported DNS defaults while the draft lacks either section.
+  private readonly dnsDefaults = linkedSignal<
+    ReturnType<typeof readWireGuardDraft>,
+    { servers: string[]; ipv4: boolean }
+  >({
+    source: this.draft,
+    computation: (draft, previous) =>
+      draft
+        ? { servers: draft.dnsServers, ipv4: draft.preferIpv4 }
+        : (previous?.value ?? { servers: [], ipv4: true }),
+  })
+  protected readonly fallbackDns = computed(() =>
+    tunnelDefault(this.dnsDefaults().ipv4),
+  )
   private readonly dnsSeed = computed(
-    (servers = this.draft()?.dnsServers ?? []) => ({
+    ({ servers, ipv4 } = this.dnsDefaults()) => ({
       servers,
-      ipv4: !servers.length && this.ipv4(),
+      ipv4: !servers.length && ipv4,
     }),
     {
       equal: (a, b) =>
@@ -308,19 +328,18 @@ class AddClient {
     })
   }
 
-  protected toggleAllowAll() {
+  protected toggleAllowAll(checked: boolean): void {
     const control = this.form.controls.config
-    const original = this.widenedFrom()
-    if (original !== null) {
-      this.allowAll.set(null)
-      control.setValue(original)
+    if (!checked) {
+      const undo = this.routeUndo()
+      if (undo) control.setValue(undo.original)
       return
     }
-    const warning = this.restriction()
-    if (!warning) return
-    const written = warning.routeAll()
-    this.allowAll.set({ original: control.value, written })
-    control.setValue(written)
+    const restriction = this.routingRestriction()
+    if (!restriction) return
+    const original = control.value
+    control.setValue(restriction.routeAll())
+    this.routeUndo.set({ original, allowedIps: restriction.allowedIps })
   }
 
   protected save(): void {
