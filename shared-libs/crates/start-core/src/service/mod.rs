@@ -515,13 +515,13 @@ impl Service {
             let ctx = ctx.clone();
             move |s9pk: S9pk| async move {
                 crate::volume::ensure_volume_root(&s9pk.as_manifest().id).await?;
+                ctx.services.reload_stranded(&ctx, &s9pk.as_manifest().id);
                 for volume_id in &s9pk.as_manifest().volumes {
                     let path = data_dir(DATA_DIR, &s9pk.as_manifest().id, volume_id);
                     if tokio::fs::metadata(&path).await.is_err() {
                         tokio::fs::create_dir_all(&path).await?;
                     }
                 }
-                ctx.services.restart_stranded(&ctx, &s9pk.as_manifest().id);
                 Self::new(ctx, s9pk, Guid::new(), None, None::<MountGuard>, None)
                     .await
                     .map(Some)
@@ -579,7 +579,7 @@ impl Service {
                 let keep_volumes = !backup.is_fresh().await;
                 cleanup(ctx, id, keep_volumes).await.log_err();
                 report_failed_rollback(ctx, id, backup.restore().await).await?;
-                ctx.services.restart_stranded(ctx, id);
+                ctx.services.reload_stranded(ctx, id);
                 backup.remove().await.log_err();
                 ctx.db
                     .mutate(|v| v.as_public_mut().as_package_data_mut().remove(id))

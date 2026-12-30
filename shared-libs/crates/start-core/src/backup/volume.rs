@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Weak};
+use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
 use chrono::Utc;
@@ -27,7 +27,7 @@ use crate::shared_volumes::{
 };
 use crate::util::Invoke;
 use crate::util::io::delete_dir;
-use crate::util::sync::SyncMutex;
+use crate::util::sync::PathRwLocks;
 
 pub(super) fn selected_ids(
     requested: Option<Vec<SharedVolumeId>>,
@@ -83,17 +83,8 @@ fn target_generation(id: &SharedVolumeId, saved: Option<&SharedVolumeBackupInfo>
 
 /// A managed backup update excludes restores of the same copy.
 fn backup_copy_lock(copy: &Path) -> Arc<RwLock<()>> {
-    static LOCKS: LazyLock<SyncMutex<BTreeMap<PathBuf, Weak<RwLock<()>>>>> =
-        LazyLock::new(SyncMutex::default);
-    LOCKS.mutate(|locks| {
-        locks.retain(|_, lock| lock.strong_count() > 0);
-        if let Some(lock) = locks.get(copy).and_then(Weak::upgrade) {
-            return lock;
-        }
-        let lock = Arc::new(RwLock::new(()));
-        locks.insert(copy.to_owned(), Arc::downgrade(&lock));
-        lock
-    })
+    static LOCKS: LazyLock<PathRwLocks> = LazyLock::new(PathRwLocks::default);
+    LOCKS.for_path(copy)
 }
 
 async fn update_copy(copy: &Path, source: &Path, owners: Owners) -> Result<(), Error> {

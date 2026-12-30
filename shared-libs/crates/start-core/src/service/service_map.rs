@@ -6,7 +6,8 @@ use std::time::Duration;
 use color_eyre::eyre::eyre;
 use exver::VersionRange;
 use futures::future::{BoxFuture, Fuse};
-use futures::{Future, FutureExt, StreamExt, TryFutureExt, stream};
+use futures::stream::{self, FuturesUnordered};
+use futures::{Future, FutureExt, StreamExt, TryFutureExt};
 use imbl::OrdMap;
 use tokio::io::AsyncSeekExt;
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, oneshot};
@@ -15,7 +16,6 @@ use url::Url;
 
 use crate::DATA_DIR;
 use crate::context::RpcContext;
-use crate::control::ControlParams;
 use crate::db::model::package::{
     InstalledState, InstallingInfo, InstallingState, PackageDataEntry, PackageState, RemovingState,
     UpdatingState,
@@ -153,87 +153,130 @@ impl ServiceMap {
         id: &PackageId,
         disposition: LoadDisposition,
     ) -> Result<(), Error> {
-        let mut shutdown_err = Ok(());
         let mut service = self.get_mut(id).await;
-        if let Some(service) = service.take() {
-            shutdown_err = service.shutdown(None).await;
-        }
-        match Service::load(ctx, id, disposition).await {
-            Ok(s) => {
-                ctx.db
-                    .mutate(|db| {
-                        if let Some(pde) = db.as_public_mut().as_package_data_mut().as_idx_mut(id) {
-                            pde.as_status_info_mut().as_error_mut().ser(&None)?;
-                        }
-                        Ok(())
-                    })
-                    .await
-                    .result?;
-                *service = s.into();
-            }
-            Err(e) => {
-                tracing::error!("Error loading service: {e}");
-                tracing::debug!("{e:?}");
-                let e = ErrorData::from(e);
-                ctx.db
-                    .mutate(|db| {
-                        if let Some(pde) = db.as_public_mut().as_package_data_mut().as_idx_mut(id) {
-                            pde.as_status_info_mut().as_error_mut().ser(&Some(e))?;
-                        }
-                        Ok(())
-                    })
-                    .await
-                    .result?;
-            }
-        }
-        shutdown_err?;
-        Ok(())
+        Self::load_locked(ctx, id, disposition, &mut service).await
     }
 
-    /// Restarts the running services that still mount a volume root a rollback of this
-    /// package replaced. Returns immediately; a service with an operation in flight
-    /// restarts once that finishes.
-    pub(super) fn restart_stranded(&self, ctx: &RpcContext, id: &PackageId) {
-        let stranded = match InstallBackup::of(id).superseded_mounts() {
-            Ok(mounts) => !mounts.is_empty(),
+    fn load_locked<'a>(
+        ctx: &'a RpcContext,
+        id: &'a PackageId,
+        disposition: LoadDisposition,
+        service: &'a mut Option<ServiceRef>,
+    ) -> BoxFuture<'a, Result<(), Error>> {
+        async move {
+            let shutdown = match service.take() {
+                Some(service) => service.shutdown(None).await,
+                None => Ok(()),
+            };
+            let (loaded, error) = match Service::load(ctx, id, disposition).await {
+                Ok(loaded) => (loaded, None),
+                Err(e) => {
+                    tracing::error!("Error loading service: {e}");
+                    tracing::debug!("{e:?}");
+                    (None, Some(ErrorData::from(e)))
+                }
+            };
+            ctx.db
+                .mutate(|db| {
+                    if let Some(pde) = db.as_public_mut().as_package_data_mut().as_idx_mut(id) {
+                        pde.as_status_info_mut().as_error_mut().ser(&error)?;
+                    }
+                    Ok(())
+                })
+                .await
+                .result?;
+            *service = loaded;
+            shutdown
+        }
+        .boxed()
+    }
+
+    /// Replaces stranded runtimes without changing their start intent.
+    pub(super) fn reload_stranded(&self, ctx: &RpcContext, id: &PackageId) {
+        let backup = InstallBackup::of(id);
+        let mounts = match backup.superseded_mounts() {
+            Ok(mounts) if !mounts.is_empty() => mounts,
+            Ok(_) => return,
             Err(e) => {
                 tracing::error!("Error finding mounts of the replaced volumes of {id}: {e}");
                 tracing::debug!("{e:?}");
-                false
+                return;
             }
         };
-        if !stranded {
-            return;
-        }
-        for (dependent, service) in self.0.mutate(|map| map.clone()) {
-            let ctx = ctx.clone();
-            let id = id.clone();
-            tokio::spawn(async move {
-                async {
-                    let service = service.read_owned().await;
-                    let Some(container) = service
-                        .as_ref()
-                        .and_then(|s| s.seed.persistent_container.lxc_container.get())
-                    else {
-                        return Ok(());
-                    };
-                    // The service can have remounted or restarted since.
-                    if InstallBackup::of(&id)
-                        .superseded_mounts()?
-                        .iter()
-                        .any(|mount| mount.starts_with(container.rootfs_dir()))
-                    {
-                        tracing::info!(
-                            "Restarting {dependent}: it mounts volumes of {id} from before a rollback"
-                        );
-                        crate::control::restart(ctx, ControlParams { id: dependent }).await?;
+        let slots = self.0.peek(Clone::clone);
+        let provider = self.entry(id);
+        let ctx = ctx.clone();
+        let id = id.clone();
+        tokio::spawn(async move {
+            // Consumers can query the provider during init.
+            drop(provider.read_owned().await);
+            let mut candidates = slots
+                .into_iter()
+                .filter(|(dependent, _)| dependent != &id)
+                .map(|(dependent, slot)| {
+                    let mounts = &mounts;
+                    async move {
+                        let affected = slot
+                            .read()
+                            .await
+                            .as_ref()
+                            .is_some_and(|service| Self::mounts_any(service, mounts));
+                        affected.then_some((dependent, slot))
                     }
-                    Ok::<_, Error>(())
+                })
+                .collect::<FuturesUnordered<_>>();
+            while let Some(candidate) = candidates.next().await {
+                if let Some((dependent, slot)) = candidate {
+                    Self::reload_if_stranded(&ctx, &id, &dependent, slot, &backup)
+                        .await
+                        .log_err();
                 }
-                .await
-                .log_err();
-            });
+            }
+        });
+    }
+
+    fn mounts_any(service: &ServiceRef, mountpoints: &[PathBuf]) -> bool {
+        service
+            .seed
+            .persistent_container
+            .lxc_container
+            .get()
+            .is_some_and(|container| {
+                mountpoints
+                    .iter()
+                    .any(|mount| mount.starts_with(container.rootfs_dir()))
+            })
+    }
+
+    async fn reload_if_stranded(
+        ctx: &RpcContext,
+        provider: &PackageId,
+        dependent: &PackageId,
+        slot: Arc<RwLock<Option<ServiceRef>>>,
+        backup: &InstallBackup,
+    ) -> Result<(), Error> {
+        let mut service = slot.write_owned().await;
+        let Some(current) = &*service else {
+            return Ok(());
+        };
+        if !Self::mounts_any(current, &backup.superseded_mounts()?) {
+            return Ok(());
         }
+        let installed = ctx
+            .db
+            .peek()
+            .await
+            .as_public()
+            .as_package_data()
+            .as_idx(dependent)
+            .is_some_and(|entry| entry.as_state_info().expect_installed().is_ok());
+        if !installed {
+            return Ok(());
+        }
+        tracing::info!(
+            "Reloading {dependent}: it mounts volumes of {provider} from before a rollback"
+        );
+        Self::load_locked(ctx, dependent, LoadDisposition::Undo, &mut service).await
     }
 
     #[instrument(skip_all)]

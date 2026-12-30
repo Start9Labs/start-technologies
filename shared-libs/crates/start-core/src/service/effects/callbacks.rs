@@ -339,7 +339,7 @@ impl ServiceCallbacks {
             this.get_ssl_certificate
                 .entry((hostnames.clone(), cert.clone(), algorithm))
                 .or_insert_with(|| {
-                    let callbacks = Arc::clone(self);
+                    let callbacks = Arc::downgrade(self);
                     (
                         tokio::spawn(async move {
                             if let Err(e) = async {
@@ -356,11 +356,14 @@ impl ServiceCallbacks {
                                         _ => break,
                                     }
                                 }
-                                if let Some(cbs) = callbacks.mutate(|this| {
-                                    this.get_ssl_certificate
-                                        .remove(&(hostnames, cert, algorithm))
-                                        .and_then(CallbackHandlers::detach_watcher)
-                                }) {
+                                let cbs = callbacks.upgrade().and_then(|callbacks| {
+                                    callbacks.mutate(|this| {
+                                        this.get_ssl_certificate
+                                            .remove(&(hostnames, cert, algorithm))
+                                            .and_then(CallbackHandlers::detach_watcher)
+                                    })
+                                });
+                                if let Some(cbs) = cbs {
                                     cbs.call(vector![]).await?;
                                 }
                                 Ok::<_, Error>(())
