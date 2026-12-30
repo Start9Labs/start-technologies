@@ -77,4 +77,5 @@ The text after the code names the check that failed, and large providers often i
 
 - **[MXToolbox](https://mxtoolbox.com/)** checks DNS records, reverse DNS, and whether an IP address is on the common blocklists.
 - **[mail-tester.com](https://www.mail-tester.com/)** gives you an address to send a test message to, then scores your configuration and content.
+- **[QuorumProof Domain Security Audit](https://quorumproof.com/tools/domain-security-audit/)** checks live DMARC, SPF, DNSSEC, CAA, and SMTP TLS-RPT records (with MX and MTA-STS context) without signup.
 - **[Google Postmaster Tools](https://postmaster.google.com/)** and **[Microsoft SNDS](https://sendersupport.olc.protection.outlook.com/snds/)** show how those providers see your domain or IP, once you send enough mail to them to register.
