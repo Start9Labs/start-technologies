@@ -26,25 +26,12 @@ pub async fn run() {
     }
 }
 
-/// Percent of its transmit time each radio may use, by sensor: radios can share a PHY.
-/// A radio that is off or has no reading is absent.
+/// Percent of its transmit time each confirmed active radio may use, by sensor.
 type Readings = BTreeMap<PathBuf, u8>;
 
 async fn read_radios(sysfs: &Path) -> Readings {
-    let on = radios_on(&sysfs.join("net")).await;
     let mut readings = Readings::new();
-    let Ok(mut entries) = tokio::fs::read_dir(sysfs.join("hwmon")).await else {
-        return readings;
-    };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let sensor = entry.path();
-        let Ok(phy) = tokio::fs::canonicalize(sensor.join("device")).await else {
-            continue;
-        };
-        // The driver retains its last reading while the radio is off.
-        if !on.contains(&phy) {
-            continue;
-        }
+    for sensor in active_sensors(sysfs).await {
         // Zero precedes the firmware's first report.
         if let Some(airtime) = read_number(&sensor.join("throttle1"))
             .await
@@ -55,6 +42,42 @@ async fn read_radios(sysfs: &Path) -> Readings {
         }
     }
     readings
+}
+
+/// A PHY interface cannot establish which radio is active on a shared PHY.
+async fn active_sensors(sysfs: &Path) -> Vec<PathBuf> {
+    let on = radios_on(&sysfs.join("net")).await;
+    let Ok(mut entries) = tokio::fs::read_dir(sysfs.join("hwmon")).await else {
+        return Vec::new();
+    };
+    let mut by_phy = BTreeMap::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let sensor = entry.path();
+        let Ok(phy) = tokio::fs::canonicalize(sensor.join("device")).await else {
+            continue;
+        };
+        if !on.contains(&phy) {
+            continue;
+        }
+        if matches!(
+            tokio::fs::try_exists(sensor.join("throttle1")).await,
+            Ok(false)
+        ) {
+            continue;
+        }
+        by_phy
+            .entry(phy)
+            .and_modify(|sensor| *sensor = None)
+            .or_insert(Some(sensor));
+    }
+    let mut sensors = Vec::new();
+    for sensor in by_phy.into_values().flatten() {
+        // The hwmon class can reuse its numeric IDs after device removal.
+        if let Ok(path) = tokio::fs::canonicalize(sensor).await {
+            sensors.push(path);
+        }
+    }
+    sensors
 }
 
 async fn radios_on(net: &Path) -> BTreeSet<PathBuf> {
@@ -309,12 +332,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn radios_that_share_a_phy_keep_their_own_readings() {
-        let root = sysfs(&[("50", "114000", true), ("100", "57000", true)]);
+    async fn a_shared_phy_interface_does_not_confirm_a_radio_is_active() {
+        let root = sysfs(&[
+            ("100", "57000", true),
+            ("50", "114000", false),
+            ("25", "114000", true),
+        ]);
         let device = root.path().join("hwmon/hwmon1/device");
         std::fs::remove_file(&device).unwrap();
         std::os::unix::fs::symlink(root.path().join("ieee80211/phy0"), &device).unwrap();
-        assert_eq!(airtimes(&read_radios(root.path()).await), [50, 100]);
+        assert_eq!(airtimes(&read_radios(root.path()).await), [25]);
     }
 
     #[tokio::test]
@@ -328,9 +355,10 @@ mod tests {
         let root = sysfs(&[("25", "114000", true), ("50", "114000", true)]);
         let mut watch = HeatWatch::default();
         let start = Instant::now();
+        let sensor = std::fs::canonicalize(root.path().join("hwmon/hwmon0")).unwrap();
         assert_eq!(
             watch.observe(&read_radios(root.path()).await, start),
-            Some(limited(25, root.path().join("hwmon/hwmon0")))
+            Some(limited(25, sensor))
         );
         std::fs::write(root.path().join("hwmon/hwmon0/throttle1"), "100\n").unwrap();
         std::fs::remove_dir_all(root.path().join("net/phy1-ap0")).unwrap();
