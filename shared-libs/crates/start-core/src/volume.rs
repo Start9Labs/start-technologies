@@ -209,9 +209,11 @@ impl InstallBackup {
         else {
             return Vec::new();
         };
-        let root = Path::new(&storage.root)
-            .join(path)
-            .join(self.restore_old.file_name().expect("volume root has a name"));
+        let root = Path::new(&storage.root).join(path).join(
+            self.restore_old
+                .file_name()
+                .expect("volume root has a name"),
+        );
         let device = storage.majmin.clone();
         mounts
             .into_iter()
@@ -838,6 +840,34 @@ mod tests {
         recover_and_sweep(&c.volumes, &BTreeSet::new(), &BTreeSet::from([pkg()])).await?;
 
         assert!(c.ib.is_fresh().await);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn root_replacement_waits_for_a_bind_in_progress() -> Result<(), Error> {
+        let wait = std::time::Duration::from_millis(100);
+        let c = case().await?;
+        seed_tree(&c.ib.live, "updated").await?;
+        seed_tree(&c.ib.backup, "before").await?;
+
+        let bind = InstallBackup::new(&c.volumes, &pkg()).lock_for_bind().await;
+        let restore = c.ib.restore();
+        tokio::pin!(restore);
+        assert!(tokio::time::timeout(wait, &mut restore).await.is_err());
+        assert_eq!(read_marker(&c.ib.live).await.as_deref(), Some("updated"));
+        drop(bind);
+        restore.await?;
+        assert_eq!(read_marker(&c.ib.live).await.as_deref(), Some("before"));
+
+        crate::util::io::rename(&c.ib.live, &c.ib.restore_old).await?;
+        let bind = c.ib.lock_for_bind().await;
+        let resolve = c.ib.resolve_pending();
+        tokio::pin!(resolve);
+        assert!(tokio::time::timeout(wait, &mut resolve).await.is_err());
+        assert!(tokio::fs::metadata(&c.ib.live).await.is_err());
+        drop(bind);
+        resolve.await?;
+        assert_eq!(read_marker(&c.ib.live).await.as_deref(), Some("before"));
         Ok(())
     }
 
