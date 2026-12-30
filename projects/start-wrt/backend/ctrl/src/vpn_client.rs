@@ -2,6 +2,7 @@ use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use clap::Parser;
+use ipnet::IpNet;
 use rpc_toolkit::{from_fn_async_local, HandlerExt, ParentHandler};
 use serde::{Deserialize, Serialize};
 use uciedit::{
@@ -61,6 +62,8 @@ pub struct OutboundVpn {
     /// Resolvers reached through the tunnel. Empty leaves profiles routed through
     /// this VPN on the system DNS servers, or on 1.1.1.1.
     pub dns: Vec<IpAddr>,
+    /// The networks of the tunnel's own addresses, and each DNS server as a single host.
+    pub tunnel_networks: Vec<String>,
     pub status: OutboundVpnStatus,
     /// Seconds since the tunnel's latest handshake, measured on the router.
     /// `None` when it has never completed one.
@@ -231,6 +234,32 @@ fn wg_interface(cfgs: &Configs, name: &str) -> Option<WgInterface> {
         .find(|s| s.name().as_deref() == Some(name))
         .and_then(|s| s.get::<WgInterface>().ok())
         .filter(|wg| wg.is_wireguard())
+}
+
+/// The networks of the tunnel's own addresses, and each DNS server as a single host.
+pub(crate) fn tunnel_networks(cfgs: &Configs, interface: &str) -> Vec<IpNet> {
+    let Some(wg) = wg_interface(cfgs, interface) else {
+        return Vec::new();
+    };
+    let mut networks = Vec::new();
+    for address in wg
+        .addresses
+        .into_iter()
+        .chain(crate::dns::vpn_dns_servers(cfgs, interface))
+    {
+        let Some(network) = address
+            .parse::<IpNet>()
+            .or_else(|_| address.parse::<IpAddr>().map(IpNet::from))
+            .ok()
+            .map(|network| network.trunc())
+        else {
+            continue;
+        };
+        if !networks.contains(&network) {
+            networks.push(network);
+        }
+    }
+    networks
 }
 
 /// Reject a profile outbound that isn't a usable outbound VPN client.
@@ -805,6 +834,10 @@ pub async fn list(_ctx: ServerContext) -> Result<Vec<OutboundVpn>, Error> {
                 mtu: meta.mtu,
                 default_mtu: default_mtu(&cfgs, &meta.interface),
                 dns,
+                tunnel_networks: tunnel_networks(&cfgs, &meta.interface)
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
                 status: OutboundVpnStatus::Disabled,
                 last_handshake_secs: None,
             })
@@ -4646,6 +4679,7 @@ config dnsmasq 'dns_lan'
                 dns_source: String::new(),
                 access_to_new_profiles: false,
                 owns_lan: false,
+                upstream_exemptions: Vec::new(),
             };
             crate::profiles::rewrite_dns_forwarding(&mut cfgs, &profile).unwrap();
         }
@@ -5013,6 +5047,7 @@ config wireguard_wg_inner 'in_peer0'
                     mtu: meta.mtu,
                     default_mtu: default_mtu(&cfgs, &meta.interface),
                     dns: vec![],
+                    tunnel_networks: Vec::new(),
                     status: OutboundVpnStatus::Disabled,
                     last_handshake_secs: None,
                 })

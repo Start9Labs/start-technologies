@@ -89,6 +89,20 @@ pub struct FirewallRule {
     pub _pp_hairpin: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, TypedSection, Default)]
+#[uci(ty = "nat")]
+pub struct FirewallNat {
+    pub name: String,
+    #[uci(default)]
+    pub family: Option<String>,
+    /// The zone that the translated traffic leaves through.
+    pub src: String,
+    #[uci(default)]
+    pub dest_ip: Option<String>,
+    pub proto: Vec<String>,
+    pub target: String,
+}
+
 #[derive(Debug, TypedSection, Default)]
 #[uci(ty = "redirect")]
 pub struct FirewallRedirect {
@@ -490,6 +504,8 @@ pub struct NetworkRoute6 {
 pub struct NetworkRule {
     #[uci(default)]
     pub src: Option<String>,
+    #[uci(default)]
+    pub dest: Option<String>,
     #[uci(default)]
     pub lookup: Option<u32>,
     #[uci(default)]
