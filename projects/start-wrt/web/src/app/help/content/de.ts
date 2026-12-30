@@ -216,9 +216,11 @@ VPN-Clients stellen eine ausgehende Verbindung zu einem VPN-Server her und ermö
 
 Ein klarer und aussagekräftiger Name für die VPN-Verbindung, etwa „Mullvad Schweden“ oder „Arbeits-VPN“, um sie einfach von anderen Verbindungen zu unterscheiden.
 
-### Konfigurationsdatei
+### WireGuard-Konfiguration
 
-Laden Sie eine WireGuard- **.conf** -Datei von Ihrem VPN-Anbieter hoch. Diese Datei enthält die Serveradresse, die Schlüssel und die Verbindungseinstellungen, die zum Aufbau des Tunnels erforderlich sind. Die meisten Anbieter (Mullvad, ProtonVPN, IVPN usw.) bieten WireGuard-Konfigurationsdateien zum Download auf ihrer Website oder in ihrer App an.
+Fügen Sie die WireGuard-Konfiguration Ihres VPN-Anbieters ein oder ziehen Sie ihre **.conf**-Datei in den Dialog. Sie können die Konfiguration vor dem Hinzufügen des VPN bearbeiten. Die Konfiguration enthält die Serveradresse, die Schlüssel und die Verbindungseinstellungen, die zum Aufbau des Tunnels erforderlich sind. Die meisten Anbieter (Mullvad, ProtonVPN, IVPN usw.) bieten WireGuard-Konfigurationsdateien zum Download auf ihrer Website oder in ihrer App an.
+
+Wenn die **AllowedIPs** der Konfiguration einen Teil des Internets auslassen, warnt der Dialog, dass Profile, die über dieses VPN geleitet werden, den Rest des Internets nicht erreichen. **Jede Adresse über dieses VPN erreichbar machen** setzt **AllowedIPs** auf \`0.0.0.0/0\` und \`::/0\` und behält nur die Adressfamilien, für die der Tunnel eine Adresse hat. Wenn Sie das Kästchen wieder abwählen, stellt der Dialog die ursprünglichen **AllowedIPs** wieder her.
 
 ### Verbindet sich über
 

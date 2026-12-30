@@ -216,9 +216,11 @@ VPN clients create an outbound connection to a VPN server, allowing devices to s
 
 A clear and descriptive name for the VPN connection, such as "Mullvad Sweden" or "Work VPN," to easily differentiate it from other connections.
 
-### Config File
+### WireGuard config
 
-Upload a WireGuard **.conf** file from your VPN provider. This file contains the server address, keys, and connection settings needed to establish the tunnel. Most providers (Mullvad, ProtonVPN, IVPN, etc.) offer WireGuard config file downloads from their website or app.
+Paste the WireGuard config from your VPN provider, or drop its **.conf** file into the dialog. You can edit the config before adding the VPN. The config contains the server address, keys, and connection settings needed to establish the tunnel. Most providers (Mullvad, ProtonVPN, IVPN, etc.) offer WireGuard config file downloads from their website or app.
+
+When the config's **AllowedIPs** leave out part of the internet, the dialog warns that profiles routed through this VPN can't reach the rest of the internet. **Allow every address to be reached through this VPN** sets **AllowedIPs** to \`0.0.0.0/0\` and \`::/0\`, keeping only the address families that the tunnel has an address for. Unticking the box restores the original **AllowedIPs**.
 
 ### Connects via
 
