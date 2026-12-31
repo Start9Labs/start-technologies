@@ -190,6 +190,28 @@ rpc_toolkit::reflect_ts!(MyParams);
 rpc_toolkit::ts_export!(MyParams, namespaces = [""]);
 ```
 
+Update commands take their clap bindings from the same reflection instead of
+clap's derive, so `Patch` and `Nullable` fields work on both surfaces:
+
+```rust
+#[derive(Deserialize, Serialize, visit_rs::VisitFields)]
+#[serde(rename_all = "camelCase")]
+pub struct SetThingParams {
+    #[visit(cli(help = "help.arg.thing-id"))]
+    pub id: ThingId,
+    #[serde(default, skip_serializing_if = "Patch::is_keep")]
+    #[visit(cli(long, help = "help.arg.thing-label", clear_help = "help.arg.clear-thing-label"))]
+    pub label: Patch<String>,
+}
+
+rpc_toolkit::visit_cli!(SetThingParams);
+rpc_toolkit::reflect_ts!(SetThingParams);
+```
+
+A field type needs `CliArg`: `rpc_toolkit::cli_value!` for a `FromStr + Serialize`
+type, `cli_value_enum!` for a `clap::ValueEnum`, or `cli_rpc_only!` for a type the
+CLI never sets.
+
 ### Middleware Injection
 
 Auth middleware can inject values into params using special field names:
@@ -217,7 +239,7 @@ rpc_toolkit::reflect_ts!(MyParams);
 
 ### Adding a New RPC Endpoint
 
-1. Define params struct with `Deserialize, Serialize, Parser, visit_rs::VisitFields` and an adjacent `rpc_toolkit::reflect_ts!` bridge (skip if no params needed)
+1. Define params struct with `Deserialize, Serialize, Parser, visit_rs::VisitFields` (or `visit_cli!` in place of `Parser` for an update command) and an adjacent `rpc_toolkit::reflect_ts!` bridge (skip if no params needed)
 2. Choose handler type based on sync/async and thread-safety
 3. Write handler function taking `(Context, Params) -> Result<Response, Error>` (omit Params if none needed)
 4. Add to parent handler with appropriate extensions (display modifiers before `with_about`) and a CLI binding, as required by the root `AGENTS.md`
