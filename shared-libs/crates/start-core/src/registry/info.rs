@@ -75,6 +75,7 @@ pub fn info_api<C: Context>() -> ParentHandler<C, WithIoFormat<Empty>> {
         .subcommand(
             "set-icon",
             from_fn_async(cli_set_icon)
+                .no_ts()
                 .no_display()
                 .with_about("about.set-registry-icon"),
         )
