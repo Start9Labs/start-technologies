@@ -14,6 +14,7 @@ use crate::prelude::*;
 use crate::system::{get_wan_ipv6s, has_global_ipv6};
 use crate::utils::{DeserializeStdin, HandlerExtSerde};
 use crate::{profiles, vpn_client, CtrlContext};
+use rpc_toolkit::Nullable;
 
 /// Returns the serde-serialized string representation of an enum variant (e.g. "dhcp", "6rd").
 fn serde_name(v: &impl Serialize) -> String {
@@ -69,21 +70,11 @@ rpc_toolkit::reflect_ts!(WanIpv4Response);
 #[derive(Debug, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct WanIpv4SetRequest {
     pub mode: WanIpv4Mode,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub address: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub netmask: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub gateway: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub username: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub password: Option<String>,
+    pub address: Nullable<String>,
+    pub netmask: Nullable<String>,
+    pub gateway: Nullable<String>,
+    pub username: Nullable<String>,
+    pub password: Nullable<String>,
     /// PPPoE's device. Null keeps the WAN interface's device.
     #[serde(deserialize_with = "Option::deserialize")]
     #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
@@ -125,31 +116,15 @@ rpc_toolkit::reflect_ts!(WanIpv6Response);
 #[derive(Debug, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct WanIpv6SetRequest {
     pub mode: WanIpv6Mode,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub address: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub prefix: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub gateway: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub ip6prefix: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub ip6prefixlen: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub ip4prefixlen: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub border_relay: Option<String>,
+    pub address: Nullable<String>,
+    pub prefix: Nullable<String>,
+    pub gateway: Nullable<String>,
+    pub ip6prefix: Nullable<String>,
+    pub ip6prefixlen: Nullable<String>,
+    pub ip4prefixlen: Nullable<String>,
+    pub border_relay: Nullable<String>,
     /// Static mode: LAN prefix pool for sub-delegation, e.g. "2001:db8:abcd::/48"
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub lan_prefix: Option<String>,
+    pub lan_prefix: Nullable<String>,
 }
 rpc_toolkit::reflect_ts!(WanIpv6SetRequest);
 
@@ -174,9 +149,7 @@ rpc_toolkit::reflect_ts!(WanMacResponse);
 #[derive(Debug, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct WanMacSetRequest {
     pub strategy: MacStrategy,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub mac: Option<String>,
+    pub mac: Nullable<String>,
 }
 rpc_toolkit::reflect_ts!(WanMacSetRequest);
 
@@ -200,12 +173,7 @@ rpc_toolkit::reflect_ts!(WanDnsResponse);
 #[derive(Debug, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct WanDnsSetRequest {
     pub mode: DnsMode,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(
-        input_wire = "Option<Vec<DnsServer>>",
-        type_attributes(visit::input_wire)
-    )]
-    pub servers: Option<Vec<DnsServer>>,
+    pub servers: Nullable<Vec<DnsServer>>,
 }
 rpc_toolkit::reflect_ts!(WanDnsSetRequest);
 
@@ -238,21 +206,11 @@ rpc_toolkit::reflect_ts!(WanDdnsResponse);
 pub struct WanDdnsSetRequest {
     pub enabled: bool,
     pub provider: DdnsProvider,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub hostname: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub username: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub password: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub token: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub zone: Option<String>,
+    pub hostname: Nullable<String>,
+    pub username: Nullable<String>,
+    pub password: Nullable<String>,
+    pub token: Nullable<String>,
+    pub zone: Nullable<String>,
 }
 rpc_toolkit::reflect_ts!(WanDdnsSetRequest);
 
@@ -477,7 +435,7 @@ pub async fn ipv4_set<C: CtrlContext>(
                             iface.proto = InterfaceProto::STATIC;
                             iface.ipaddr = address;
                             iface.netmask = netmask;
-                            iface.gateway = req.gateway.clone();
+                            iface.gateway = req.gateway.clone().into();
                             iface.username = None;
                             iface.password = None;
                             iface.ipv6 = None;
@@ -492,8 +450,8 @@ pub async fn ipv4_set<C: CtrlContext>(
                         }
                         WanIpv4Mode::Pppoe => {
                             iface.proto = InterfaceProto::PPPOE;
-                            iface.username = req.username.clone();
-                            iface.password = req.password.clone();
+                            iface.username = req.username.clone().into();
+                            iface.password = req.password.clone().into();
                             if let Some(dev) = &req.device {
                                 iface.device = dev.clone();
                             }
@@ -740,7 +698,7 @@ pub async fn ipv6_set<C: CtrlContext>(
                     ..Default::default()
                 },
                 WanIpv6Mode::Static => {
-                    let ip6addr = match (&req.address, &req.prefix) {
+                    let ip6addr = match (&*req.address, &*req.prefix) {
                         (Some(addr), Some(pfx)) => Some(format!("{}{}", addr, pfx)),
                         (Some(addr), None) => Some(addr.clone()),
                         _ => None,
@@ -751,16 +709,16 @@ pub async fn ipv6_set<C: CtrlContext>(
                         device: WAN6_DEVICE.to_string(),
                         proto: InterfaceProto::STATIC,
                         ip6addr,
-                        ip6gw: req.gateway.clone(),
-                        ip6prefix,
+                        ip6gw: req.gateway.clone().into(),
+                        ip6prefix: ip6prefix.into(),
                         ..Default::default()
                     }
                 }
                 WanIpv6Mode::SixRd => NetworkInterface {
                     device: WAN6_DEVICE.to_string(),
                     proto: InterfaceProto::SIXRD,
-                    peeraddr: req.border_relay.clone(),
-                    ip6prefix: req.ip6prefix.clone(),
+                    peeraddr: req.border_relay.clone().into(),
+                    ip6prefix: req.ip6prefix.clone().into(),
                     ip6prefixlen: req
                         .ip6prefixlen
                         .as_ref()
@@ -894,7 +852,7 @@ pub async fn mac_set<C: CtrlContext>(
     ctx: C,
     DeserializeStdin(req): DeserializeStdin<WanMacSetRequest>,
 ) -> Result<(), Error> {
-    let mac = match (req.strategy, req.mac) {
+    let mac = match (req.strategy, req.mac.0) {
         (MacStrategy::Router, _) => None,
         (MacStrategy::Custom, Some(mac)) if !mac.is_empty() => Some(mac),
         (MacStrategy::Custom, _) => {
@@ -1162,7 +1120,7 @@ pub async fn ddns_set<C: CtrlContext>(
     DeserializeStdin(req): DeserializeStdin<WanDdnsSetRequest>,
 ) -> Result<(), Error> {
     // Token-based providers use ddns-scripts' password option for the token
-    let password = req.token.clone().or(req.password.clone());
+    let password = req.token.0.clone().or(req.password.0.clone());
     let (username, domain) = match &req.provider {
         // ddns-scripts' cloudflare script requires username to be the literal
         // "Bearer" for API-token auth, and domain in `host@zone` form — the
@@ -1193,7 +1151,7 @@ pub async fn ddns_set<C: CtrlContext>(
             };
             (Some("Bearer".to_string()), Some(format!("{host}@{zone}")))
         }
-        _ => (req.username.clone(), req.hostname.clone()),
+        _ => (req.username.0.clone(), req.hostname.0.clone()),
     };
 
     let mut retries = 4;
@@ -1223,7 +1181,7 @@ pub async fn ddns_set<C: CtrlContext>(
             password: if req.enabled { password.clone() } else { None },
             domain: if req.enabled { domain.clone() } else { None },
             lookup_host: if req.enabled {
-                req.hostname.clone()
+                req.hostname.clone().into()
             } else {
                 None
             },
@@ -1318,11 +1276,11 @@ mod tests {
                 ctx.clone(),
                 DeserializeStdin(WanIpv4SetRequest {
                     mode,
-                    address: Some("203.0.113.9".into()),
-                    netmask: Some("255.255.255.0".into()),
-                    gateway: Some("203.0.113.1".into()),
-                    username: Some("user".into()),
-                    password: Some("pass".into()),
+                    address: Nullable(Some("203.0.113.9".into())),
+                    netmask: Nullable(Some("255.255.255.0".into())),
+                    gateway: Nullable(Some("203.0.113.1".into())),
+                    username: Nullable(Some("user".into())),
+                    password: Nullable(Some("pass".into())),
                     device: None,
                 }),
             )
@@ -1414,11 +1372,11 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv4SetRequest {
                 mode: WanIpv4Mode::Static,
-                address: Some("10.0.0.2".to_string()),
-                netmask: Some("255.255.255.0".to_string()),
-                gateway: Some("10.0.0.1".to_string()),
-                username: None,
-                password: None,
+                address: Nullable(Some("10.0.0.2".to_string())),
+                netmask: Nullable(Some("255.255.255.0".to_string())),
+                gateway: Nullable(Some("10.0.0.1".to_string())),
+                username: Nullable(None),
+                password: Nullable(None),
                 device: None,
             }),
         )
@@ -1441,11 +1399,11 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv4SetRequest {
                 mode: WanIpv4Mode::Pppoe,
-                address: None,
-                netmask: None,
-                gateway: None,
-                username: Some("user@isp".to_string()),
-                password: Some("secret".to_string()),
+                address: Nullable(None),
+                netmask: Nullable(None),
+                gateway: Nullable(None),
+                username: Nullable(Some("user@isp".to_string())),
+                password: Nullable(Some("secret".to_string())),
                 device: None,
             }),
         )
@@ -1469,11 +1427,11 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv4SetRequest {
                 mode: WanIpv4Mode::Pppoe,
-                address: None,
-                netmask: None,
-                gateway: None,
-                username: Some("user@isp".to_string()),
-                password: Some("secret".to_string()),
+                address: Nullable(None),
+                netmask: Nullable(None),
+                gateway: Nullable(None),
+                username: Nullable(Some("user@isp".to_string())),
+                password: Nullable(Some("secret".to_string())),
                 device: None,
             }),
         )
@@ -1483,11 +1441,11 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv4SetRequest {
                 mode: WanIpv4Mode::Dhcp,
-                address: None,
-                netmask: None,
-                gateway: None,
-                username: None,
-                password: None,
+                address: Nullable(None),
+                netmask: Nullable(None),
+                gateway: Nullable(None),
+                username: Nullable(None),
+                password: Nullable(None),
                 device: None,
             }),
         )
@@ -1548,14 +1506,14 @@ config interface 'wan6'
             ctx.clone(),
             DeserializeStdin(WanIpv6SetRequest {
                 mode: WanIpv6Mode::Disabled,
-                address: None,
-                prefix: None,
-                gateway: None,
-                ip6prefix: None,
-                ip6prefixlen: None,
-                ip4prefixlen: None,
-                border_relay: None,
-                lan_prefix: None,
+                address: Nullable(None),
+                prefix: Nullable(None),
+                gateway: Nullable(None),
+                ip6prefix: Nullable(None),
+                ip6prefixlen: Nullable(None),
+                ip4prefixlen: Nullable(None),
+                border_relay: Nullable(None),
+                lan_prefix: Nullable(None),
             }),
         )
         .await
@@ -1588,14 +1546,14 @@ config interface 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv6SetRequest {
                 mode: WanIpv6Mode::Disabled,
-                address: None,
-                prefix: None,
-                gateway: None,
-                ip6prefix: None,
-                ip6prefixlen: None,
-                ip4prefixlen: None,
-                border_relay: None,
-                lan_prefix: None,
+                address: Nullable(None),
+                prefix: Nullable(None),
+                gateway: Nullable(None),
+                ip6prefix: Nullable(None),
+                ip6prefixlen: Nullable(None),
+                ip4prefixlen: Nullable(None),
+                border_relay: Nullable(None),
+                lan_prefix: Nullable(None),
             }),
         )
         .await
@@ -1621,14 +1579,14 @@ config interface 'wan'
                 ctx.clone(),
                 DeserializeStdin(WanIpv6SetRequest {
                     mode,
-                    address: None,
-                    prefix: None,
-                    gateway: None,
-                    ip6prefix: None,
-                    ip6prefixlen: None,
-                    ip4prefixlen: None,
-                    border_relay: None,
-                    lan_prefix: None,
+                    address: Nullable(None),
+                    prefix: Nullable(None),
+                    gateway: Nullable(None),
+                    ip6prefix: Nullable(None),
+                    ip6prefixlen: Nullable(None),
+                    ip4prefixlen: Nullable(None),
+                    border_relay: Nullable(None),
+                    lan_prefix: Nullable(None),
                 }),
             )
             .await
@@ -1666,7 +1624,7 @@ config interface 'wan'
             ctx.clone(),
             DeserializeStdin(WanMacSetRequest {
                 strategy: MacStrategy::Custom,
-                mac: Some("AA:BB:CC:DD:EE:FF".to_string()),
+                mac: Nullable(Some("AA:BB:CC:DD:EE:FF".to_string())),
             }),
         )
         .await
@@ -1749,7 +1707,7 @@ config zone
             ctx.clone(),
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Custom,
-                servers: Some(vec![
+                servers: Nullable(Some(vec![
                     DnsServer {
                         address: "1.1.1.1".into(),
                         ssl: false,
@@ -1758,7 +1716,7 @@ config zone
                         address: "8.8.8.8".into(),
                         ssl: true,
                     },
-                ]),
+                ])),
             }),
         )
         .await
@@ -1862,11 +1820,11 @@ config service 'wan'
             DeserializeStdin(WanDdnsSetRequest {
                 enabled: true,
                 provider: DdnsProvider::Cloudflare,
-                hostname: Some("mysite.example.com".to_string()),
-                username: None,
-                password: None,
-                token: Some("cf-api-token-123".to_string()),
-                zone: Some("example.com".to_string()),
+                hostname: Nullable(Some("mysite.example.com".to_string())),
+                username: Nullable(None),
+                password: Nullable(None),
+                token: Nullable(Some("cf-api-token-123".to_string())),
+                zone: Nullable(Some("example.com".to_string())),
             }),
         )
         .await
@@ -1901,11 +1859,11 @@ config service 'wan'
             DeserializeStdin(WanDdnsSetRequest {
                 enabled: true,
                 provider: DdnsProvider::Cloudflare,
-                hostname: Some("example.com".to_string()),
-                username: None,
-                password: None,
-                token: Some("cf-api-token-123".to_string()),
-                zone: Some("example.com".to_string()),
+                hostname: Nullable(Some("example.com".to_string())),
+                username: Nullable(None),
+                password: Nullable(None),
+                token: Nullable(Some("cf-api-token-123".to_string())),
+                zone: Nullable(Some("example.com".to_string())),
             }),
         )
         .await
@@ -1930,11 +1888,11 @@ config service 'wan'
             DeserializeStdin(WanDdnsSetRequest {
                 enabled: true,
                 provider: DdnsProvider::Cloudflare,
-                hostname: Some("mysite.example.com".to_string()),
-                username: None,
-                password: None,
-                token: Some("cf-api-token-123".to_string()),
-                zone: None,
+                hostname: Nullable(Some("mysite.example.com".to_string())),
+                username: Nullable(None),
+                password: Nullable(None),
+                token: Nullable(Some("cf-api-token-123".to_string())),
+                zone: Nullable(None),
             }),
         )
         .await
@@ -1954,11 +1912,11 @@ config service 'wan'
                 DeserializeStdin(WanDdnsSetRequest {
                     enabled: true,
                     provider: DdnsProvider::Cloudflare,
-                    hostname: Some(hostname.to_string()),
-                    username: None,
-                    password: None,
-                    token: Some("cf-api-token-123".to_string()),
-                    zone: Some("example.com".to_string()),
+                    hostname: Nullable(Some(hostname.to_string())),
+                    username: Nullable(None),
+                    password: Nullable(None),
+                    token: Nullable(Some("cf-api-token-123".to_string())),
+                    zone: Nullable(Some("example.com".to_string())),
                 }),
             )
             .await
@@ -2004,11 +1962,11 @@ config service 'wan'
             DeserializeStdin(WanDdnsSetRequest {
                 enabled: true,
                 provider: DdnsProvider::Freedns,
-                hostname: Some("myhost.mooo.com".to_string()),
-                username: None,
-                password: None,
-                token: Some("freedns-update-key".to_string()),
-                zone: None,
+                hostname: Nullable(Some("myhost.mooo.com".to_string())),
+                username: Nullable(None),
+                password: Nullable(None),
+                token: Nullable(Some("freedns-update-key".to_string())),
+                zone: Nullable(None),
             }),
         )
         .await
@@ -2061,11 +2019,11 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv4SetRequest {
                 mode: WanIpv4Mode::Static,
-                address: Some("192.168.10.69".to_string()),
-                netmask: Some("255.255.255.0".to_string()),
-                gateway: Some("192.168.10.1".to_string()),
-                username: None,
-                password: None,
+                address: Nullable(Some("192.168.10.69".to_string())),
+                netmask: Nullable(Some("255.255.255.0".to_string())),
+                gateway: Nullable(Some("192.168.10.1".to_string())),
+                username: Nullable(None),
+                password: Nullable(None),
                 device: None,
             }),
         )
@@ -2090,10 +2048,10 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Custom,
-                servers: Some(vec![DnsServer {
+                servers: Nullable(Some(vec![DnsServer {
                     address: "1.1.1.1".into(),
                     ssl: false,
-                }]),
+                }])),
             }),
         )
         .await
@@ -2104,11 +2062,11 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv4SetRequest {
                 mode: WanIpv4Mode::Static,
-                address: Some("192.168.10.69".to_string()),
-                netmask: Some("255.255.255.0".to_string()),
-                gateway: Some("192.168.10.1".to_string()),
-                username: None,
-                password: None,
+                address: Nullable(Some("192.168.10.69".to_string())),
+                netmask: Nullable(Some("255.255.255.0".to_string())),
+                gateway: Nullable(Some("192.168.10.1".to_string())),
+                username: Nullable(None),
+                password: Nullable(None),
                 device: None,
             }),
         )
@@ -2139,11 +2097,11 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv4SetRequest {
                 mode: WanIpv4Mode::Static,
-                address: Some("10.0.0.2".to_string()),
-                netmask: Some("255.255.255.0".to_string()),
-                gateway: Some("10.0.0.1".to_string()),
-                username: None,
-                password: None,
+                address: Nullable(Some("10.0.0.2".to_string())),
+                netmask: Nullable(Some("255.255.255.0".to_string())),
+                gateway: Nullable(Some("10.0.0.1".to_string())),
+                username: Nullable(None),
+                password: Nullable(None),
                 device: None,
             }),
         )
@@ -2155,11 +2113,11 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv4SetRequest {
                 mode: WanIpv4Mode::Dhcp,
-                address: None,
-                netmask: None,
-                gateway: None,
-                username: None,
-                password: None,
+                address: Nullable(None),
+                netmask: Nullable(None),
+                gateway: Nullable(None),
+                username: Nullable(None),
+                password: Nullable(None),
                 device: None,
             }),
         )
@@ -2183,11 +2141,11 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv4SetRequest {
                 mode: WanIpv4Mode::Pppoe,
-                address: None,
-                netmask: None,
-                gateway: None,
-                username: Some("user@isp".to_string()),
-                password: Some("secret".to_string()),
+                address: Nullable(None),
+                netmask: Nullable(None),
+                gateway: Nullable(None),
+                username: Nullable(Some("user@isp".to_string())),
+                password: Nullable(Some("secret".to_string())),
                 device: None,
             }),
         )
@@ -2198,11 +2156,11 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv4SetRequest {
                 mode: WanIpv4Mode::Dhcp,
-                address: None,
-                netmask: None,
-                gateway: None,
-                username: None,
-                password: None,
+                address: Nullable(None),
+                netmask: Nullable(None),
+                gateway: Nullable(None),
+                username: Nullable(None),
+                password: Nullable(None),
                 device: None,
             }),
         )
@@ -2225,11 +2183,11 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv4SetRequest {
                 mode: WanIpv4Mode::Static,
-                address: Some("10.0.0.2".to_string()),
-                netmask: Some("255.255.255.0".to_string()),
-                gateway: Some("10.0.0.1".to_string()),
-                username: None,
-                password: None,
+                address: Nullable(Some("10.0.0.2".to_string())),
+                netmask: Nullable(Some("255.255.255.0".to_string())),
+                gateway: Nullable(Some("10.0.0.1".to_string())),
+                username: Nullable(None),
+                password: Nullable(None),
                 device: None,
             }),
         )
@@ -2240,11 +2198,11 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv4SetRequest {
                 mode: WanIpv4Mode::Pppoe,
-                address: None,
-                netmask: None,
-                gateway: None,
-                username: Some("user@isp".to_string()),
-                password: Some("secret".to_string()),
+                address: Nullable(None),
+                netmask: Nullable(None),
+                gateway: Nullable(None),
+                username: Nullable(Some("user@isp".to_string())),
+                password: Nullable(Some("secret".to_string())),
                 device: None,
             }),
         )
@@ -2272,14 +2230,14 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv6SetRequest {
                 mode: WanIpv6Mode::Disabled,
-                address: None,
-                prefix: None,
-                gateway: None,
-                ip6prefix: None,
-                ip6prefixlen: None,
-                ip4prefixlen: None,
-                border_relay: None,
-                lan_prefix: None,
+                address: Nullable(None),
+                prefix: Nullable(None),
+                gateway: Nullable(None),
+                ip6prefix: Nullable(None),
+                ip6prefixlen: Nullable(None),
+                ip4prefixlen: Nullable(None),
+                border_relay: Nullable(None),
+                lan_prefix: Nullable(None),
             }),
         )
         .await
@@ -2289,14 +2247,14 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv6SetRequest {
                 mode: WanIpv6Mode::Slaac,
-                address: None,
-                prefix: None,
-                gateway: None,
-                ip6prefix: None,
-                ip6prefixlen: None,
-                ip4prefixlen: None,
-                border_relay: None,
-                lan_prefix: None,
+                address: Nullable(None),
+                prefix: Nullable(None),
+                gateway: Nullable(None),
+                ip6prefix: Nullable(None),
+                ip6prefixlen: Nullable(None),
+                ip4prefixlen: Nullable(None),
+                border_relay: Nullable(None),
+                lan_prefix: Nullable(None),
             }),
         )
         .await
@@ -2316,14 +2274,14 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv6SetRequest {
                 mode: WanIpv6Mode::Dhcpv6,
-                address: None,
-                prefix: None,
-                gateway: None,
-                ip6prefix: None,
-                ip6prefixlen: None,
-                ip4prefixlen: None,
-                border_relay: None,
-                lan_prefix: None,
+                address: Nullable(None),
+                prefix: Nullable(None),
+                gateway: Nullable(None),
+                ip6prefix: Nullable(None),
+                ip6prefixlen: Nullable(None),
+                ip4prefixlen: Nullable(None),
+                border_relay: Nullable(None),
+                lan_prefix: Nullable(None),
             }),
         )
         .await
@@ -2343,14 +2301,14 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv6SetRequest {
                 mode: WanIpv6Mode::Static,
-                address: Some("fd00::2".to_string()),
-                prefix: Some("/64".to_string()),
-                gateway: Some("fd00::1".to_string()),
-                ip6prefix: None,
-                ip6prefixlen: None,
-                ip4prefixlen: None,
-                border_relay: None,
-                lan_prefix: None,
+                address: Nullable(Some("fd00::2".to_string())),
+                prefix: Nullable(Some("/64".to_string())),
+                gateway: Nullable(Some("fd00::1".to_string())),
+                ip6prefix: Nullable(None),
+                ip6prefixlen: Nullable(None),
+                ip4prefixlen: Nullable(None),
+                border_relay: Nullable(None),
+                lan_prefix: Nullable(None),
             }),
         )
         .await
@@ -2373,14 +2331,14 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv6SetRequest {
                 mode: WanIpv6Mode::SixRd,
-                address: None,
-                prefix: None,
-                gateway: None,
-                ip6prefix: Some("2001:db8::".to_string()),
-                ip6prefixlen: Some("/32".to_string()),
-                ip4prefixlen: Some("/0".to_string()),
-                border_relay: Some("203.0.113.1".to_string()),
-                lan_prefix: None,
+                address: Nullable(None),
+                prefix: Nullable(None),
+                gateway: Nullable(None),
+                ip6prefix: Nullable(Some("2001:db8::".to_string())),
+                ip6prefixlen: Nullable(Some("/32".to_string())),
+                ip4prefixlen: Nullable(Some("/0".to_string())),
+                border_relay: Nullable(Some("203.0.113.1".to_string())),
+                lan_prefix: Nullable(None),
             }),
         )
         .await
@@ -2406,14 +2364,14 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv6SetRequest {
                 mode: WanIpv6Mode::Static,
-                address: Some("fd00::2".to_string()),
-                prefix: Some("/64".to_string()),
-                gateway: Some("fd00::1".to_string()),
-                ip6prefix: None,
-                ip6prefixlen: None,
-                ip4prefixlen: None,
-                border_relay: None,
-                lan_prefix: None,
+                address: Nullable(Some("fd00::2".to_string())),
+                prefix: Nullable(Some("/64".to_string())),
+                gateway: Nullable(Some("fd00::1".to_string())),
+                ip6prefix: Nullable(None),
+                ip6prefixlen: Nullable(None),
+                ip4prefixlen: Nullable(None),
+                border_relay: Nullable(None),
+                lan_prefix: Nullable(None),
             }),
         )
         .await
@@ -2423,14 +2381,14 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv6SetRequest {
                 mode: WanIpv6Mode::Slaac,
-                address: None,
-                prefix: None,
-                gateway: None,
-                ip6prefix: None,
-                ip6prefixlen: None,
-                ip4prefixlen: None,
-                border_relay: None,
-                lan_prefix: None,
+                address: Nullable(None),
+                prefix: Nullable(None),
+                gateway: Nullable(None),
+                ip6prefix: Nullable(None),
+                ip6prefixlen: Nullable(None),
+                ip4prefixlen: Nullable(None),
+                border_relay: Nullable(None),
+                lan_prefix: Nullable(None),
             }),
         )
         .await
@@ -2452,14 +2410,14 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv6SetRequest {
                 mode: WanIpv6Mode::SixRd,
-                address: None,
-                prefix: None,
-                gateway: None,
-                ip6prefix: Some("2001:db8::".to_string()),
-                ip6prefixlen: Some("/32".to_string()),
-                ip4prefixlen: Some("/0".to_string()),
-                border_relay: Some("203.0.113.1".to_string()),
-                lan_prefix: None,
+                address: Nullable(None),
+                prefix: Nullable(None),
+                gateway: Nullable(None),
+                ip6prefix: Nullable(Some("2001:db8::".to_string())),
+                ip6prefixlen: Nullable(Some("/32".to_string())),
+                ip4prefixlen: Nullable(Some("/0".to_string())),
+                border_relay: Nullable(Some("203.0.113.1".to_string())),
+                lan_prefix: Nullable(None),
             }),
         )
         .await
@@ -2469,14 +2427,14 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanIpv6SetRequest {
                 mode: WanIpv6Mode::Disabled,
-                address: None,
-                prefix: None,
-                gateway: None,
-                ip6prefix: None,
-                ip6prefixlen: None,
-                ip4prefixlen: None,
-                border_relay: None,
-                lan_prefix: None,
+                address: Nullable(None),
+                prefix: Nullable(None),
+                gateway: Nullable(None),
+                ip6prefix: Nullable(None),
+                ip6prefixlen: Nullable(None),
+                ip4prefixlen: Nullable(None),
+                border_relay: Nullable(None),
+                lan_prefix: Nullable(None),
             }),
         )
         .await
@@ -2502,7 +2460,7 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanMacSetRequest {
                 strategy: MacStrategy::Custom,
-                mac: Some("AA:BB:CC:DD:EE:FF".to_string()),
+                mac: Nullable(Some("AA:BB:CC:DD:EE:FF".to_string())),
             }),
         )
         .await
@@ -2512,7 +2470,7 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanMacSetRequest {
                 strategy: MacStrategy::Router,
-                mac: None,
+                mac: Nullable(None),
             }),
         )
         .await
@@ -2535,10 +2493,10 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Custom,
-                servers: Some(vec![DnsServer {
+                servers: Nullable(Some(vec![DnsServer {
                     address: "1.1.1.1".into(),
                     ssl: false,
-                }]),
+                }])),
             }),
         )
         .await
@@ -2548,7 +2506,7 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Isp,
-                servers: None,
+                servers: Nullable(None),
             }),
         )
         .await
@@ -2571,10 +2529,10 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Custom,
-                servers: Some(vec![DnsServer {
+                servers: Nullable(Some(vec![DnsServer {
                     address: "9.9.9.9".into(),
                     ssl: false,
-                }]),
+                }])),
             }),
         )
         .await
@@ -2622,10 +2580,10 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Custom,
-                servers: Some(vec![DnsServer {
+                servers: Nullable(Some(vec![DnsServer {
                     address: "9.9.9.9".into(),
                     ssl: false,
-                }]),
+                }])),
             }),
         )
         .await
@@ -2636,7 +2594,7 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Isp,
-                servers: None,
+                servers: Nullable(None),
             }),
         )
         .await
@@ -2689,11 +2647,11 @@ config service 'wan'
             DeserializeStdin(WanDdnsSetRequest {
                 enabled: true,
                 provider: DdnsProvider::Duckdns,
-                hostname: Some("myhost".to_string()),
-                username: None,
-                password: None,
-                token: Some("tok123".to_string()),
-                zone: None,
+                hostname: Nullable(Some("myhost".to_string())),
+                username: Nullable(None),
+                password: Nullable(None),
+                token: Nullable(Some("tok123".to_string())),
+                zone: Nullable(None),
             }),
         )
         .await
@@ -2704,11 +2662,11 @@ config service 'wan'
             DeserializeStdin(WanDdnsSetRequest {
                 enabled: false,
                 provider: DdnsProvider::Duckdns,
-                hostname: None,
-                username: None,
-                password: None,
-                token: None,
-                zone: None,
+                hostname: Nullable(None),
+                username: Nullable(None),
+                password: Nullable(None),
+                token: Nullable(None),
+                zone: Nullable(None),
             }),
         )
         .await
@@ -2730,11 +2688,11 @@ config service 'wan'
             DeserializeStdin(WanDdnsSetRequest {
                 enabled: true,
                 provider: DdnsProvider::Duckdns,
-                hostname: Some("myhost.duckdns.org".to_string()),
-                username: None,
-                password: None,
-                token: Some("duck-token".to_string()),
-                zone: None,
+                hostname: Nullable(Some("myhost.duckdns.org".to_string())),
+                username: Nullable(None),
+                password: Nullable(None),
+                token: Nullable(Some("duck-token".to_string())),
+                zone: Nullable(None),
             }),
         )
         .await
@@ -2761,11 +2719,11 @@ config service 'wan'
             DeserializeStdin(WanDdnsSetRequest {
                 enabled: true,
                 provider: DdnsProvider::Cloudflare,
-                hostname: Some("mysite.example.com".to_string()),
-                username: None,
-                password: None,
-                token: Some("cf-api-token-123".to_string()),
-                zone: Some("example.com".to_string()),
+                hostname: Nullable(Some("mysite.example.com".to_string())),
+                username: Nullable(None),
+                password: Nullable(None),
+                token: Nullable(Some("cf-api-token-123".to_string())),
+                zone: Nullable(Some("example.com".to_string())),
             }),
         )
         .await
@@ -2776,11 +2734,11 @@ config service 'wan'
             DeserializeStdin(WanDdnsSetRequest {
                 enabled: true,
                 provider: DdnsProvider::Duckdns,
-                hostname: Some("myhost.duckdns.org".to_string()),
-                username: None,
-                password: None,
-                token: Some("duck-token".to_string()),
-                zone: None,
+                hostname: Nullable(Some("myhost.duckdns.org".to_string())),
+                username: Nullable(None),
+                password: Nullable(None),
+                token: Nullable(Some("duck-token".to_string())),
+                zone: Nullable(None),
             }),
         )
         .await
@@ -2816,7 +2774,7 @@ config service 'wan'
             ctx.clone(),
             DeserializeStdin(WanMacSetRequest {
                 strategy: MacStrategy::Custom,
-                mac: None,
+                mac: Nullable(None),
             }),
         )
         .await
@@ -2825,7 +2783,7 @@ config service 'wan'
             ctx,
             DeserializeStdin(WanDnsSetRequest {
                 mode: DnsMode::Custom,
-                servers: Some(vec![]),
+                servers: Nullable(Some(vec![])),
             }),
         )
         .await
@@ -2840,11 +2798,11 @@ config service 'wan'
         let ctx = TestContext(dir.path().to_path_buf());
         let request = |address: &str, netmask: &str, gateway: &str| WanIpv4SetRequest {
             mode: WanIpv4Mode::Static,
-            address: Some(address.into()),
-            netmask: Some(netmask.into()),
-            gateway: Some(gateway.into()),
-            username: None,
-            password: None,
+            address: Nullable(Some(address.into())),
+            netmask: Nullable(Some(netmask.into())),
+            gateway: Nullable(Some(gateway.into())),
+            username: Nullable(None),
+            password: Nullable(None),
             device: None,
         };
         for req in [

@@ -14,6 +14,7 @@ use crate::utils::{DeserializeStdin, HandlerExtSerde};
 use crate::vpn_server::{UciVpnServer, WgInterface};
 use crate::wg::WgKey;
 use crate::{CliContext, Error, ErrorKind, ServerContext};
+use rpc_toolkit::Nullable;
 
 /// VPN client metadata stored in /etc/config/startwrt
 #[derive(Debug, TypedSection)]
@@ -105,9 +106,7 @@ pub struct OutboundVpnUpdateRequest {
     pub label: String,
     pub target: String,
     /// The user's MTU. Null uses `OutboundVpn::default_mtu`.
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<u16>", type_attributes(visit::input_wire))]
-    pub mtu: Option<u16>,
+    pub mtu: Nullable<u16>,
     /// Replaces the resolvers reached through the tunnel. Null keeps them.
     #[serde(deserialize_with = "Option::deserialize")]
     #[visit(input_wire = "Option<Vec<IpAddr>>", type_attributes(visit::input_wire))]
@@ -1043,7 +1042,7 @@ pub async fn update(
     DeserializeStdin(req): DeserializeStdin<OutboundVpnUpdateRequest>,
 ) -> Result<(), Error> {
     validate_label(&req.label)?;
-    if let Some(mtu) = req.mtu {
+    if let Nullable(Some(mtu)) = req.mtu {
         validate_mtu(mtu.into())?;
     }
     let boot_id = crate::boot::id().await?;
@@ -1074,7 +1073,7 @@ pub async fn update(
             guard_chain_hop(&cfgs, &req.id)?;
         }
 
-        set_client_mtu(&mut cfgs, &req.id, req.mtu)?;
+        set_client_mtu(&mut cfgs, &req.id, req.mtu.0)?;
         guard_mtus_fit(&cfgs, &below_min)?;
         let mut restart = apply_vpn_mtus(&mut cfgs, &arena);
         if retargeted && !restart.contains(&req.id) {
@@ -5584,11 +5583,11 @@ config wireguard_wg_inner 'inner_peer0'
             TestContext(dir.path().to_path_buf()),
             DeserializeStdin(WanIpv4SetRequest {
                 mode: WanIpv4Mode::Pppoe,
-                address: None,
-                netmask: None,
-                gateway: None,
-                username: Some("user".into()),
-                password: Some("password".into()),
+                address: Nullable(None),
+                netmask: Nullable(None),
+                gateway: Nullable(None),
+                username: Nullable(Some("user".into())),
+                password: Nullable(Some("password".into())),
                 device: None,
             }),
         )

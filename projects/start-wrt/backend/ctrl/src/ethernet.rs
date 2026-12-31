@@ -14,6 +14,7 @@ use crate::profiles::{self, ProfileId, ProfileIdOpt};
 use crate::utils::{DeserializeStdin, HandlerExtSerde};
 use crate::wan::WAN6_DEVICE;
 use crate::CtrlContext;
+use rpc_toolkit::Nullable;
 
 pub const DEFAULT_LAN_BRIDGE: &str = "br-lan";
 pub(crate) const VLAN_IDS: std::ops::Range<u16> = 1..4095;
@@ -70,24 +71,17 @@ pub const DEFAULT_WAN6_INTERFACE: &str = "wan6";
 
 #[derive(Debug, Clone, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct Port<Id: Ord = ProfileId> {
-    #[serde(
-        deserialize_with = "Option::deserialize",
-        bound(deserialize = "Id: Deserialize<'de>")
-    )]
-    #[visit(input_wire = "Option<Id>", type_attributes(visit::input_wire))]
-    pub profile: Option<Id>,
+    pub profile: Nullable<Id>,
     /// Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.
     pub trunk: bool,
 }
-rpc_toolkit::reflect_ts!(impl [Id: Ord] for Port<Id> where [Option<Id>: rpc_toolkit::ts::TS]);
+rpc_toolkit::reflect_ts!(impl [Id: Ord] for Port<Id> where [Nullable<Id>: rpc_toolkit::ts::TS]);
 
 #[derive(Debug, Clone, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct Ethernet<Id: Ord = ProfileId> {
     pub wan_ipv6: bool,
     /// Null on `set` removes the WAN interfaces and every WAN setting.
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub wan_port: Option<String>,
+    pub wan_port: Nullable<String>,
     pub ports: BTreeMap<String, Port<Id>>,
 }
 rpc_toolkit::reflect_ts!(impl [Id: Ord] for Ethernet<Id> where [BTreeMap<String, Port<Id>>: rpc_toolkit::ts::TS]);
@@ -142,7 +136,7 @@ fn changed_vlan_ports(
         if port.trunk {
             continue;
         }
-        let new_vlan = match &port.profile {
+        let new_vlan = match &*port.profile {
             Some(id) => Some(lookup.resolve(id)?.vlan_tag),
             None => None,
         };
@@ -303,11 +297,11 @@ fn get_config(ctx: impl CtrlContext, cfgs: &Configs) -> Result<Ethernet, Error> 
             (
                 name.clone(),
                 Port {
-                    profile: vlan_ports
+                    profile: Nullable(vlan_ports
                         .get(name)
                         .filter(|_| !trunk)
                         .and_then(|tag| lookup.from_vlan(*tag))
-                        .cloned(),
+                        .cloned()),
                     trunk,
                 },
             )
@@ -315,7 +309,7 @@ fn get_config(ctx: impl CtrlContext, cfgs: &Configs) -> Result<Ethernet, Error> 
         .collect();
     if let Some(ref wp) = wan_port {
         ports.entry(wp.clone()).or_insert(Port {
-            profile: None,
+            profile: Nullable(None),
             trunk: false,
         });
     }
@@ -331,7 +325,7 @@ fn get_config(ctx: impl CtrlContext, cfgs: &Configs) -> Result<Ethernet, Error> 
     }
     Ok(Ethernet {
         wan_ipv6,
-        wan_port,
+        wan_port: Nullable(wan_port),
         ports,
     })
 }
@@ -361,7 +355,7 @@ pub async fn set<C: CtrlContext>(
         .map(|e| {
             e.ports
                 .into_iter()
-                .map(|(name, port)| (name, port.profile.map(|p| p.vlan_tag)))
+                .map(|(name, port)| (name, port.profile.0.map(|p| p.vlan_tag)))
                 .collect::<HashMap<String, Option<u16>>>()
         })
         .unwrap_or_default();
@@ -427,10 +421,10 @@ pub async fn set<C: CtrlContext>(
                     Ok((
                         k.clone(),
                         Port {
-                            profile: match &v.profile {
+                            profile: Nullable(match &*v.profile {
                                 Some(id) => Some(lookup.resolve(id)?.clone()),
                                 None => None,
-                            },
+                            }),
                             trunk: v.trunk,
                         },
                     ))
@@ -666,10 +660,10 @@ fn set_config(
     // A layout read before a USB port appeared omits it.
     for name in bridge.ports.iter().filter(|p| usb_ports.contains_key(*p)) {
         layout.entry(name.clone()).or_insert_with(|| Port {
-            profile: current_vlans
+            profile: Nullable(current_vlans
                 .get(name)
                 .and_then(|vlan| lookup.from_vlan(*vlan))
-                .cloned(),
+                .cloned()),
             // A recorded USB port is never a trunk.
             trunk: false,
         });
@@ -750,7 +744,7 @@ fn set_config(
         if let Some(mut iface) = section.get_typed::<NetworkInterface>()? {
             if section.name().as_deref() == Some(DEFAULT_WAN_INTERFACE) {
                 pending_ipv4 = false;
-                if let Some(wan_port) = &ethernet.wan_port {
+                if let Some(wan_port) = &*ethernet.wan_port {
                     iface.device = wan_port.clone();
                     section.set(&iface)?;
                 }
@@ -786,7 +780,7 @@ fn set_config(
     });
 
     // Add WAN interfaces if still needed
-    if let Some(wan_port) = &ethernet.wan_port {
+    if let Some(wan_port) = &*ethernet.wan_port {
         if pending_ipv4 {
             cfgs["network"].append(
                 &NetworkInterface {
@@ -911,7 +905,7 @@ pub async fn edit<C: CtrlContext + Clone>(ctx: C) -> Result<(), Error> {
                 (
                     k,
                     Port {
-                        profile: v.profile.map(Into::into),
+                        profile: Nullable(v.profile.0.map(Into::into)),
                         trunk: v.trunk,
                     },
                 )
@@ -1404,11 +1398,11 @@ config interface 'wan'
                         (
                             k.clone(),
                             Port {
-                                profile: v.profile.as_ref().map(|p| ProfileIdOpt {
+                                profile: Nullable(v.profile.as_ref().map(|p| ProfileIdOpt {
                                     fullname: Some(p.fullname.clone()),
                                     interface: Some(p.interface.clone()),
                                     vlan_tag: Some(p.vlan_tag),
-                                }),
+                                })),
                                 trunk: v.trunk,
                             },
                         )
@@ -1443,27 +1437,27 @@ config interface 'wan'
             ctx.clone(),
             DeserializeStdin(Ethernet {
                 wan_ipv6: false,
-                wan_port: None,
+                wan_port: Nullable(None),
                 ports: BTreeMap::from([
                     (
                         "eth0".into(),
                         Port {
-                            profile: Some(ProfileIdOpt {
+                            profile: Nullable(Some(ProfileIdOpt {
                                 fullname: None,
                                 interface: Some("lan".into()),
                                 vlan_tag: None,
-                            }),
+                            })),
                             trunk: false,
                         },
                     ),
                     (
                         "eth1".into(),
                         Port {
-                            profile: Some(ProfileIdOpt {
+                            profile: Nullable(Some(ProfileIdOpt {
                                 fullname: None,
                                 interface: Some("guest".into()),
                                 vlan_tag: None,
-                            }),
+                            })),
                             trunk: false,
                         },
                     ),
@@ -1495,23 +1489,23 @@ config interface 'wan'
             ctx.clone(),
             DeserializeStdin(Ethernet {
                 wan_ipv6: false,
-                wan_port: Some("eth1".into()),
+                wan_port: Nullable(Some("eth1".into())),
                 ports: BTreeMap::from([
                     (
                         "eth0".into(),
                         Port {
-                            profile: Some(ProfileIdOpt {
+                            profile: Nullable(Some(ProfileIdOpt {
                                 fullname: None,
                                 interface: Some("lan".into()),
                                 vlan_tag: None,
-                            }),
+                            })),
                             trunk: false,
                         },
                     ),
                     (
                         "eth1".into(),
                         Port {
-                            profile: None,
+                            profile: Nullable(None),
                             trunk: false,
                         },
                     ),
@@ -1540,23 +1534,23 @@ config interface 'wan'
             ctx.clone(),
             DeserializeStdin(Ethernet {
                 wan_ipv6: true,
-                wan_port: Some("eth1".into()),
+                wan_port: Nullable(Some("eth1".into())),
                 ports: BTreeMap::from([
                     (
                         "eth0".into(),
                         Port {
-                            profile: Some(ProfileIdOpt {
+                            profile: Nullable(Some(ProfileIdOpt {
                                 fullname: None,
                                 interface: Some("lan".into()),
                                 vlan_tag: None,
-                            }),
+                            })),
                             trunk: false,
                         },
                     ),
                     (
                         "eth1".into(),
                         Port {
-                            profile: None,
+                            profile: Nullable(None),
                             trunk: false,
                         },
                     ),
@@ -1586,30 +1580,30 @@ config interface 'wan'
             ctx.clone(),
             DeserializeStdin(Ethernet {
                 wan_ipv6: false,
-                wan_port: None,
+                wan_port: Nullable(None),
                 ports: BTreeMap::from([
                     (
                         "eth0".into(),
                         Port {
-                            profile: Some(ProfileIdOpt {
+                            profile: Nullable(Some(ProfileIdOpt {
                                 fullname: None,
                                 interface: Some("lan".into()),
                                 vlan_tag: None,
-                            }),
+                            })),
                             trunk: false,
                         },
                     ),
                     (
                         "eth1".into(),
                         Port {
-                            profile: None,
+                            profile: Nullable(None),
                             trunk: false,
                         },
                     ),
                     (
                         "eth2".into(),
                         Port {
-                            profile: None,
+                            profile: Nullable(None),
                             trunk: false,
                         },
                     ),
@@ -1634,23 +1628,23 @@ config interface 'wan'
             ctx,
             DeserializeStdin(Ethernet {
                 wan_ipv6: false,
-                wan_port: Some("eth1".into()),
+                wan_port: Nullable(Some("eth1".into())),
                 ports: BTreeMap::from([
                     (
                         "eth0".into(),
                         Port {
-                            profile: None,
+                            profile: Nullable(None),
                             trunk: false,
                         },
                     ),
                     (
                         "eth1".into(),
                         Port {
-                            profile: Some(ProfileIdOpt {
+                            profile: Nullable(Some(ProfileIdOpt {
                                 fullname: None,
                                 interface: Some("guest".into()),
                                 vlan_tag: None,
-                            }),
+                            })),
                             trunk: false,
                         },
                     ),
@@ -1680,34 +1674,34 @@ config interface 'wan'
             ctx.clone(),
             DeserializeStdin(Ethernet {
                 wan_ipv6: false,
-                wan_port: Some("eth0".into()),
+                wan_port: Nullable(Some("eth0".into())),
                 ports: BTreeMap::from([
                     (
                         "eth0".into(),
                         Port {
-                            profile: None,
+                            profile: Nullable(None),
                             trunk: false,
                         },
                     ),
                     (
                         "eth1".into(),
                         Port {
-                            profile: Some(ProfileIdOpt {
+                            profile: Nullable(Some(ProfileIdOpt {
                                 fullname: None,
                                 interface: Some("lan".into()),
                                 vlan_tag: None,
-                            }),
+                            })),
                             trunk: false,
                         },
                     ),
                     (
                         "eth2".into(),
                         Port {
-                            profile: Some(ProfileIdOpt {
+                            profile: Nullable(Some(ProfileIdOpt {
                                 fullname: None,
                                 interface: Some("guest".into()),
                                 vlan_tag: None,
-                            }),
+                            })),
                             trunk: false,
                         },
                     ),
@@ -1759,7 +1753,7 @@ config interface 'wan'
             ctx.clone(),
             DeserializeStdin(Ethernet {
                 wan_ipv6: true,
-                wan_port: Some("eth2".into()),
+                wan_port: Nullable(Some("eth2".into())),
                 ports: before
                     .ports
                     .iter()
@@ -1767,11 +1761,11 @@ config interface 'wan'
                         (
                             k.clone(),
                             Port {
-                                profile: v.profile.as_ref().map(|p| ProfileIdOpt {
+                                profile: Nullable(v.profile.as_ref().map(|p| ProfileIdOpt {
                                     fullname: Some(p.fullname.clone()),
                                     interface: Some(p.interface.clone()),
                                     vlan_tag: Some(p.vlan_tag),
-                                }),
+                                })),
                                 trunk: v.trunk,
                             },
                         )
@@ -1824,23 +1818,23 @@ config interface 'wan'
             ctx.clone(),
             DeserializeStdin(Ethernet {
                 wan_ipv6: false,
-                wan_port: None,
+                wan_port: Nullable(None),
                 ports: BTreeMap::from([
                     (
                         "eth0".into(),
                         Port {
-                            profile: Some(ProfileIdOpt {
+                            profile: Nullable(Some(ProfileIdOpt {
                                 fullname: None,
                                 interface: Some("guest".into()),
                                 vlan_tag: None,
-                            }),
+                            })),
                             trunk: false,
                         },
                     ),
                     (
                         "eth1".into(),
                         Port {
-                            profile: None,
+                            profile: Nullable(None),
                             trunk: false,
                         },
                     ),
@@ -1923,23 +1917,23 @@ config interface 'wan'
             ctx.clone(),
             DeserializeStdin(Ethernet {
                 wan_ipv6: false,
-                wan_port: None,
+                wan_port: Nullable(None),
                 ports: BTreeMap::from([
                     (
                         "eth0".into(),
                         Port {
-                            profile: Some(ProfileIdOpt {
+                            profile: Nullable(Some(ProfileIdOpt {
                                 fullname: None,
                                 interface: Some("guest".into()),
                                 vlan_tag: None,
-                            }),
+                            })),
                             trunk: false,
                         },
                     ),
                     (
                         "eth1".into(),
                         Port {
-                            profile: None,
+                            profile: Nullable(None),
                             trunk: false,
                         },
                     ),
@@ -1994,11 +1988,11 @@ config interface 'wan'
                 TestContext(dir.path().to_path_buf()),
                 DeserializeStdin(Ethernet {
                     wan_ipv6: false,
-                    wan_port: None,
+                    wan_port: Nullable(None),
                     ports: BTreeMap::from([(
                         "eth1".into(),
                         Port {
-                            profile: None,
+                            profile: Nullable(None),
                             trunk: false,
                         },
                     )]),
@@ -2034,19 +2028,19 @@ config interface 'wan'
         let ctx = TestContext(dir.path().to_path_buf());
         let requested = Ethernet {
             wan_ipv6: false,
-            wan_port: None,
+            wan_port: Nullable(None),
             ports: BTreeMap::from([
                 (
                     "eth0".into(),
                     Port {
-                        profile: None,
+                        profile: Nullable(None),
                         trunk: false,
                     },
                 ),
                 (
                     "eth1".into(),
                     Port {
-                        profile: None,
+                        profile: Nullable(None),
                         trunk: true,
                     },
                 ),
@@ -2083,23 +2077,23 @@ config interface 'wan'
             TestContext(dir.path().to_path_buf()),
             DeserializeStdin(Ethernet {
                 wan_ipv6: false,
-                wan_port: None,
+                wan_port: Nullable(None),
                 ports: BTreeMap::from([
                     (
                         "eth0".into(),
                         Port {
-                            profile: Some(ProfileIdOpt {
+                            profile: Nullable(Some(ProfileIdOpt {
                                 fullname: None,
                                 interface: Some("lan".into()),
                                 vlan_tag: None,
-                            }),
+                            })),
                             trunk: false,
                         },
                     ),
                     (
                         "eth1".into(),
                         Port {
-                            profile: None,
+                            profile: Nullable(None),
                             trunk: false,
                         },
                     ),
@@ -2161,15 +2155,15 @@ config interface 'guest'
             ctx.clone(),
             DeserializeStdin(Ethernet {
                 wan_ipv6: false,
-                wan_port: None,
+                wan_port: Nullable(None),
                 ports: BTreeMap::from([(
                     "eth0".into(),
                     Port {
-                        profile: Some(ProfileIdOpt {
+                        profile: Nullable(Some(ProfileIdOpt {
                             fullname: None,
                             interface: Some("guest".into()),
                             vlan_tag: None,
-                        }),
+                        })),
                         trunk: false,
                     },
                 )]),
@@ -2226,19 +2220,19 @@ config interface 'guest'
 
         let ethernet = Ethernet {
             wan_ipv6: false,
-            wan_port: None,
+            wan_port: Nullable(None),
             ports: BTreeMap::from([
                 (
                     "eth0".into(),
                     Port {
-                        profile: None,
+                        profile: Nullable(None),
                         trunk: false,
                     },
                 ),
                 (
                     "eth1".into(),
                     Port {
-                        profile: None,
+                        profile: Nullable(None),
                         trunk: false,
                     },
                 ),
@@ -2274,19 +2268,19 @@ config interface 'guest'
 
         let ethernet = Ethernet {
             wan_ipv6: true,
-            wan_port: Some("eth1".into()),
+            wan_port: Nullable(Some("eth1".into())),
             ports: BTreeMap::from([
                 (
                     "eth0".into(),
                     Port {
-                        profile: None,
+                        profile: Nullable(None),
                         trunk: false,
                     },
                 ),
                 (
                     "eth1".into(),
                     Port {
-                        profile: None,
+                        profile: Nullable(None),
                         trunk: false,
                     },
                 ),
@@ -2328,19 +2322,19 @@ config interface 'guest'
 
         let ethernet = Ethernet {
             wan_ipv6: false,
-            wan_port: Some("eth1".into()),
+            wan_port: Nullable(Some("eth1".into())),
             ports: BTreeMap::from([
                 (
                     "eth0".into(),
                     Port {
-                        profile: None,
+                        profile: Nullable(None),
                         trunk: false,
                     },
                 ),
                 (
                     "eth1".into(),
                     Port {
-                        profile: None,
+                        profile: Nullable(None),
                         trunk: false,
                     },
                 ),
@@ -2413,27 +2407,27 @@ config interface 'guest'
             ctx.clone(),
             DeserializeStdin(Ethernet {
                 wan_ipv6: false,
-                wan_port: None,
+                wan_port: Nullable(None),
                 ports: BTreeMap::from([
                     (
                         "eth0".into(),
                         Port {
-                            profile: Some(ProfileIdOpt {
+                            profile: Nullable(Some(ProfileIdOpt {
                                 fullname: None,
                                 interface: Some("guest".into()),
                                 vlan_tag: None,
-                            }),
+                            })),
                             trunk: false,
                         },
                     ),
                     (
                         "eth1".into(),
                         Port {
-                            profile: Some(ProfileIdOpt {
+                            profile: Nullable(Some(ProfileIdOpt {
                                 fullname: None,
                                 interface: Some("lan".into()),
                                 vlan_tag: None,
-                            }),
+                            })),
                             trunk: false,
                         },
                     ),
@@ -2487,11 +2481,11 @@ config interface 'guest'
 
     fn admin_port() -> Port<ProfileIdOpt> {
         Port {
-            profile: Some(ProfileIdOpt {
+            profile: Nullable(Some(ProfileIdOpt {
                 fullname: None,
                 interface: Some("lan".into()),
                 vlan_tag: None,
-            }),
+            })),
             trunk: false,
         }
     }
@@ -2521,7 +2515,7 @@ config interface 'guest'
             ctx.clone(),
             DeserializeStdin(Ethernet {
                 wan_ipv6: false,
-                wan_port: None,
+                wan_port: Nullable(None),
                 ports: BTreeMap::from([
                     ("eth0".into(), admin_port()),
                     ("eth1".into(), admin_port()),
@@ -2556,14 +2550,14 @@ config interface 'guest'
             TestContext(dir.path().to_path_buf()),
             DeserializeStdin(Ethernet {
                 wan_ipv6: false,
-                wan_port: Some("usb_eth0".into()),
+                wan_port: Nullable(Some("usb_eth0".into())),
                 ports: BTreeMap::from([
                     ("eth0".into(), admin_port()),
                     ("eth1".into(), admin_port()),
                     (
                         "usb_eth0".into(),
                         Port {
-                            profile: None,
+                            profile: Nullable(None),
                             trunk: false,
                         },
                     ),
@@ -2588,14 +2582,14 @@ config interface 'guest'
             TestContext(dir.path().to_path_buf()),
             DeserializeStdin(Ethernet {
                 wan_ipv6: false,
-                wan_port: None,
+                wan_port: Nullable(None),
                 ports: BTreeMap::from([
                     ("eth0".into(), admin_port()),
                     ("eth1".into(), admin_port()),
                     (
                         "usb_eth0".into(),
                         Port {
-                            profile: None,
+                            profile: Nullable(None),
                             trunk: true,
                         },
                     ),
@@ -2623,7 +2617,7 @@ config interface 'guest'
                 DeserializeStdin(super::EthernetSetRequest {
                     ethernet: Ethernet {
                         wan_ipv6: false,
-                        wan_port: wan_port.map(Into::into),
+                        wan_port: Nullable(wan_port.map(Into::into)),
                         ports: BTreeMap::from([
                             ("eth0".into(), admin_port()),
                             ("eth1".into(), eth1),
@@ -2639,7 +2633,7 @@ config interface 'guest'
             trunk: true,
         };
         let plain = || Port {
-            profile: None,
+            profile: Nullable(None),
             trunk: false,
         };
 
@@ -2647,14 +2641,14 @@ config interface 'guest'
             .await
             .unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidTrunkPort);
-        let err = preview(admin_port(), trunk(None), None).await.unwrap_err();
+        let err = preview(admin_port(), trunk(Nullable(None)), None).await.unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidTrunkPort);
         let err = preview(admin_port(), plain(), Some("eth1"))
             .await
             .unwrap_err();
         assert_eq!(err.kind, ErrorKind::WanPortWithProfile);
 
-        let result = preview(trunk(None), plain(), None).await.unwrap();
+        let result = preview(trunk(Nullable(None)), plain(), None).await.unwrap();
         assert!(result.leaving_profile.is_empty());
         assert_eq!(
             std::fs::read_to_string(dir.path().join("network")).unwrap(),
@@ -2925,19 +2919,19 @@ config interface 'guest'
         let ethernet = |eth1: Option<ProfileIdOpt>| {
             DeserializeStdin(Ethernet {
                 wan_ipv6: false,
-                wan_port: None,
+                wan_port: Nullable(None),
                 ports: BTreeMap::from([
                     (
                         "eth0".into(),
                         Port {
-                            profile: None,
+                            profile: Nullable(None),
                             trunk: true,
                         },
                     ),
                     (
                         "eth1".into(),
                         Port {
-                            profile: eth1,
+                            profile: Nullable(eth1),
                             trunk: false,
                         },
                     ),
@@ -2967,19 +2961,19 @@ config interface 'guest'
             ctx.clone(),
             DeserializeStdin(Ethernet {
                 wan_ipv6: false,
-                wan_port: None,
+                wan_port: Nullable(None),
                 ports: BTreeMap::from([
                     (
                         "eth0".into(),
                         Port {
-                            profile: None,
+                            profile: Nullable(None),
                             trunk: true,
                         },
                     ),
                     (
                         "eth1".into(),
                         Port {
-                            profile: Some(guest()),
+                            profile: Nullable(Some(guest())),
                             trunk: false,
                         },
                     ),
@@ -3003,19 +2997,19 @@ config interface 'guest'
             ctx.clone(),
             DeserializeStdin(Ethernet {
                 wan_ipv6: false,
-                wan_port: None,
+                wan_port: Nullable(None),
                 ports: BTreeMap::from([
                     (
                         "eth0".into(),
                         Port {
-                            profile: None,
+                            profile: Nullable(None),
                             trunk: false,
                         },
                     ),
                     (
                         "eth1".into(),
                         Port {
-                            profile: Some(guest()),
+                            profile: Nullable(Some(guest())),
                             trunk: false,
                         },
                     ),
@@ -3075,19 +3069,19 @@ config zone
         let ctx = TestContext(dir.path().to_path_buf());
         let mut layout = Ethernet {
             wan_ipv6: false,
-            wan_port: None,
+            wan_port: Nullable(None),
             ports: BTreeMap::from([
                 (
                     "eth0".into(),
                     Port {
-                        profile: None,
+                        profile: Nullable(None),
                         trunk: true,
                     },
                 ),
                 (
                     "eth1".into(),
                     Port {
-                        profile: None,
+                        profile: Nullable(None),
                         trunk: false,
                     },
                 ),
@@ -3120,13 +3114,13 @@ config zone
         }
 
         layout.ports.get_mut("eth0").unwrap().trunk = true;
-        layout.wan_port = Some("eth1".into());
+        layout.wan_port = Nullable(Some("eth1".into()));
         set(ctx.clone(), DeserializeStdin(layout.clone()))
             .await
             .unwrap();
 
         layout.ports.get_mut("eth0").unwrap().trunk = false;
-        layout.wan_port = Some("eth0".into());
+        layout.wan_port = Nullable(Some("eth0".into()));
         set(ctx.clone(), DeserializeStdin(layout)).await.unwrap();
         assert_eq!(lan_device(&ctx).await, "br-lan.1");
         assert_eq!(vlan_members(&ctx).await[&1], vec!["eth1:u*".to_string()]);
@@ -3145,11 +3139,11 @@ config zone
             ctx,
             DeserializeStdin(Ethernet {
                 wan_ipv6: false,
-                wan_port: None,
+                wan_port: Nullable(None),
                 ports: BTreeMap::from([(
                     "eth0".into(),
                     Port {
-                        profile: Some(guest()),
+                        profile: Nullable(Some(guest())),
                         trunk: true,
                     },
                 )]),
@@ -3170,11 +3164,11 @@ config zone
             ctx,
             DeserializeStdin(Ethernet {
                 wan_ipv6: false,
-                wan_port: Some("eth2".into()),
+                wan_port: Nullable(Some("eth2".into())),
                 ports: BTreeMap::from([(
                     "eth2".into(),
                     Port {
-                        profile: None,
+                        profile: Nullable(None),
                         trunk: true,
                     },
                 )]),
@@ -3201,14 +3195,14 @@ config zone
             (
                 "eth0".to_string(),
                 Port {
-                    profile: None,
+                    profile: Nullable(None),
                     trunk: true,
                 },
             ),
             (
                 "eth1".to_string(),
                 Port {
-                    profile: Some(guest()),
+                    profile: Nullable(Some(guest())),
                     trunk: false,
                 },
             ),
@@ -3221,7 +3215,7 @@ config zone
         let requested = BTreeMap::from([(
             "eth0".to_string(),
             Port {
-                profile: Some(guest()),
+                profile: Nullable(Some(guest())),
                 trunk: false,
             },
         )]);

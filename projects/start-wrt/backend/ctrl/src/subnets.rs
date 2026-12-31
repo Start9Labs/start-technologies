@@ -381,11 +381,11 @@ mod tests {
             ctx.clone(),
             DeserializeStdin(crate::wan::WanIpv4SetRequest {
                 mode: crate::wan::WanIpv4Mode::Static,
-                address: Some("192.168.2.50".into()),
-                netmask: Some("255.255.255.0".into()),
-                gateway: Some("192.168.2.254".into()),
-                username: None,
-                password: None,
+                address: rpc_toolkit::Nullable(Some("192.168.2.50".into())),
+                netmask: rpc_toolkit::Nullable(Some("255.255.255.0".into())),
+                gateway: rpc_toolkit::Nullable(Some("192.168.2.254".into())),
+                username: rpc_toolkit::Nullable(None),
+                password: rpc_toolkit::Nullable(None),
                 device: None,
             }),
         )

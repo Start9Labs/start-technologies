@@ -19,6 +19,7 @@ use crate::profiles::Lookup;
 use crate::reservations::{self, ProfileNetwork};
 use crate::utils::{DeserializeStdin, HandlerExtSerde};
 use crate::{CliContext, CtrlContext, Error, ServerContext};
+use rpc_toolkit::Nullable;
 
 pub fn published_ports<C: CtrlContext>() -> ParentHandler<C> {
     ParentHandler::new()
@@ -138,9 +139,7 @@ pub struct PublishedPortInput {
     pub protocol: Protocol,
     pub ipv4: bool,
     pub ipv6: bool,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub ipv4_public_port: Option<String>,
+    pub ipv4_public_port: Nullable<String>,
     pub source: String,
     /// Confirms an enabled IPv4 WAN collision.
     pub override_wan_ports: bool,
@@ -463,7 +462,7 @@ fn validate_inputs(ports: &[PublishedPortInput]) -> Result<(), Error> {
                 ErrorKind::InvalidValue,
             ));
         }
-        if let Some(ref pub_port) = port.ipv4_public_port {
+        if let Nullable(Some(ref pub_port)) = port.ipv4_public_port {
             if !validate_port_or_range(pub_port) {
                 return Err(Error::new(
                     eyre!("invalid ipv4_public_port: {pub_port}"),
@@ -1090,6 +1089,7 @@ pub async fn set<C: CtrlContext>(
                     proto: proto.clone(),
                     src_dport: Some(
                         port.ipv4_public_port
+                            .0
                             .clone()
                             .unwrap_or_else(|| port.ports.clone()),
                     ),
@@ -3298,7 +3298,7 @@ config redirect 'pp_pub2'
             protocol: Protocol::Tcp,
             ipv4,
             ipv6,
-            ipv4_public_port: None,
+            ipv4_public_port: Nullable(None),
             source: "any".to_string(),
             override_wan_ports: false,
         }
@@ -3441,7 +3441,7 @@ config redirect 'pp_del1'
         let ctx = TestContext(dir.path().to_path_buf());
 
         let mut port = make_port("pub1", true, false);
-        port.ipv4_public_port = Some("9090".to_string());
+        port.ipv4_public_port = Nullable(Some("9090".to_string()));
 
         set(
             ctx,
@@ -4972,7 +4972,7 @@ config rule 'apf_sni_8444'
         // external range is what counts when it differs from the device port.
         let hits = collisions_for(vec![make_input(|p| {
             p.ports = "8000-8010".into();
-            p.ipv4_public_port = Some("20-52000".into());
+            p.ipv4_public_port = Nullable(Some("20-52000".into()));
             p.protocol = Protocol::TcpUdp;
         })])
         .await;
@@ -5189,19 +5189,19 @@ config rule 'apf_sni_8444'
     #[test]
     fn validate_rejects_invalid_public_port() {
         assert_validation_fails(
-            make_input(|p| p.ipv4_public_port = Some("0".into())),
+            make_input(|p| p.ipv4_public_port = Nullable(Some("0".into()))),
             "ipv4_public_port",
         );
         assert_validation_fails(
-            make_input(|p| p.ipv4_public_port = Some("abc".into())),
+            make_input(|p| p.ipv4_public_port = Nullable(Some("abc".into()))),
             "ipv4_public_port",
         );
     }
 
     #[test]
     fn validate_accepts_valid_public_port() {
-        validate_inputs(&[make_input(|p| p.ipv4_public_port = Some("8080".into()))]).unwrap();
-        validate_inputs(&[make_input(|p| p.ipv4_public_port = None)]).unwrap();
+        validate_inputs(&[make_input(|p| p.ipv4_public_port = Nullable(Some("8080".into())))]).unwrap();
+        validate_inputs(&[make_input(|p| p.ipv4_public_port = Nullable(None))]).unwrap();
     }
 
     #[test]

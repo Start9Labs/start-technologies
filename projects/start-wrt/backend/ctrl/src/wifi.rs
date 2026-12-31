@@ -8,6 +8,7 @@ use uciedit::openwrt::{
     WifiStation, WifiVlan,
 };
 use uciedit::{dump_all, parse_all, read_all, Arena, Config, Configs, TypedSection};
+use rpc_toolkit::Nullable;
 
 pub use crate::ethernet::DEFAULT_LAN_BRIDGE;
 use crate::lan::LAN_INTERFACE;
@@ -188,15 +189,10 @@ pub(crate) fn repair_admin_wifi_vlan(
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, visit_rs::VisitFields)]
 pub struct Password<Id: Ord> {
     pub label: String,
-    #[serde(
-        deserialize_with = "Option::deserialize",
-        bound(deserialize = "Id: Deserialize<'de>")
-    )]
-    #[visit(input_wire = "Option<Id>", type_attributes(visit::input_wire))]
-    pub profile: Option<Id>,
+    pub profile: Nullable<Id>,
     pub password: String,
 }
-rpc_toolkit::reflect_ts!(impl [Id: Ord] for Password<Id> where [Option<Id>: rpc_toolkit::ts::TS]);
+rpc_toolkit::reflect_ts!(impl [Id: Ord] for Password<Id> where [Nullable<Id>: rpc_toolkit::ts::TS]);
 
 #[derive(Debug, Serialize, Deserialize, Clone, visit_rs::VisitFields)]
 pub struct WifiRadio {
@@ -218,9 +214,7 @@ pub struct Wifi<Id: Ord = ProfileId> {
     pub ssid: String,
     pub broadcast_separately: bool,
     /// Null runs the world regulatory domain.
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub country: Option<String>,
+    pub country: Nullable<String>,
     pub radios: BTreeMap<String, WifiRadio>,
     pub passwords: BTreeSet<Password<Id>>,
 }
@@ -899,7 +893,7 @@ fn get_config(ctx: impl CtrlContext, cfgs: &Configs) -> Result<Wifi, Error> {
         return Ok(Wifi {
             ssid: String::new(),
             broadcast_separately: false,
-            country: None,
+            country: Nullable(None),
             radios: BTreeMap::new(),
             passwords: BTreeSet::new(),
         });
@@ -928,7 +922,7 @@ fn get_config(ctx: impl CtrlContext, cfgs: &Configs) -> Result<Wifi, Error> {
         });
         passwords.insert(Password {
             label,
-            profile,
+            profile: Nullable(profile),
             password: station.key,
         });
         Ok::<_, Error>(())
@@ -950,7 +944,7 @@ fn get_config(ctx: impl CtrlContext, cfgs: &Configs) -> Result<Wifi, Error> {
                 if !passwords.iter().any(|p| p.profile.is_none()) {
                     passwords.insert(Password {
                         label: "Default".to_string(),
-                        profile: None,
+                        profile: Nullable(None),
                         password: key.clone(),
                     });
                 }
@@ -971,9 +965,9 @@ fn get_config(ctx: impl CtrlContext, cfgs: &Configs) -> Result<Wifi, Error> {
     Ok(Wifi {
         ssid,
         broadcast_separately,
-        country: relevant_interfaces
+        country: Nullable(relevant_interfaces
             .iter()
-            .find_map(|(_, _, dev)| dev.country.clone()),
+            .find_map(|(_, _, dev)| dev.country.clone())),
         radios,
         passwords,
     })
@@ -1048,7 +1042,7 @@ fn set_config(
                         || device.channel != new_channel
                         || device.htmode != new_htmode
                         || device.band != rel_radio.band
-                        || device.country != wifi.country
+                        || device.country != *wifi.country
                         || device.acs_exclude_dfs != Some(true)
                     {
                         iface_config_changed = true;
@@ -1057,7 +1051,7 @@ fn set_config(
                     device.band = rel_radio.band.clone();
                     device.channel = new_channel;
                     device.htmode = new_htmode;
-                    device.country = wifi.country.clone();
+                    device.country = wifi.country.clone().into();
                     device.acs_exclude_dfs = Some(true);
                     s.set(&device)?;
                     break;
@@ -1131,7 +1125,7 @@ fn set_config(
         }
     }
     for psswd in &wifi.passwords {
-        let Some(profile) = &psswd.profile else {
+        let Some(profile) = &*psswd.profile else {
             // admin passwords are handled above
             continue;
         };
@@ -1166,7 +1160,7 @@ fn set_config(
 
     let mut vlans_created = false;
     for psswd in &wifi.passwords {
-        let Some(profile) = &psswd.profile else {
+        let Some(profile) = &*psswd.profile else {
             continue;
         };
         if !bridge_vlan_tags.contains(&profile.vlan_tag) {
@@ -1219,7 +1213,7 @@ async fn wifi_devices_leaving_profile<C: CtrlContext>(
     let lookup = profiles::Lookup::parse(ctx.clone(), &cfgs)?;
     let mut new_profiles: HashSet<String> = HashSet::new();
     for p in &wifi.passwords {
-        if let Some(pr) = &p.profile {
+        if let Some(pr) = &*p.profile {
             new_profiles.insert(lookup.resolve(pr)?.fullname.clone());
         }
     }
@@ -1260,7 +1254,7 @@ pub async fn set<C: CtrlContext>(
 
     require_radio(radio_configured(&ctx.uci_root()).await?)?;
 
-    if let Some(country) = &wifi.country {
+    if let Some(country) = &*wifi.country {
         let known = if ctx.effectful() {
             regdb_countries(&tokio::fs::read(REGULATORY_DB).await?)?.contains(country)
         } else {
@@ -1306,7 +1300,7 @@ pub async fn set<C: CtrlContext>(
         let lookup = profiles::Lookup::parse(ctx.clone(), &cfgs)?;
         let country_changed = find_relevant(&cfgs)?
             .iter()
-            .any(|(_, _, dev)| dev.country != wifi.country);
+            .any(|(_, _, dev)| dev.country != *wifi.country);
         let mut wifi = Wifi {
             ssid: wifi.ssid.clone(),
             broadcast_separately: wifi.broadcast_separately,
@@ -1318,10 +1312,10 @@ pub async fn set<C: CtrlContext>(
                 .map(|pass| {
                     Ok(Password {
                         label: pass.label.clone(),
-                        profile: match &pass.profile {
+                        profile: Nullable(match &*pass.profile {
                             Some(p) => Some(lookup.resolve(p)?.clone()),
                             None => None,
-                        },
+                        }),
                         password: pass.password.clone(),
                     })
                 })
@@ -1505,7 +1499,7 @@ pub async fn edit<C: CtrlContext + Clone>(ctx: C) -> Result<(), Error> {
             .into_iter()
             .map(|pass| Password {
                 label: pass.label,
-                profile: pass.profile.map(Into::into),
+                profile: Nullable(pass.profile.0.map(Into::into)),
                 password: pass.password,
             })
             .collect(),
@@ -2846,19 +2840,19 @@ config wifi-station
         let mut passwords = BTreeSet::new();
         passwords.insert(Password {
             label: "Main Admin".into(),
-            profile: None,
+            profile: Nullable(None),
             password: "adminpass1".into(),
         });
         passwords.insert(Password {
             label: "Kids WiFi".into(),
-            profile: Some(guest_id.clone()),
+            profile: Nullable(Some(guest_id.clone())),
             password: "kidspass1".into(),
         });
 
         let wifi = Wifi {
             ssid: "TestNet".into(),
             broadcast_separately: false,
-            country: None,
+            country: Nullable(None),
             radios: make_radios(),
             passwords,
         };
@@ -2966,12 +2960,12 @@ config wifi-station
         let passwords = vec![
             Password::<ProfileId> {
                 label: "".into(),
-                profile: None,
+                profile: Nullable(None),
                 password: "pass1".into(),
             },
             Password {
                 label: "".into(),
-                profile: None,
+                profile: Nullable(None),
                 password: "pass2".into(),
             },
         ];
@@ -2990,12 +2984,12 @@ config wifi-station
         let passwords = vec![
             Password::<ProfileId> {
                 label: "Same Name".into(),
-                profile: None,
+                profile: Nullable(None),
                 password: "pass1".into(),
             },
             Password {
                 label: "Same Name".into(),
-                profile: None,
+                profile: Nullable(None),
                 password: "pass2".into(),
             },
         ];
@@ -3072,14 +3066,14 @@ config wifi-station
         let mut passwords = BTreeSet::new();
         passwords.insert(Password {
             label: "Main Admin".into(),
-            profile: None,
+            profile: Nullable(None),
             password: "adminpass1".into(),
         });
 
         let wifi = Wifi {
             ssid: "TestNet".into(),
             broadcast_separately: true,
-            country: None,
+            country: Nullable(None),
             radios: make_dual_radios(),
             passwords,
         };
@@ -3117,14 +3111,14 @@ config wifi-station
         let mut passwords3 = BTreeSet::new();
         passwords3.insert(Password {
             label: "Main Admin".into(),
-            profile: None,
+            profile: Nullable(None),
             password: "adminpass1".into(),
         });
 
         let wifi3 = Wifi {
             ssid: "TestNet".into(),
             broadcast_separately: false,
-            country: None,
+            country: Nullable(None),
             radios: make_dual_radios(),
             passwords: passwords3,
         };
@@ -3166,7 +3160,7 @@ config wifi-station
         let mut passwords = BTreeSet::new();
         passwords.insert(Password {
             label: "Admin".into(),
-            profile: None,
+            profile: Nullable(None),
             password: "adminpass1".into(),
         });
 
@@ -3174,7 +3168,7 @@ config wifi-station
         let wifi = Wifi {
             ssid: "TestNet".into(),
             broadcast_separately: true,
-            country: None,
+            country: Nullable(None),
             radios: make_dual_radios(),
             passwords,
         };
@@ -3217,19 +3211,19 @@ config wifi-station
         let mut passwords = BTreeSet::new();
         passwords.insert(Password {
             label: "Admin".into(),
-            profile: None,
+            profile: Nullable(None),
             password: "adminpass1".into(),
         });
         passwords.insert(Password {
             label: "Guest".into(),
-            profile: Some(guest_id.clone()),
+            profile: Nullable(Some(guest_id.clone())),
             password: "guestpass1".into(),
         });
 
         let wifi = Wifi {
             ssid: "TestNet".into(),
             broadcast_separately: false,
-            country: None,
+            country: Nullable(None),
             radios: make_radios(),
             passwords,
         };
@@ -3251,19 +3245,19 @@ config wifi-station
         let mut passwords2 = BTreeSet::new();
         passwords2.insert(Password {
             label: "Admin".into(),
-            profile: None,
+            profile: Nullable(None),
             password: "adminpass1".into(),
         });
         passwords2.insert(Password {
             label: "Guest".into(),
-            profile: Some(guest_id2),
+            profile: Nullable(Some(guest_id2)),
             password: "newguestpass".into(),
         });
 
         let wifi2 = Wifi {
             ssid: "TestNet".into(),
             broadcast_separately: false,
-            country: None,
+            country: Nullable(None),
             radios: make_radios(),
             passwords: passwords2,
         };
@@ -3340,14 +3334,14 @@ config wifi-iface 'default_radio1'
         let mut passwords = BTreeSet::new();
         passwords.insert(Password {
             label: "Admin".into(),
-            profile: None,
+            profile: Nullable(None),
             password: "adminpass1".into(),
         });
 
         let mut wifi = Wifi {
             ssid: "TestNet".into(),
             broadcast_separately: false,
-            country: None,
+            country: Nullable(None),
             radios: make_dual_radios_disabled(),
             passwords,
         };
@@ -3384,14 +3378,14 @@ config wifi-iface 'default_radio1'
         let mut passwords = BTreeSet::new();
         passwords.insert(Password {
             label: "Admin".into(),
-            profile: None,
+            profile: Nullable(None),
             password: "adminpass1".into(),
         });
 
         let mut wifi = Wifi {
             ssid: "TestNet".into(),
             broadcast_separately: false,
-            country: None,
+            country: Nullable(None),
             radios: make_dual_radios_disabled(),
             passwords,
         };
@@ -3434,14 +3428,14 @@ config wifi-iface 'default_radio1'
         let mut passwords = BTreeSet::new();
         passwords.insert(Password {
             label: "Admin".into(),
-            profile: None,
+            profile: Nullable(None),
             password: "adminpass1".into(),
         });
 
         let mut wifi = Wifi {
             ssid: "TestNet".into(),
             broadcast_separately: false,
-            country: None,
+            country: Nullable(None),
             radios,
             passwords,
         };
@@ -3477,14 +3471,14 @@ config wifi-iface 'default_radio1'
         let mut passwords = BTreeSet::new();
         passwords.insert(Password {
             label: "Guest".into(),
-            profile: Some(guest_id),
+            profile: Nullable(Some(guest_id)),
             password: "guestpass1".into(),
         });
 
         let mut wifi = Wifi {
             ssid: "TestNet".into(),
             broadcast_separately: false,
-            country: None,
+            country: Nullable(None),
             radios: make_dual_radios_disabled(),
             passwords,
         };
@@ -3505,14 +3499,14 @@ config wifi-iface 'default_radio1'
         let mut passwords = BTreeSet::<Password<ProfileIdOpt>>::new();
         passwords.insert(Password {
             label: "Admin".into(),
-            profile: None,
+            profile: Nullable(None),
             password: "short".into(), // 5 chars, < MIN_PSK_LEN
         });
 
         let wifi = Wifi {
             ssid: "TestNet".into(),
             broadcast_separately: false,
-            country: None,
+            country: Nullable(None),
             radios: make_dual_radios(),
             passwords,
         };
@@ -3531,14 +3525,14 @@ config wifi-iface 'default_radio1'
         let mut passwords = BTreeSet::<Password<ProfileIdOpt>>::new();
         passwords.insert(Password {
             label: "Admin".into(),
-            profile: None,
+            profile: Nullable(None),
             password: "x".repeat(MAX_PSK_LEN + 1), // 64 chars, > MAX_PSK_LEN
         });
 
         let wifi = Wifi {
             ssid: "TestNet".into(),
             broadcast_separately: false,
-            country: None,
+            country: Nullable(None),
             radios: make_dual_radios(),
             passwords,
         };
@@ -3561,14 +3555,14 @@ config wifi-iface 'default_radio1'
                     wifi: Wifi {
                         ssid: "Renamed".into(),
                         broadcast_separately: false,
-                        country: None,
+                        country: Nullable(None),
                         radios,
                         passwords: passwords
                             .iter()
                             .enumerate()
                             .map(|(i, password)| Password {
                                 label: format!("Password {i}"),
-                                profile: None,
+                                profile: Nullable(None),
                                 password: password.to_string(),
                             })
                             .collect(),
@@ -3620,11 +3614,11 @@ config wifi-iface 'default_radio1'
         let first_admin_password = |radios| Wifi {
             ssid: "TestNet".into(),
             broadcast_separately: false,
-            country: None,
+            country: Nullable(None),
             radios,
             passwords: BTreeSet::from([Password {
                 label: "Admin".into(),
-                profile: None,
+                profile: Nullable(None),
                 password: "adminpass1".into(),
             }]),
         };
@@ -3963,13 +3957,13 @@ config wifi-iface 'default_radio1'
         let mut passwords = BTreeSet::new();
         passwords.insert(Password {
             label: "Main Admin".into(),
-            profile: None,
+            profile: Nullable(None),
             password: "adminpass1".into(),
         });
         let mut wifi = Wifi {
             ssid: "TestNet".into(),
             broadcast_separately: false,
-            country: Some("US".into()),
+            country: Nullable(Some("US".into())),
             radios: make_dual_radios(),
             passwords,
         };
@@ -4015,7 +4009,7 @@ config wifi-iface 'default_radio1'
 
         assert_eq!(apply(&ctx, &wifi).await, WifiRestart::PskOnly);
 
-        wifi.country = None;
+        wifi.country = Nullable(None);
         assert_eq!(apply(&ctx, &wifi).await, WifiRestart::Full);
         assert_eq!(
             devices(&ctx).await,
@@ -4315,7 +4309,7 @@ Band 4:
                 radios,
                 ssid: wifi.ssid.clone(),
                 broadcast_separately: false,
-                country: None,
+                country: Nullable(None),
                 passwords: BTreeSet::new(),
             };
             let err = set_config(&ctx, &mut cfgs, &wifi, &lookup).unwrap_err();
@@ -4521,13 +4515,13 @@ Band 4:
             let mut passwords = BTreeSet::<Password<ProfileIdOpt>>::new();
             passwords.insert(Password {
                 label: "Admin".into(),
-                profile: None,
+                profile: Nullable(None),
                 password: "adminpass1".into(),
             });
             Wifi {
                 ssid: "TestNet".into(),
                 broadcast_separately: false,
-                country: Some("US".into()),
+                country: Nullable(Some("US".into())),
                 radios,
                 passwords,
             }
@@ -4690,13 +4684,13 @@ config wifi-station
         let mut passwords = BTreeSet::<Password<ProfileIdOpt>>::new();
         passwords.insert(Password {
             label: "Admin".into(),
-            profile: None,
+            profile: Nullable(None),
             password: "adminpass1".into(),
         });
         let request = Wifi {
             ssid: "TestNet".into(),
             broadcast_separately: false,
-            country: None,
+            country: Nullable(None),
             radios: BTreeMap::new(),
             passwords,
         };

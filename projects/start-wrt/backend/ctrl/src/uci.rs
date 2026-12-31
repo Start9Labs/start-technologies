@@ -10,6 +10,7 @@ use uciedit::{parse_all, Arena, Line, LockedConfig, Token};
 use crate::prelude::*;
 use crate::utils::{DeserializeStdin, HandlerExtSerde};
 use crate::CtrlContext;
+use rpc_toolkit::Nullable;
 
 pub fn uci<C: CtrlContext>() -> ParentHandler<C> {
     ParentHandler::new()
@@ -35,9 +36,7 @@ pub fn uci<C: CtrlContext>() -> ParentHandler<C> {
 pub struct Section {
     pub ty: String,
     /// Null writes an anonymous section.
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub name: Option<String>,
+    pub name: Nullable<String>,
     pub options: HashMap<String, String>,
     pub lists: HashMap<String, Vec<String>>,
 }
@@ -86,7 +85,7 @@ pub async fn get<C: CtrlContext>(ctx: C, GetArgs { names }: GetArgs) -> Result<U
             }
             sections.push(Section {
                 ty,
-                name,
+                name: Nullable(name),
                 options,
                 lists,
             })
@@ -137,7 +136,7 @@ pub async fn set<C: CtrlContext>(
             let mut section = uciedit::Section::new(
                 &arena,
                 arena.alloc(input_section.ty),
-                input_section.name.map(|n| arena.alloc(n).as_str()),
+                input_section.name.0.map(|n| arena.alloc(n).as_str()),
             );
             for (option, value) in input_section.options {
                 section.lines.push(uciedit::Line::Option {
