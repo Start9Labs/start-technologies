@@ -145,7 +145,11 @@ since non-finite values serialize as `null`. `Option<T>` is `T.nullable()`; type
 and RPC combines that fact with serde policy: input option fields normally allow
 omission, but custom deserialization hooks can require them. Output fields remain
 required unless serde conditionally omits them. Defaults make input fields
-optional, not output fields. Tuple options remain positional. Map keys are
+optional, not output fields. Tuple options remain positional. `rpc_toolkit::Patch<T>`
+and `Nullable<T>` are both `T.nullable()` without typed option status: a `Patch`
+field is optional through its required `#[serde(default, skip_serializing_if =
+"Patch::is_keep")]`, and generation rejects a `Patch` field missing either attribute;
+a `Nullable` field stays required. Map keys are
 strings, and map-key types do not need a `TS` implementation. Objects are built
 through the module's `object()` helper, `z.object(shape).meta({ additionalProperties: true })`:
 zod still strips unknown keys when parsing and the inferred TypeScript type gains

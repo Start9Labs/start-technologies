@@ -21,7 +21,6 @@ josekit = ["ts", "dep:josekit"]
 mcp = ["dep:rmcp", "dep:tower-service"]
 patch-db = ["ts", "dep:patch-db"]
 ts = [
-  "dep:visit-rs",
   "dep:serde_derive_internals",
   "dep:syn",
   "dep:inventory",
@@ -39,7 +38,7 @@ axum = "0.8"
 chrono = { version = "0.4", optional = true, default-features = false, features = [
   "serde",
 ] }
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "string"] }
 exver = { path = "../exver", optional = true, features = ["serde"] }
 futures = "0.3"
 http = "1"
@@ -80,8 +79,8 @@ tokio-tungstenite = { version = "0.29", optional = true, default-features = fals
   "handshake",
 ] }
 tower-service = { version = "0.3", optional = true }
-url = "2"
-visit-rs = { path = "../visit-rs", optional = true, default-features = false, features = [
+url = { version = "2", features = ["serde"] }
+visit-rs = { path = "../visit-rs", default-features = false, features = [
   "meta",
 ] }
 yajrc = "0.1"

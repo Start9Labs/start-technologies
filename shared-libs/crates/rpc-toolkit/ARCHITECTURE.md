@@ -112,6 +112,22 @@ that policy; consumers import the macros with `#[macro_use]` to shadow `std`'s a
 custom formatters and serialization. `output::advisory` writes optional stderr notices
 without propagating output errors or changing process status.
 
+`cli_args.rs` derives clap bindings from `visit-rs` field reflection instead of clap's derive.
+A params struct opts in with the `visit_cli!` bridge, which implements `CommandFactory`,
+`Args` and `FromArgMatches`: `CliCommandVisitor` builds arguments from each field's
+`#[visit(cli(...))]` metadata and its type's `CliArg`, and `CliParseVisitor` builds the
+params object keyed by serde name, which then deserializes into the struct. `CliArg`
+covers `Patch<T>` (`--x <VAL>` / `--clear-x` / neither keeps), `Nullable<T>` (one of
+`--x <VAL>` or `--clear-x`), `Option`, `Vec`, `bool` (`--x true|false` unless
+`cli(flag)`) and scalars; `cli_value!` adds a consumer's `FromStr + Serialize` scalar.
+`visit-rs` is a plain dependency for this; serde renames come from its attribute
+metadata, so `syn` and `serde_derive_internals` stay behind `ts`.
+
+`wire.rs` owns `Patch<T>` (keep/set/clear partial-update fields) and `Nullable<T>`
+(required fields that accept `null`). Both deserialize through
+`deserialize_newtype_struct`, so serde reports an omitted key as missing rather than
+reading it as `null`; serializing `Patch::Keep` is an error.
+
 For talking to a _remote_ server, `CallRemote` + `CallRemoteHandler` forward a local invocation
 over the wire using `call_remote_http` (CBOR or JSON over `reqwest`) or `call_remote_socket`
 (line-delimited JSON over a duplex connection).
