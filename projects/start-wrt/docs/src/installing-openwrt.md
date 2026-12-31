@@ -148,7 +148,7 @@ Your board's radio definitions are kept, apart from the off switch moved under [
 
 Registry-based OTA updates do not apply in this install mode — the [Updating](updating.md) flow is for Start9 firmware images, and StartWRT will not offer one here: a firmware update would flash a different device's image onto your board.
 
-If you installed 1.6.0 or sideloaded a later APK, run the first [install step](#install) once to switch to the signed feed. Keep StartWRT installed while you do this. After switching, update with:
+If you installed StartWRT from an APK file, as every 1.6 release required, run the first [install step](#install) once to switch to the signed feed. Keep StartWRT installed while you do this. After switching, update with:
 
 ```
 apk update
