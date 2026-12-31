@@ -382,7 +382,8 @@ subkey: `public <keyring>` gives the key a package installs, and `secret <keyrin
 `gpg --export-secret-subkeys` output into the PEM `STARTWRT_APK_KEY` names
 (`STARTWRT_APK_KEY_PASSPHRASE` unlocks a protected export). To add one, run
 `gpg --quick-add-key <primary fingerprint> nistp521/ecdsa sign` and commit the keyring's new public
-export under `apt/`; for the alpha key, also update the `APT_GPG_PRIVATE_KEY` secret.
+export under `apt/`, in binary (`gpg --export` without `--armor`): apt and GnuPG refuse an armored
+`.gpg` keyring. For the alpha key, also update the `APT_GPG_PRIVATE_KEY` secret.
 `debian/publish.sh` signs apt releases with the primary key, which a signing subkey leaves in place.
 Replacing the production subkey requires migrating installed routers' trust before switching the feed signer.
 
@@ -473,8 +474,13 @@ To move the kernel:
    different sublevel, still references an excluded driver, or adds Red Hat lines outside
    `FEDORA`. It lists every path new to the patch; add any that carries only Fedora changes to
    `FEDORA` and rerun.
-4. Rebuild the image and bench it. Commit the version, hash, regenerated patch, and a changelog
-   fragment together.
+4. Re-check `patches-6.18/0006` and `0007`, the flowtable fixes carried until 6.18.y has its
+   own. Both still apply over an upstream fix that changes what they do, so read the new
+   release's `net/netfilter/nf_flow_table_path.c` and `nf_flow_table_ip.c`, then drop or rework
+   them.
+5. Rebuild the image and bench it, including offloaded traffic to a Wi-Fi client and to a wired
+   client on a single-profile router. Commit the version, hash, regenerated patch, and a
+   changelog fragment together.
 
 The K1 config (`openwrt-overlay/target/linux/spacemit/k1-sbc/config-6.18`) also carries the
 drivers the [virtual bench](bench/virt/README.md) boots with: `PCI_HOST_GENERIC`, `VIRTIO_PCI`,

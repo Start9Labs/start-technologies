@@ -21,7 +21,7 @@ StartWRT can be installed as a package on a router already running stock upstrea
       apk --update-cache --repository "https://wrt.packages.start9.com/apk/stable/$(cat /etc/apk/arch)/packages.adb" add --upgrade startwrt
     ```
 
-    The first install trusts the HTTPS download of Start9's key. `apk` then verifies the feed against its trusted keys. The package adds Start9's feed for later updates; dependencies such as SmartDNS and WireGuard come from your router's normal OpenWrt feeds.
+    The first install trusts the HTTPS download of Start9's key. `apk` then verifies the feed against its trusted keys. The package adds Start9's feed for later updates; dependencies such as SmartDNS and WireGuard come from your router's normal OpenWrt feeds. `--upgrade` also updates the installed OpenWrt packages StartWRT depends on, such as `libubox` and `libmbedtls`, to the versions those feeds offer.
 
     Each StartWRT [GitHub release](https://github.com/Start9Labs/start-technologies/releases) also attaches one APK per architecture. Installing from a file pins that package in apk; the command above replaces that pin with the package name.
 
@@ -148,7 +148,7 @@ Your board's radio definitions are kept, apart from the off switch moved under [
 
 When Start9's feed has a newer release, **System > Settings > General** shows a "vX.Y.Z released!" accordion with the release notes of every version since yours. Click **Update now** and confirm. The router installs the new package from the feed, and StartWRT restarts; the router itself does not reboot. Once StartWRT is back, the page reloads to the new interface. The update installs only the release you confirmed: if another feed configured on the router also offers StartWRT, it stops without changing anything, and **System > Settings > Activity** says why. StartWRT never offers a firmware update in this install mode: one would flash a different device's image onto your board.
 
-If you installed 1.6.0 or sideloaded a later APK, run the first [install step](#install) once to switch to the signed feed: until then, apk keeps the package you installed from the file, and Settings cannot update it. Keep StartWRT installed while you do this.
+If you installed StartWRT from an APK file, as every 1.6 release required, run the first [install step](#install) once to switch to the signed feed: until then, apk keeps the package you installed from the file, and Settings cannot update it. Keep StartWRT installed while you do this.
 
 Over SSH, the same update is:
 
