@@ -118,8 +118,14 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Patch<T> {
 /// A required field that accepts `null`.
 ///
 /// An omitted key is a "missing field" error, with no field attributes needed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Nullable<T>(pub Option<T>);
+
+impl<T> Default for Nullable<T> {
+    fn default() -> Self {
+        Nullable(None)
+    }
+}
 
 impl<T> Nullable<T> {
     pub fn into_inner(self) -> Option<T> {

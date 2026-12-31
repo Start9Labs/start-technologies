@@ -1,3 +1,4 @@
+use rpc_toolkit::Nullable;
 use std::collections::{BTreeMap, BTreeSet};
 
 use exver::{Version, VersionRange};
@@ -102,9 +103,7 @@ impl OsVersionInfo {
 #[serde(rename_all = "camelCase")]
 pub struct OsVersionBuild {
     /// Null requires an unrecorded commit.
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<GitHash>", type_attributes(visit::input_wire))]
-    pub git_hash: Option<GitHash>,
+    pub git_hash: Nullable<GitHash>,
 }
 
 rpc_toolkit::reflect_ts!(OsVersionBuild);

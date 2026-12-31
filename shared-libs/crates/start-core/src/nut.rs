@@ -1,5 +1,6 @@
 //! Network UPS Tools configuration, service management, and status reporting.
 
+use rpc_toolkit::Nullable;
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -34,9 +35,7 @@ pub struct NutConfig {
     /// Whether StartOS should run NUT monitoring.
     pub enabled: bool,
     /// Retained server or client settings, including while monitoring is disabled.
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<NutSettings>", type_attributes(visit::input_wire))]
-    pub settings: Option<NutSettings>,
+    pub settings: Nullable<NutSettings>,
 }
 
 rpc_toolkit::reflect_ts!(NutConfig);
@@ -54,12 +53,8 @@ pub enum NutSettings {
     Server {
         device: NutDevice,
         listen_all: bool,
-        #[serde(deserialize_with = "Option::deserialize")]
-        #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-        remote_username: Option<String>,
-        #[serde(deserialize_with = "Option::deserialize")]
-        #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-        remote_password: Option<String>,
+        remote_username: Nullable<String>,
+        remote_password: Nullable<String>,
     },
     /// Monitor a UPS exposed by another NUT server.
     Client {
@@ -80,28 +75,14 @@ rpc_toolkit::ts_export!(NutSettings, namespaces = [""]);
 pub struct NutDevice {
     pub driver: String,
     pub port: String,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub vendor_id: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub product_id: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub serial: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub bus: Option<String>,
+    pub vendor_id: Nullable<String>,
+    pub product_id: Nullable<String>,
+    pub serial: Nullable<String>,
+    pub bus: Nullable<String>,
     /// Pins devices without a serial number to the selected USB port.
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub bus_port: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub vendor: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub product: Option<String>,
+    pub bus_port: Nullable<String>,
+    pub vendor: Nullable<String>,
+    pub product: Nullable<String>,
 }
 
 rpc_toolkit::reflect_ts!(NutDevice);
@@ -308,7 +289,7 @@ pub async fn sync_nut(config: NutConfig) -> Result<(), Error> {
     match config {
         NutConfig {
             enabled: true,
-            settings: Some(settings),
+            settings: Nullable(Some(settings)),
         } => apply_nut(settings).await,
         _ => disable_nut().await,
     }
@@ -342,16 +323,16 @@ async fn apply_nut(settings: NutSettings) -> Result<(), Error> {
             validate_identifier(&t!("nut.field-driver"), &device.driver)?;
             validate_token(&t!("nut.field-device-or-address"), &device.port)?;
             for (field, value) in [
-                (t!("nut.field-vendor-id"), &device.vendor_id),
-                (t!("nut.field-product-id"), &device.product_id),
-                (t!("nut.field-device-or-address"), &device.bus),
-                (t!("nut.field-device-or-address"), &device.bus_port),
+                (t!("nut.field-vendor-id"), &*device.vendor_id),
+                (t!("nut.field-product-id"), &*device.product_id),
+                (t!("nut.field-device-or-address"), &*device.bus),
+                (t!("nut.field-device-or-address"), &*device.bus_port),
             ] {
                 if let Some(value) = value {
                     validate_identifier(&field, value)?;
                 }
             }
-            if let Some(serial) = &device.serial {
+            if let Some(serial) = &*device.serial {
                 validate_quoted(&t!("nut.field-serial"), serial)?;
             }
             if listen_all {
@@ -380,8 +361,8 @@ async fn apply_nut(settings: NutSettings) -> Result<(), Error> {
                 "[{LOCAL_MONITOR_USERNAME}]\n    password = {monitor_password}\n    upsmon primary\n",
             );
             if listen_all {
-                let username = remote_username.expect("remote username validated");
-                let password = remote_password.expect("remote password validated");
+                let username = remote_username.0.expect("remote username validated");
+                let password = remote_password.0.expect("remote password validated");
                 users.push_str(&format!(
                     "\n[{username}]\n    password = {password}\n    upsmon secondary\n",
                 ));
@@ -780,13 +761,13 @@ fn parse_nut_scanner(stdout: &str) -> Vec<NutDevice> {
             Some(NutDevice {
                 driver: field("driver")?,
                 port: field("port")?,
-                vendor_id: field("vendorid"),
-                product_id: field("productid"),
-                serial: field("serial").filter(|serial| !serial.is_empty()),
-                bus: field("bus"),
-                bus_port: field("busport").filter(|port| port != ".*"),
-                vendor: field("vendor"),
-                product: field("product"),
+                vendor_id: rpc_toolkit::Nullable(field("vendorid")),
+                product_id: rpc_toolkit::Nullable(field("productid")),
+                serial: rpc_toolkit::Nullable(field("serial").filter(|serial| !serial.is_empty())),
+                bus: rpc_toolkit::Nullable(field("bus")),
+                bus_port: rpc_toolkit::Nullable(field("busport").filter(|port| port != ".*")),
+                vendor: rpc_toolkit::Nullable(field("vendor")),
+                product: rpc_toolkit::Nullable(field("product")),
             })
         })
         .collect()
@@ -798,16 +779,16 @@ fn ups_conf(device: &NutDevice) -> String {
         device.driver, device.port
     );
     for (key, value) in [
-        ("vendorid", &device.vendor_id),
-        ("productid", &device.product_id),
-        ("serial", &device.serial),
+        ("vendorid", &*device.vendor_id),
+        ("productid", &*device.product_id),
+        ("serial", &*device.serial),
     ] {
         if let Some(value) = value {
             conf.push_str(&format!("    {key} = \"{}\"\n", value.replace('#', "\\#")));
         }
     }
     if device.serial.is_none() {
-        for (key, value) in [("bus", &device.bus), ("busport", &device.bus_port)] {
+        for (key, value) in [("bus", &*device.bus), ("busport", &*device.bus_port)] {
             if let Some(value) = value {
                 conf.push_str(&format!("    {key} = \"{value}\"\n"));
             }
@@ -1258,13 +1239,13 @@ mod tests {
         ] {
             let config = NutConfig {
                 enabled: true,
-                settings: Some(NutSettings::Client {
+                settings: rpc_toolkit::Nullable(Some(NutSettings::Client {
                     ups_name: "ups".to_owned(),
                     host: host.to_owned(),
                     port: NUT_PORT,
                     monitor_username: "monitor".to_owned(),
                     monitor_password: "secret".to_owned(),
-                }),
+                })),
             };
 
             assert_eq!(upsc_target(&config).as_deref(), Some(target));
@@ -1301,7 +1282,7 @@ mod tests {
         );
 
         assert_eq!(devices.len(), 2);
-        assert_eq!(devices[1].serial, None);
+        assert_eq!(devices[1].serial, rpc_toolkit::Nullable(None));
         assert_eq!(
             ups_conf(&devices[0]),
             "\

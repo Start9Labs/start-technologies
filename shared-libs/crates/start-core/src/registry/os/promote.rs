@@ -65,7 +65,7 @@ pub async fn cli_os_promote(
     }
 
     let expected_build = OsVersionBuild {
-        git_hash: version_info.git_hash.clone(),
+        git_hash: rpc_toolkit::Nullable(version_info.git_hash.clone()),
     };
     let mut publication = AddVersionParams::from_info(version.clone(), version_info);
     publication.expected_build = Some(expected_build.clone());

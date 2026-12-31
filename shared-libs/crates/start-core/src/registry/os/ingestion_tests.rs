@@ -144,7 +144,7 @@ async fn os_promotion_checks_the_destination_build_and_preserves_asset_endorseme
     assert_eq!(snapshot(&target).await, recorded_build);
 
     let mut stale_asset = params(&uploader, SignatureMap::new());
-    stale_asset.expected_build = Some(OsVersionBuild { git_hash: None });
+    stale_asset.expected_build = Some(OsVersionBuild { git_hash: rpc_toolkit::Nullable(None) });
     assert_eq!(
         add_iso(target.clone(), stale_asset).await.unwrap_err().kind,
         ErrorKind::InvalidRequest
