@@ -25,6 +25,11 @@ or fonts.
 - A body `th[tuiTd]` sticks to the inline start on its own, so it is the row header of a table
   that scrolls sideways (pair it with `<th tuiTh [sticky]="true">`); a column that shouldn't
   stick is `td[tuiTd]`. `tuiTable` needs `border-collapse: separate`, so never re-collapse it.
+- **A card around a table marks a named section.** Use one when the table has a title of its own
+  (`tuiCardLarge` > `header[tuiHeader]` with the title and its action > table: StartTunnel's
+  Servers and Clients), sits beside other sections, or belongs to a record or form. A table that
+  is the page's main content, under the page's own title, sits on the page with its filters and
+  paging (StartWRT's Security Profiles). Never nest a card in a card to hold a table.
 - `@for (… track item.id)`; `[tuiSkeleton]` while loading; row actions in a `tuiDropdown` with
   `<tui-data-list *tuiDropdown="let close">` (overlays.md).
 - On mobile, cells label themselves (`[attr.data-label]`) and restyle under
