@@ -28,7 +28,7 @@ A pruned node validates every block but discards block data after processing, ke
 **Trade-offs:**
 
 - **Cannot serve old blocks** — On most platforms, if a service requests a block the node has already pruned, the request fails. StartOS solves this, for services that read blocks over Bitcoin's RPC interface, with [on-demand block fetching](#pruned-nodes-on-startos).
-- **Not every service is covered** — Electrum servers and block explorers still need an archival node, even on StartOS. See [What on-demand fetching does not cover](#what-on-demand-fetching-does-not-cover).
+- **Not every service is covered** — Fulcrum, electrs, and Mempool still need an archival node on StartOS. See [What on-demand fetching does not cover](#what-on-demand-fetching-does-not-cover).
 
 ## Pruned Nodes on StartOS
 
