@@ -2,6 +2,8 @@
 
 StartWRT never updates automatically — updating always requires explicit action. There are two ways to update: an in-app update from the web interface (recommended), or a microSD reflash (a fallback if an in-app update ever fails). We highly recommend keeping StartWRT up to date for the latest security and performance patches, as well as to take advantage of new features.
 
+Installed as a package on your own OpenWrt router, StartWRT updates from Start9's package feed instead: see [Updating](installing-openwrt.md#updating) in that guide.
+
 ## In-App Update (Recommended)
 
 1. Navigate to `System > Settings > General`.

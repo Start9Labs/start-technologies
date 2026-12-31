@@ -628,4 +628,7 @@ export default {
   678: 'La confirmation change l’adresse du LAN : cette connexion sera coupée. Ensuite, reconnectez-vous au réseau et ouvrez l’adresse ci-dessous.',
   679: 'Le routeur n’a pas fini d’appliquer les modifications. Vérifiez-les à nouveau, puis confirmez.',
   680: 'Aucune radio Wi-Fi détectée',
+  681: 'La mise à jour vers v{version} redémarre StartWRT. Cela peut prendre quelques minutes, et cette page reste indisponible jusqu’à ce que StartWRT soit de retour.',
+  682: 'En attente de la reconnexion de StartWRT...',
+  683: 'Impossible de confirmer la mise à jour. Consultez les journaux de l’appareil',
 } satisfies i18n

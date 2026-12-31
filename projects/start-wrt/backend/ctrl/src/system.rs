@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
@@ -54,6 +55,9 @@ struct SystemInfoResponse {
     timezone: String,
     /// A StartWRT firmware image, which firmware updates and factory reset act on.
     image_install: bool,
+    /// The version the last failed update targeted, until another update starts. Never the
+    /// reason, which Activity records: `system.info` needs no login.
+    failed_update: Option<String>,
 }
 rpc_toolkit::reflect_ts!(SystemInfoResponse);
 
@@ -114,27 +118,29 @@ async fn info<C: CtrlContext>(ctx: C) -> Result<SystemInfoResponse, Error> {
         remote_access: prefs.remote_access,
         timezone,
         image_install: crate::adopt::is_image_install(),
+        failed_update: crate::update::failed_update(),
     })
 }
 
-/// Default registry URL used when no UCI config override exists.
-pub(crate) const DEFAULT_REGISTRY_URL: &str = "https://startwrt-registry.start9.com";
+const DEFAULT_REGISTRY_URL: &str = "https://startwrt-registry.start9.com";
 
+/// Newer releases with notes, oldest first.
 async fn newer_versions(_ctx: ServerContext) -> Result<Vec<VersionInfo>, Error> {
-    if !crate::adopt::is_image_install() {
+    let found = if crate::adopt::is_image_install() {
+        newer_firmware().await
+    } else if crate::adopt::is_package_install() {
+        newer_package().await
+    } else {
         return Ok(Vec::new());
-    }
-
-    // Read registry URL from UCI config (fallback to default)
-    let registry_url = read_registry_url().unwrap_or_else(|| DEFAULT_REGISTRY_URL.to_string());
-
-    let versions = match crate::update::fetch_versions(&registry_url).await {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::warn!("Failed to check for updates: {e}");
-            return Ok(Vec::new());
-        }
     };
+    Ok(found.unwrap_or_else(|e| {
+        tracing::warn!("Failed to check for updates: {e}");
+        Vec::new()
+    }))
+}
+
+async fn newer_firmware() -> Result<Vec<VersionInfo>, Error> {
+    let versions = crate::update::fetch_versions(&registry_url()).await?;
 
     let platform = crate::registry::device_info::DeviceInfo::load()
         .map(|d| d.os.platform)
@@ -150,7 +156,7 @@ async fn newer_versions(_ctx: ServerContext) -> Result<Vec<VersionInfo>, Error> 
         })
         .map(|(ver, info)| VersionInfo {
             version: ver,
-            release_notes: info.release_notes.localized_for(Some("en_US"), None),
+            release_notes: crate::update::release_notes_of(info),
         })
         .collect();
     // Sort ascending by semver precedence. The map above iterates in
@@ -161,9 +167,52 @@ async fn newer_versions(_ctx: ServerContext) -> Result<Vec<VersionInfo>, Error> 
     Ok(result)
 }
 
+/// Skipped release notes and the package update target.
+async fn newer_package() -> Result<Vec<VersionInfo>, Error> {
+    let Some(offered) = crate::update::package::Apk::system()
+        .newer_version()
+        .await?
+    else {
+        return Ok(Vec::new());
+    };
+    let notes = crate::update::release_notes(&registry_url())
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("Failed to fetch the release notes up to v{offered}: {e}");
+            Default::default()
+        });
+    Ok(package_versions(env!("CARGO_PKG_VERSION"), &offered, notes))
+}
+
+/// The last entry names the exact update target apk offered.
+fn package_versions(
+    running: &str,
+    offered: &str,
+    mut notes: BTreeMap<String, String>,
+) -> Vec<VersionInfo> {
+    let mut offered_notes = notes.remove(offered);
+    let mut versions = Vec::new();
+    for (version, release_notes) in notes {
+        match cmp_versions(&version, offered) {
+            Ordering::Less if is_newer_version(&version, running) => versions.push(VersionInfo {
+                version,
+                release_notes,
+            }),
+            Ordering::Equal if offered_notes.is_none() => offered_notes = Some(release_notes),
+            _ => {}
+        }
+    }
+    versions.sort_by(|a, b| cmp_versions(&a.version, &b.version));
+    versions.push(VersionInfo {
+        version: offered.to_owned(),
+        release_notes: offered_notes.unwrap_or_default(),
+    });
+    versions
+}
+
 /// Parse a version string as semver, tolerating an optional leading `v`.
 /// Returns `None` for strings that are not valid semver.
-fn parse_version(v: &str) -> Option<semver::Version> {
+pub(crate) fn parse_version(v: &str) -> Option<semver::Version> {
     semver::Version::parse(v.strip_prefix('v').unwrap_or(v)).ok()
 }
 
@@ -175,22 +224,26 @@ fn parse_version(v: &str) -> Option<semver::Version> {
 /// between two betas never register as "newer". Strings that are not valid
 /// semver sort *below* any version that is; two unparseable strings are
 /// `Equal`.
-pub(crate) fn cmp_versions(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn cmp_versions(a: &str, b: &str) -> Ordering {
     match (parse_version(a), parse_version(b)) {
         (Some(a), Some(b)) => a.cmp(&b),
-        (Some(_), None) => std::cmp::Ordering::Greater,
-        (None, Some(_)) => std::cmp::Ordering::Less,
-        (None, None) => std::cmp::Ordering::Equal,
+        (Some(_), None) => Ordering::Greater,
+        (None, Some(_)) => Ordering::Less,
+        (None, None) => Ordering::Equal,
     }
 }
 
 /// `true` iff `candidate` is strictly newer than `current` by semver.
-fn is_newer_version(candidate: &str, current: &str) -> bool {
-    cmp_versions(candidate, current) == std::cmp::Ordering::Greater
+pub(crate) fn is_newer_version(candidate: &str, current: &str) -> bool {
+    cmp_versions(candidate, current).is_gt()
 }
 
-/// Read the registry URL from UCI config `startwrt.system.registry`.
-pub(crate) fn read_registry_url() -> Option<String> {
+/// The registry `startwrt.system.registry` names, else Start9's.
+pub(crate) fn registry_url() -> String {
+    read_registry_url().unwrap_or_else(|| DEFAULT_REGISTRY_URL.to_string())
+}
+
+fn read_registry_url() -> Option<String> {
     StdCommand::new("uci")
         .args(["get", "startwrt.system.registry"])
         .output()
@@ -1043,6 +1096,41 @@ mod tests {
     use tokio::runtime::Runtime;
 
     use super::*;
+
+    #[test]
+    fn a_package_install_lists_skipped_release_notes_through_the_feed_version() {
+        let notes = BTreeMap::from(
+            ["1.6.0", "1.7.0", "1.8.0", "1.9.0", "2.0.0"]
+                .map(|version| (version.to_owned(), format!("Notes for {version}"))),
+        );
+        let listed = |versions: Vec<VersionInfo>| {
+            versions
+                .into_iter()
+                .map(|v| (v.version, v.release_notes))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            listed(package_versions("1.7.0", "1.9.0", notes)),
+            [
+                ("1.8.0".to_owned(), "Notes for 1.8.0".to_owned()),
+                ("1.9.0".to_owned(), "Notes for 1.9.0".to_owned()),
+            ]
+        );
+        assert_eq!(
+            listed(package_versions("1.7.0", "1.9.0", BTreeMap::new())),
+            [("1.9.0".to_owned(), String::new())]
+        );
+    }
+
+    #[test]
+    fn package_notes_do_not_rename_the_apk_target() {
+        let note = "Before You Update";
+        let notes = BTreeMap::from([("v1.9.0".to_owned(), note.to_owned())]);
+        let versions = package_versions("1.7.0", "1.9.0", notes);
+        assert_eq!(versions.len(), 1);
+        assert_eq!(versions[0].version, "1.9.0");
+        assert_eq!(versions[0].release_notes, note);
+    }
 
     #[derive(Clone)]
     struct TestContext(PathBuf);

@@ -286,7 +286,7 @@ export class MockApiService extends ApiService {
     )
   }
 
-  /** `mock:adopt` in localStorage: `guest`, or `readdress` for a LAN that adopting moves. */
+  /** `mock:adopt` in localStorage: `guest`, `readdress` for a LAN that adopting moves, or `adopted`. */
   private readonly adoptScenario = localStorage.getItem('mock:adopt')
 
   /** `mock:wifi` set to `none` in localStorage: a router without a Wi-Fi radio. */
@@ -302,6 +302,7 @@ export class MockApiService extends ApiService {
     remoteAccess: 'never',
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     imageInstall: !this.adoptScenario,
+    failedUpdate: null,
   }
 
   async systemInfo(_timeout?: number): Promise<SystemInfoRes> {
@@ -1236,7 +1237,7 @@ export class MockApiService extends ApiService {
     }
   }
 
-  private guest = !!this.adoptScenario
+  private guest = !!this.adoptScenario && this.adoptScenario !== 'adopted'
 
   async adoptStatus(): Promise<AdoptStatusRes> {
     await pauseFor(400)
