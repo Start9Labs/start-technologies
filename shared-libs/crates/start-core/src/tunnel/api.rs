@@ -5,7 +5,9 @@ use clap::{Parser, ValueEnum};
 use hickory_server::proto::rr::{Name, RecordType};
 use imbl_value::InternedString;
 use ipnet::{IpNet, Ipv4Net, Ipv6Net};
-use rpc_toolkit::{Context, Empty, HandlerArgs, HandlerExt, ParentHandler, from_fn_async};
+use rpc_toolkit::{
+    Context, Empty, HandlerArgs, HandlerExt, Nullable, ParentHandler, from_fn_async,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::context::CliContext;
@@ -784,20 +786,14 @@ pub async fn set_subnet_dns(
     .await
 }
 
-#[derive(Deserialize, Serialize, Parser, VisitFields)]
-#[group(skip)]
+#[derive(Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct SetSubnetWanParams {
-    #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(wire = "Option<Ipv4Addr>", type_attributes(visit::wire))]
-    wan_ip: Option<Ipv4Addr>,
-    #[arg(long, help = "help.arg.clear-wan-ip")]
-    #[serde(skip)]
-    #[visit(ts(skip))]
-    clear: bool,
+    #[visit(cli(long, clear_long = "clear", clear_help = "help.arg.clear-wan-ip"))]
+    wan_ip: Nullable<Ipv4Addr>,
 }
 
+rpc_toolkit::visit_cli!(SetSubnetWanParams);
 rpc_toolkit::reflect_ts!(SetSubnetWanParams);
 rpc_toolkit::ts_export!(SetSubnetWanParams, namespaces = ["tunnel"]);
 
@@ -805,7 +801,9 @@ rpc_toolkit::ts_export!(SetSubnetWanParams, namespaces = ["tunnel"]);
 /// Per-device overrides still take precedence.
 pub async fn set_subnet_wan(
     ctx: TunnelContext,
-    SetSubnetWanParams { wan_ip, .. }: SetSubnetWanParams,
+    SetSubnetWanParams {
+        wan_ip: Nullable(wan_ip),
+    }: SetSubnetWanParams,
     SubnetParams { subnet }: SubnetParams,
 ) -> Result<(), Error> {
     ctx.db
@@ -823,22 +821,16 @@ pub async fn set_subnet_wan(
     ctx.resync_forward_keys().await
 }
 
-#[derive(Deserialize, Serialize, Parser, VisitFields)]
-#[group(skip)]
+#[derive(Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct SetSubnetIpv6Params {
     /// The routed IPv6 prefix delegated to this subnet (e.g. a /64 from Hetzner,
     /// a /56 from Linode). `null` disables IPv6 on the subnet.
-    #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(wire = "Option<Ipv6Net>", type_attributes(visit::wire))]
-    prefix: Option<Ipv6Net>,
-    #[arg(long, help = "help.arg.clear-ipv6-prefix")]
-    #[serde(skip)]
-    #[visit(ts(skip))]
-    clear: bool,
+    #[visit(cli(long, clear_long = "clear", clear_help = "help.arg.clear-ipv6-prefix"))]
+    prefix: Nullable<Ipv6Net>,
 }
 
+rpc_toolkit::visit_cli!(SetSubnetIpv6Params);
 rpc_toolkit::reflect_ts!(SetSubnetIpv6Params);
 rpc_toolkit::ts_export!(SetSubnetIpv6Params, namespaces = ["tunnel"]);
 
@@ -848,7 +840,9 @@ rpc_toolkit::ts_export!(SetSubnetIpv6Params, namespaces = ["tunnel"]);
 /// Validates that the server can actually route the prefix before persisting.
 pub async fn set_subnet_ipv6(
     ctx: TunnelContext,
-    SetSubnetIpv6Params { prefix, .. }: SetSubnetIpv6Params,
+    SetSubnetIpv6Params {
+        prefix: Nullable(prefix),
+    }: SetSubnetIpv6Params,
     SubnetParams { subnet }: SubnetParams,
 ) -> Result<(), Error> {
     let prefix = prefix
@@ -944,22 +938,16 @@ pub async fn set_subnet_ipv6(
     .await
 }
 
-#[derive(Deserialize, Serialize, Parser, VisitFields)]
-#[group(skip)]
+#[derive(Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct SetDeviceWanParams {
     subnet: Ipv4Net,
     ip: Ipv4Addr,
-    #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(wire = "Option<Ipv4Addr>", type_attributes(visit::wire))]
-    wan_ip: Option<Ipv4Addr>,
-    #[arg(long, help = "help.arg.clear-wan-ip")]
-    #[serde(skip)]
-    #[visit(ts(skip))]
-    clear: bool,
+    #[visit(cli(long, clear_long = "clear", clear_help = "help.arg.clear-wan-ip"))]
+    wan_ip: Nullable<Ipv4Addr>,
 }
 
+rpc_toolkit::visit_cli!(SetDeviceWanParams);
 rpc_toolkit::reflect_ts!(SetDeviceWanParams);
 rpc_toolkit::ts_export!(SetDeviceWanParams, namespaces = ["tunnel"]);
 
@@ -968,7 +956,9 @@ rpc_toolkit::ts_export!(SetDeviceWanParams, namespaces = ["tunnel"]);
 pub async fn set_device_wan(
     ctx: TunnelContext,
     SetDeviceWanParams {
-        subnet, ip, wan_ip, ..
+        subnet,
+        ip,
+        wan_ip: Nullable(wan_ip),
     }: SetDeviceWanParams,
 ) -> Result<(), Error> {
     ctx.db
@@ -1534,25 +1524,19 @@ async fn remove_forward_at(
     }
 }
 
-#[derive(Deserialize, Serialize, Parser, VisitFields)]
-#[group(skip)]
+#[derive(Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdatePortForwardLabelParams {
     source: ForwardAddress,
-    #[arg(required_unless_present = "clear", conflicts_with = "clear")]
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(wire = "Option<String>", type_attributes(visit::wire))]
-    label: Option<String>,
+    #[visit(cli(clear_long = "clear", clear_help = "help.arg.clear-label"))]
+    label: Nullable<String>,
     /// Label a single SNI route on `source`; omit to label the DNAT forward.
-    #[arg(long)]
     #[serde(default)]
+    #[visit(cli(long))]
     hostname: Option<String>,
-    #[arg(long, help = "help.arg.clear-label")]
-    #[serde(skip)]
-    #[visit(ts(skip))]
-    clear: bool,
 }
 
+rpc_toolkit::visit_cli!(UpdatePortForwardLabelParams);
 rpc_toolkit::reflect_ts!(UpdatePortForwardLabelParams);
 rpc_toolkit::ts_export!(UpdatePortForwardLabelParams, namespaces = ["tunnel"]);
 
@@ -1560,9 +1544,8 @@ pub async fn update_forward_label(
     ctx: TunnelContext,
     UpdatePortForwardLabelParams {
         source,
-        label,
+        label: Nullable(label),
         hostname,
-        ..
     }: UpdatePortForwardLabelParams,
 ) -> Result<(), Error> {
     let sources = ctx
@@ -1928,25 +1911,18 @@ pub async fn remove_pinhole(
     Ok(())
 }
 
-#[derive(Deserialize, Serialize, Parser, VisitFields)]
-#[group(skip)]
+#[derive(Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdatePinholeLabelParams {
     gua: Ipv6Addr,
     external_port: u16,
-    #[arg(required_unless_present = "clear", conflicts_with = "clear")]
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(wire = "Option<String>", type_attributes(visit::wire))]
-    label: Option<String>,
-    #[arg(skip)]
+    #[visit(cli(clear_long = "clear", clear_help = "help.arg.clear-label"))]
+    label: Nullable<String>,
     #[serde(default)]
     transport: Transport,
-    #[arg(long, help = "help.arg.clear-label")]
-    #[serde(skip)]
-    #[visit(ts(skip))]
-    clear: bool,
 }
 
+rpc_toolkit::visit_cli!(UpdatePinholeLabelParams);
 rpc_toolkit::reflect_ts!(UpdatePinholeLabelParams);
 rpc_toolkit::ts_export!(UpdatePinholeLabelParams, namespaces = ["tunnel"]);
 
@@ -1955,9 +1931,8 @@ pub async fn update_pinhole_label(
     UpdatePinholeLabelParams {
         gua,
         external_port,
-        label,
+        label: Nullable(label),
         transport,
-        ..
     }: UpdatePinholeLabelParams,
 ) -> Result<(), Error> {
     pinhole::set_pinhole_label(&ctx, gua, external_port, label, transport).await
@@ -2685,9 +2660,8 @@ mod tests {
                 ctx_bg,
                 UpdatePortForwardLabelParams {
                     source: label_source,
-                    label: Some("edited".to_owned()),
+                    label: Nullable(Some("edited".to_owned())),
                     hostname: Some(hostname.to_owned()),
-                    clear: false,
                 },
             )
             .await
@@ -2784,10 +2758,10 @@ mod tests {
         };
         assert!(parse(&[]).is_err());
         assert!(parse(&["--wan-ip", "10.0.0.2", "--clear"]).is_err());
-        assert_eq!(parse(&["--clear"]).unwrap().wan_ip, None);
+        assert_eq!(parse(&["--clear"]).unwrap().wan_ip, Nullable(None));
         assert_eq!(
             parse(&["--wan-ip", "10.0.0.2"]).unwrap().wan_ip,
-            Some(Ipv4Addr::new(10, 0, 0, 2))
+            Nullable(Some(Ipv4Addr::new(10, 0, 0, 2)))
         );
 
         let parse = |args: &[&str]| {
@@ -2800,7 +2774,7 @@ mod tests {
         assert!(parse(&[]).is_err());
         assert!(parse(&["web", "--clear"]).is_err());
         let cleared = parse(&["--clear"]).unwrap();
-        assert_eq!(cleared.label, None);
+        assert_eq!(cleared.label, Nullable(None));
         assert_eq!(
             serde_json::to_value(cleared).unwrap()["label"],
             serde_json::Value::Null
@@ -2812,7 +2786,7 @@ mod tests {
         let ipv6 = |params| serde_json::from_value::<SetSubnetIpv6Params>(params);
         assert!(ipv6(serde_json::json!({})).is_err());
         assert_eq!(
-            ipv6(serde_json::json!({ "prefix": null })).unwrap().prefix,
+            ipv6(serde_json::json!({ "prefix": null })).unwrap().prefix.0,
             None
         );
 
@@ -2821,7 +2795,7 @@ mod tests {
         assert_eq!(
             wan(serde_json::json!({ "subnet": "10.59.0.1/24", "ip": "10.59.0.2", "wanIp": null }))
                 .unwrap()
-                .wan_ip,
+                .wan_ip.0,
             None
         );
 
@@ -2830,7 +2804,7 @@ mod tests {
         assert_eq!(
             label(serde_json::json!({ "gua": "2001:db8::2", "externalPort": 443, "label": null }))
                 .unwrap()
-                .label,
+                .label.0,
             None
         );
     }

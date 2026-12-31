@@ -79,3 +79,4 @@ macro_rules! transport_address {
 
 transport_address!(ForwardAddress, SocketAddrV4);
 transport_address!(PinholeAddress, SocketAddrV6);
+rpc_toolkit::cli_value!(ForwardAddress, PinholeAddress);

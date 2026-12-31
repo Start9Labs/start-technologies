@@ -21,6 +21,7 @@ enum TransportWire {
 rpc_toolkit::reflect_ts!(TransportWire);
 rpc_toolkit::reflect_ts!(Transport);
 rpc_toolkit::ts_export!(Transport, namespaces = [""]);
+rpc_toolkit::cli_rpc_only!(Transport);
 
 impl TryFrom<TransportWire> for Transport {
     type Error = &'static str;

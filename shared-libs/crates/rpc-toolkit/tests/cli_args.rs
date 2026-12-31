@@ -30,8 +30,14 @@ struct SetThing {
     dry: bool,
     #[visit(cli(skip))]
     secret: Nullable<String>,
+    #[serde(default)]
+    transport: Transport,
 }
 rpc_toolkit::visit_cli!(SetThing);
+
+#[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
+struct Transport(Vec<String>);
+rpc_toolkit::cli_rpc_only!(Transport);
 
 fn parse(args: &[&str]) -> Result<SetThing, clap::Error> {
     let matches = SetThing::command()
@@ -133,9 +139,10 @@ fn options_short_flags_and_skipped_fields() {
     assert_eq!(parse(BASE).unwrap().verbose_mode, None);
     assert_eq!(parse(&with(&["-v", "3"])).unwrap().verbose_mode, Some(3));
     assert_eq!(parse(BASE).unwrap().secret, Nullable(None));
+    assert_eq!(parse(BASE).unwrap().transport, Transport::default());
     assert!(SetThing::command()
         .get_arguments()
-        .all(|arg| arg.get_id() != "secret"));
+        .all(|arg| arg.get_id() != "secret" && arg.get_id() != "transport"));
 }
 
 #[test]

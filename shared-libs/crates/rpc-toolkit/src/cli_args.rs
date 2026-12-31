@@ -15,6 +15,9 @@
 //! - `flag`: a `bool` set by presence instead of `--name true|false`.
 //! - `skip`: no argument; the field takes [`CliArg::skipped`].
 //!
+//! [`cli_value!`](crate::cli_value) makes a `FromStr + Serialize` type a scalar,
+//! and [`cli_rpc_only!`](crate::cli_rpc_only) marks a type with no CLI argument.
+//!
 //! Parsed values are keyed by the field's serde name, honouring `serde(rename)`
 //! and the container's `serde(rename_all)`, and deserialize into the struct.
 
@@ -371,7 +374,7 @@ where
         .map_err(|e| clap::Error::raw(clap::error::ErrorKind::ValueValidation, e))
 }
 
-/// Implements clap's `CommandFactory`, `Args` and `FromArgMatches` for a params
+/// Implements clap's `Parser`, `CommandFactory`, `Args` and `FromArgMatches` for a params
 /// struct from its `visit-rs` fields.
 #[macro_export]
 macro_rules! visit_cli {
@@ -392,6 +395,7 @@ macro_rules! visit_cli {
                 $crate::cli_args::augment_args::<$ty>(cmd)
             }
         }
+        impl $crate::clap::Parser for $ty {}
         impl $crate::clap::FromArgMatches for $ty {
             fn from_arg_matches(
                 matches: &$crate::clap::ArgMatches,
@@ -439,6 +443,24 @@ macro_rules! cli_value {
                 matches: &$crate::clap::ArgMatches,
             ) -> Option<$crate::imbl_value::Value> {
                 $crate::cli_args::read_scalar(field.id, matches)
+            }
+        }
+    )* };
+}
+
+/// Marks types with no CLI argument; their fields take serde's default.
+#[macro_export]
+macro_rules! cli_rpc_only {
+    ($($ty:ty),* $(,)?) => { $(
+        impl $crate::cli_args::CliArg for $ty {
+            fn cli_args(_: &$crate::cli_args::CliField) -> Vec<$crate::clap::Arg> {
+                Vec::new()
+            }
+            fn cli_parse(
+                _: &$crate::cli_args::CliField,
+                _: &$crate::clap::ArgMatches,
+            ) -> Option<$crate::imbl_value::Value> {
+                None
             }
         }
     )* };
@@ -494,6 +516,8 @@ crate::cli_value!(
     std::net::SocketAddr,
     url::Url,
 );
+#[cfg(feature = "ipnet")]
+crate::cli_value!(ipnet::IpNet, ipnet::Ipv4Net, ipnet::Ipv6Net);
 
 impl CliValue for bool {
     fn parse_value(token: &str) -> Result<Value, String> {
