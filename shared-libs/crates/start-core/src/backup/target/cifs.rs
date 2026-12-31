@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use clap::Parser;
 use imbl_value::InternedString;
-use rpc_toolkit::{Context, HandlerExt, ParentHandler, from_fn_async};
+use rpc_toolkit::{Context, HandlerExt, Nullable, ParentHandler, from_fn_async};
 use serde::{Deserialize, Serialize};
 
 use super::{BackupTarget, BackupTargetId, catalog};
@@ -142,66 +142,43 @@ pub async fn add(
     Ok(KeyVal { key: id, value })
 }
 
-#[derive(Deserialize, Serialize, Parser, VisitFields)]
-#[group(skip)]
+#[derive(Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
-#[command(rename_all = "kebab-case")]
 pub struct CifsUpdateParams {
-    #[arg(help = "help.arg.backup-target-id")]
+    #[visit(cli(help = "help.arg.backup-target-id"))]
     pub id: BackupTargetId,
-    #[arg(help = "help.arg.cifs-hostname")]
+    #[visit(cli(help = "help.arg.cifs-hostname"))]
     pub hostname: String,
-    /// Required; null selects the default SMB connection.
-    #[arg(skip)]
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(wire = "Option<u16>", type_attributes(visit::wire))]
-    pub port: Option<u16>,
-    #[arg(help = "help.arg.cifs-path")]
+    /// Null selects the default SMB connection.
+    #[visit(cli(
+        long,
+        help = "help.arg.port",
+        clear_long = "default-port",
+        clear_help = "help.arg.cifs-default-port"
+    ))]
+    pub port: Nullable<u16>,
+    #[visit(cli(help = "help.arg.cifs-path"))]
     pub path: PathBuf,
-    #[arg(help = "help.arg.cifs-username")]
+    #[visit(cli(help = "help.arg.cifs-username"))]
     pub username: String,
     /// Null clears the stored password.
-    #[arg(skip)]
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(wire = "Option<String>", type_attributes(visit::wire))]
-    pub password: Option<String>,
+    #[visit(cli(skip))]
+    pub password: Nullable<String>,
 }
+rpc_toolkit::visit_cli!(CifsUpdateParams);
 rpc_toolkit::reflect_ts!(CifsUpdateParams);
 rpc_toolkit::ts_export!(CifsUpdateParams, namespaces = [""]);
-
-#[derive(Deserialize, Serialize, Parser)]
-#[group(skip)]
-#[serde(rename_all = "camelCase")]
-#[command(rename_all = "kebab-case")]
-pub struct CliCifsUpdateParams {
-    #[command(flatten)]
-    #[serde(flatten)]
-    pub update: CifsUpdateParams,
-    #[arg(
-        long,
-        required_unless_present = "default_port",
-        conflicts_with = "default_port",
-        help = "help.arg.port"
-    )]
-    #[serde(rename = "cliPort")]
-    pub port: Option<u16>,
-    #[arg(long, help = "help.arg.cifs-default-port")]
-    pub default_port: bool,
-}
 
 async fn cli_update(
     rpc_toolkit::HandlerArgs {
         context,
         parent_method,
         method,
-        params: CliCifsUpdateParams {
-            mut update, port, ..
-        },
+        params: mut update,
         ..
-    }: rpc_toolkit::HandlerArgs<CliContext, CliCifsUpdateParams>,
+    }: rpc_toolkit::HandlerArgs<CliContext, CifsUpdateParams>,
 ) -> Result<(), Error> {
-    update.port = port;
-    update.password = crate::disk::mount::filesystem::cifs::read_password()?;
+    update.password = Nullable(crate::disk::mount::filesystem::cifs::read_password()?);
     context
         .call_fronted::<Value>(parent_method, method, &update)
         .await?;
@@ -213,10 +190,10 @@ pub async fn update(
     CifsUpdateParams {
         id,
         hostname,
-        port,
+        port: Nullable(port),
         path,
         username,
-        password,
+        password: Nullable(password),
     }: CifsUpdateParams,
 ) -> Result<KeyVal<BackupTargetId, BackupTarget>, Error> {
     catalog::ensure_cifs(&ctx.db.peek().await, &id)?;
@@ -350,21 +327,21 @@ mod tests {
             serde_json::from_value::<CifsUpdateParams>(params.clone())
                 .unwrap()
                 .port,
-            None
+            Nullable(None)
         );
         params["port"] = 4445.into();
         assert_eq!(
             serde_json::from_value::<CifsUpdateParams>(params)
                 .unwrap()
                 .port,
-            Some(4445)
+            Nullable(Some(4445))
         );
     }
 
     #[test]
     fn legacy_update_cli_requires_a_port_choice() {
         let parse = |flags: &[&str]| {
-            CliCifsUpdateParams::try_parse_from(
+            CifsUpdateParams::try_parse_from(
                 ["update", "cifs-0", "nas", "share", "user"]
                     .into_iter()
                     .chain(flags.iter().copied()),
@@ -377,10 +354,12 @@ mod tests {
             (&["--default-port"][..], None),
         ] {
             let parsed = parse(flags).unwrap();
-            let CliCifsUpdateParams { update, port, .. } =
-                serde_json::from_value(serde_json::to_value(&parsed).unwrap()).unwrap();
-            assert_eq!(update.port, None);
-            assert_eq!(port, expected);
+            assert_eq!(parsed.port, Nullable(expected));
+            assert_eq!(parsed.password, Nullable(None));
+            assert_eq!(
+                serde_json::to_value(&parsed).unwrap()["port"],
+                serde_json::json!(expected)
+            );
         }
     }
 

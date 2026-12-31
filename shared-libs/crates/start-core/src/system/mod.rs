@@ -1301,26 +1301,22 @@ pub async fn clear_system_smtp(ctx: RpcContext) -> Result<(), Error> {
     Ok(())
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, Parser, VisitFields)]
-#[group(skip)]
+#[derive(Debug, Clone, Deserialize, Serialize, VisitFields)]
 pub struct SetEchoipUrlsParams {
-    #[arg(
+    #[visit(cli(
         help = "help.arg.echoip-urls",
-        required_unless_present = "clear",
-        conflicts_with = "clear"
-    )]
+        clear_long = "clear",
+        clear_help = "help.arg.clear-echoip-urls"
+    ))]
     pub urls: Vec<url::Url>,
-    #[arg(long, help = "help.arg.clear-echoip-urls")]
-    #[serde(skip)]
-    #[visit(ts(skip))]
-    pub clear: bool,
 }
 
+rpc_toolkit::visit_cli!(SetEchoipUrlsParams);
 rpc_toolkit::reflect_ts!(SetEchoipUrlsParams);
 
 pub async fn set_echoip_urls(
     ctx: RpcContext,
-    SetEchoipUrlsParams { urls, .. }: SetEchoipUrlsParams,
+    SetEchoipUrlsParams { urls }: SetEchoipUrlsParams,
 ) -> Result<(), Error> {
     ctx.db
         .mutate(|db| {

@@ -82,6 +82,7 @@ pub struct BackupTargetId(String);
 
 rpc_toolkit::reflect_ts!(BackupTargetId);
 rpc_toolkit::ts_export!(BackupTargetId, namespaces = [""]);
+rpc_toolkit::cli_value!(BackupTargetId);
 impl BackupTargetId {
     pub(crate) fn refresh_disks_on_drop(
         &self,
