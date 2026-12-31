@@ -312,18 +312,6 @@ export const ClearTasksParams: typeof literal_8 =
   /* @__PURE__ */ literal_8.meta({
     id: 'ClearTasksParams',
   })
-export const CliSetIconParams: z.ZodObject<{
-  icon: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  clear: z.ZodBoolean
-}> = /* @__PURE__ */ object({
-  icon: z
-    .string()
-    .nullable()
-    .default(() => null),
-  clear: z.boolean(),
-}).meta({
-  id: 'CliSetIconParams',
-})
 export const ContactInfo: z.ZodUnion<
   readonly [
     z.ZodObject<{ email: z.ZodString }>,
@@ -2752,7 +2740,7 @@ export const CifsUpdateParams: z.ZodObject<{
   id: typeof BackupTargetId
   hostname: z.ZodString
   /**
-   * Required; null selects the default SMB connection.
+   * Null selects the default SMB connection.
    */
   port: z.ZodNullable<z.ZodInt>
   path: z.ZodString
@@ -2765,10 +2753,10 @@ export const CifsUpdateParams: z.ZodObject<{
   id: BackupTargetId,
   hostname: z.string(),
   /**
-   * Required; null selects the default SMB connection.
+   * Null selects the default SMB connection.
    */
   port: z.int().nullable().meta({
-    description: 'Required; null selects the default SMB connection.',
+    description: 'Null selects the default SMB connection.',
   }),
   path: z.string(),
   username: z.string(),
@@ -2801,15 +2789,6 @@ export const ClearTaskParams: z.ZodObject<{
   force: z.boolean().default(() => false),
 }).meta({
   id: 'ClearTaskParams',
-})
-export const CliSetDescriptionParams: z.ZodObject<{
-  description: z.ZodDefault<z.ZodNullable<typeof LocaleString>>
-  clear: z.ZodBoolean
-}> = /* @__PURE__ */ object({
-  description: LocaleString.nullable().default(() => null),
-  clear: z.boolean(),
-}).meta({
-  id: 'CliSetDescriptionParams',
 })
 export const CompatibleHealthCheckResultKind: z.ZodUnion<
   readonly [

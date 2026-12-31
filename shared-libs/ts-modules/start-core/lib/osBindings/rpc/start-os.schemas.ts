@@ -2038,7 +2038,7 @@ export const CifsUpdateParams: z.ZodObject<{
   id: typeof BackupTargetId
   hostname: z.ZodString
   /**
-   * Required; null selects the default SMB connection.
+   * Null selects the default SMB connection.
    */
   port: z.ZodNullable<z.ZodInt>
   path: z.ZodString
@@ -2051,10 +2051,10 @@ export const CifsUpdateParams: z.ZodObject<{
   id: BackupTargetId,
   hostname: z.string(),
   /**
-   * Required; null selects the default SMB connection.
+   * Null selects the default SMB connection.
    */
   port: z.int().nullable().meta({
-    description: 'Required; null selects the default SMB connection.',
+    description: 'Null selects the default SMB connection.',
   }),
   path: z.string(),
   username: z.string(),
@@ -6635,7 +6635,13 @@ export const Api = {
           _PARAMS: /* @__PURE__ */ empty,
           _CHILDREN: {
             add: {
-              _PARAMS: /* @__PURE__ */ ConnectRegistryParams,
+              _PARAMS: /* @__PURE__ */ z.intersection(
+                z.intersection(
+                  object({ format: IoFormat.nullable().default(() => null) }),
+                  empty,
+                ),
+                ConnectRegistryParams,
+              ),
               _RETURN: /* @__PURE__ */ z.array(z.string()),
               _ITEM: /* @__PURE__ */ z.never(),
               _FINAL: /* @__PURE__ */ z.null(),

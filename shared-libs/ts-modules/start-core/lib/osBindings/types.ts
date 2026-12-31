@@ -96,8 +96,6 @@ export type ClearCallbacksParamsInput = z.input<
 >
 export type ClearTasksParams = z.output<typeof schemas.ClearTasksParams>
 export type ClearTasksParamsInput = z.input<typeof schemas.ClearTasksParams>
-export type CliSetIconParams = z.output<typeof schemas.CliSetIconParams>
-export type CliSetIconParamsInput = z.input<typeof schemas.CliSetIconParams>
 export type ContactInfo = z.output<typeof schemas.ContactInfo>
 export type ContactInfoInput = z.input<typeof schemas.ContactInfo>
 
@@ -776,12 +774,6 @@ export type ClearServiceInterfacesParamsInput = z.input<
 >
 export type ClearTaskParams = z.output<typeof schemas.ClearTaskParams>
 export type ClearTaskParamsInput = z.input<typeof schemas.ClearTaskParams>
-export type CliSetDescriptionParams = z.output<
-  typeof schemas.CliSetDescriptionParams
->
-export type CliSetDescriptionParamsInput = z.input<
-  typeof schemas.CliSetDescriptionParams
->
 export type CompatibleHealthCheckResultKind = z.output<
   typeof schemas.CompatibleHealthCheckResultKind
 >

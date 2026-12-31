@@ -835,7 +835,7 @@
                 },
                 { "type": "null" }
               ],
-              "description": "Required; null selects the default SMB connection."
+              "description": "Null selects the default SMB connection."
             },
             "path": { "type": "string" },
             "username": { "type": "string" },
@@ -872,7 +872,7 @@
             },
             { "type": "null" }
           ],
-          "description": "Required; null selects the default SMB connection."
+          "description": "Null selects the default SMB connection."
         },
         "path": { "type": "string" },
         "username": { "type": "string" },
@@ -8611,7 +8611,25 @@
     "name": "server.registries.add",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "allOf": [
+        {
+          "type": "object",
+          "properties": {
+            "format": {
+              "default": null,
+              "anyOf": [{ "$ref": "#/$defs/IoFormat" }, { "type": "null" }]
+            }
+          },
+          "additionalProperties": true
+        },
+        { "type": "object", "properties": {}, "additionalProperties": true },
+        { "$ref": "#/$defs/ConnectRegistryParams" }
+      ],
       "$defs": {
+        "IoFormat": {
+          "type": "string",
+          "enum": ["json", "json-pretty", "yaml", "cbor", "toml", "toml-pretty"]
+        },
         "ConnectRegistryParams": {
           "type": "object",
           "properties": {
@@ -8625,16 +8643,7 @@
           "additionalProperties": true
         }
       },
-      "type": "object",
-      "properties": {
-        "url": { "type": "string" },
-        "name": {
-          "description": "Omitted keeps a connected registry's name; `null` shows the registry's own.",
-          "type": ["string", "null"]
-        }
-      },
-      "required": ["url"],
-      "additionalProperties": true
+      "type": "object"
     }
   },
   {
