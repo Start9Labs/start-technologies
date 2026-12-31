@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use clap::{Parser, Subcommand};
-use rpc_toolkit::{Context, HandlerArgs, HandlerExt, ParentHandler, from_fn_async};
+use rpc_toolkit::{Context, HandlerArgs, HandlerExt, Nullable, ParentHandler, from_fn_async};
 use serde::{Deserialize, Serialize};
 
 use crate::PackageId;
@@ -730,12 +730,7 @@ pub async fn update_cifs(
 pub struct SetSharedVolumeGrantParams {
     pub id: SharedVolumeId,
     pub package_id: PackageId,
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(
-        input_wire = "Option<SharedVolumeGrant>",
-        type_attributes(visit::input_wire)
-    )]
-    pub grant: Option<SharedVolumeGrant>,
+    pub grant: Nullable<SharedVolumeGrant>,
 }
 
 rpc_toolkit::reflect_ts!(SetSharedVolumeGrantParams);
@@ -779,7 +774,7 @@ async fn cli_set_grant(
     let params = SetSharedVolumeGrantParams {
         id,
         package_id,
-        grant: readonly.map(|readonly| SharedVolumeGrant { readonly }),
+        grant: Nullable(readonly.map(|readonly| SharedVolumeGrant { readonly })),
     };
     context.call_fronted(parent_method, method, &params).await
 }
@@ -793,7 +788,7 @@ pub async fn set_grant(
         grant,
     }: SetSharedVolumeGrantParams,
 ) -> Result<(), Error> {
-    tokio::spawn(set_grant_owned(ctx, id, package_id, grant))
+    tokio::spawn(set_grant_owned(ctx, id, package_id, grant.into()))
         .await
         .with_kind(ErrorKind::Cancelled)?
 }
@@ -1127,6 +1122,7 @@ mod tests {
             params(Some(serde_json::json!({ "readonly": true })))
                 .unwrap()
                 .grant
+                .0
                 .unwrap()
                 .readonly
         );
