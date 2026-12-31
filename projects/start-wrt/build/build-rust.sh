@@ -33,14 +33,19 @@ fi
 ENVIRONMENT="${ENVIRONMENT:-}" ./build/env/check-environment.sh >/dev/null
 
 echo "==> Building Rust binaries (arch=$RUST_ARCH, profile=$PROFILE)..."
-rust-zig-builder cargo zigbuild \
-    --manifest-path=./$PROJECT_DIR/backend/ctrl/Cargo.toml \
-    "${BUILD_FLAGS[@]}" \
-    --locked \
-    --target=${RUST_ARCH}-unknown-linux-musl
+# Separate invocations isolate the forwarder's dependency features from startwrt.
+for crate in ctrl dnsfwd; do
+    rust-zig-builder cargo zigbuild \
+        --manifest-path="./$PROJECT_DIR/backend/$crate/Cargo.toml" \
+        "${BUILD_FLAGS[@]}" \
+        --locked \
+        --target=${RUST_ARCH}-unknown-linux-musl
+done
 
 if [ "$RUST_ARCH" = "riscv64gc" ]; then
-    bash "$PROJECT_DIR/build/verify-isa.sh" "target/${RUST_ARCH}-unknown-linux-musl/${PROFILE}/startwrt"
+    for bin in startwrt startwrt-dnsfwd; do
+        bash "$PROJECT_DIR/build/verify-isa.sh" "target/${RUST_ARCH}-unknown-linux-musl/${PROFILE}/$bin"
+    done
 fi
 
 echo "==> Rust build complete."

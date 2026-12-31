@@ -20,6 +20,7 @@ StartWRT is an OpenWrt-based router OS for home self-hosting. It pairs a Rust ba
 │   ├── files/           # Init scripts, the serial console and keep.d lists the packages install
 │   ├── uciedit/         # UCI config parser/writer library
 │   ├── uciedit_macros/  # #[derive(TypedSection)] proc macro
+│   ├── dnsfwd/          # Per-profile DNS forwarder binary ("startwrt-dnsfwd")
 │   ├── firstboot_config/# The image's factory UCI configs (startwrt-image)
 │   ├── hotplug/         # Interface hotplug scripts
 │   ├── nftables/        # fw4 include files, laid out as under /usr/share/nftables.d
@@ -48,7 +49,7 @@ StartWRT is an OpenWrt-based router OS for home self-hosting. It pairs a Rust ba
 
 ## Components
 
-- **`backend/`** — Rust daemon and CLI. Produces a single binary `startwrt` that is symlinked as `startwrt-ctrld` (daemon) and `startwrt-cli` (CLI). Handles all backend logic: RPC API, security profiles, WiFi, Ethernet, VPN, authentication, and UCI config management. See [backend/ARCHITECTURE.md](backend/ARCHITECTURE.md).
+- **`backend/`** — Rust daemon and CLI. Produces the binary `startwrt`, symlinked as `startwrt-ctrld` (daemon) and `startwrt-cli` (CLI), and the DNS forwarder `startwrt-dnsfwd`. Handles all backend logic: RPC API, security profiles, WiFi, Ethernet, VPN, authentication, and UCI config management. See [backend/ARCHITECTURE.md](backend/ARCHITECTURE.md).
 
 - **`web/`** — Angular SPA using Taiga UI. Signal-based state, zoneless change detection, standalone components. Communicates with the backend over encrypted JSON-RPC 2.0 at `/rpc/v2`, plus the streaming and continuation routes listed under Data Flow. Embeds contextual help on every page. See [web/ARCHITECTURE.md](web/ARCHITECTURE.md).
 
@@ -126,15 +127,15 @@ or by hand stay as they are.
 ## Build Pipeline
 
 Targets live in `build.mk` (included by the root `Makefile`) and run from the **monorepo
-root**. The Rust crates are members of the root Cargo workspace, so the binary lands in the
-workspace-root `target/`. The riscv64 binary is cross-compiled in a dockerized cargo-zigbuild
+root**. The Rust crates are members of the root Cargo workspace, so the binaries land in the
+workspace-root `target/`. The riscv64 binaries are cross-compiled in a dockerized cargo-zigbuild
 toolchain pinned to the SpaceMiT K1 ISA (`build/build-rust.sh` + `build/zigcc-k1.sh`).
 
 ### Build Steps
 
 ```
 1. npm run build:wrt               →  web/dist/startwrt/browser/ (Angular production build, embedded next)
-2. build/build-rust.sh             →  target/riscv64gc-unknown-linux-musl/release/startwrt
+2. build/build-rust.sh             →  target/riscv64gc-unknown-linux-musl/release/{startwrt,startwrt-dnsfwd}
 3. make -C openwrt                 →  startwrt + startwrt-image packages, then
                                       openwrt/bin/targets/spacemit/ (sdcard .img + sysupgrade .img.gz)
 4. gzip/cp to results/             →  release-named startwrt-<ver>-<hash>_spacemit-k1-{sdcard,sysupgrade}.img.gz
@@ -144,24 +145,24 @@ toolchain pinned to the SpaceMiT K1 ISA (`build/build-rust.sh` + `build/zigcc-k1
 
 | Target                                          | Description                                                                        |
 | ----------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `make start-wrt`                                | web → Rust binary (embeds the UI)                                                  |
+| `make start-wrt`                                | Rust binaries and web UI embedded in `startwrt`                                    |
 | `make start-wrt-image`                          | Full build: packages → OpenWrt image → `results/`                                  |
 | `make start-wrt-openwrt-setup`                  | Fetch/reset the pinned OpenWrt tree, apply the Start9 delta, feeds/config/download |
-| `make start-wrt-update STARTWRT_REMOTE=root@IP` | Deploy binary over SSH (atomic: temp → sync → rename → restart)                    |
+| `make start-wrt-update STARTWRT_REMOTE=root@IP` | Replace both binaries over SSH, then restart the daemon                            |
 | `make start-wrt-apk`                            | aarch64 and x86_64 binaries → one apk per package architecture (`build-apk.sh`)    |
 | `make start-wrt-update-apk STARTWRT_REMOTE=…`   | Build and install the router's apk on stock OpenWrt or K1 firmware                 |
 | `make start-wrt-clean`                          | Delete start-wrt build artifacts                                                   |
 
 ### Deployment
 
-The `start-wrt-update` target pipes the binary over SSH with atomic replacement:
+The `start-wrt-update` target replaces each binary atomically over SSH:
 
 ```bash
 make start-wrt-update                        # Default: root@192.168.0.1
 make start-wrt-update STARTWRT_REMOTE=root@10.0.0.1   # Custom target
 ```
 
-The binary embeds the web UI via `include_dir`. Use `start-wrt-update-apk` when files in the base package change. On K1 that target requires a firmware image with `startwrt-image` already baked in; the image companion owns the live firewall include links and factory settings. Use a firmware upgrade to change those links or to move from a staged image.
+`startwrt` embeds the web UI via `include_dir`. Use `start-wrt-update-apk` when files in the base package change. On K1 that target requires a firmware image with `startwrt-image` already baked in; the image companion owns the live firewall include links and factory settings. Use a firmware upgrade to change those links or to move from a staged image.
 
 ## Key Design Decisions
 
@@ -175,7 +176,7 @@ The binary embeds the web UI via `include_dir`. Use `start-wrt-update-apk` when 
 
 5. **Typed UCI parsing.** `#[derive(TypedSection)]` eliminates runtime parsing errors. Define a struct, annotate with `#[uci(ty = "...")]`, derive, done.
 
-6. **Single binary.** `startwrt` is symlinked as `startwrt-ctrld` (daemon) and `startwrt-cli` (CLI). Both share handler code via the `CtrlContext` trait.
+6. **Shared daemon and CLI.** `startwrt` is symlinked as `startwrt-ctrld` (daemon) and `startwrt-cli` (CLI). Both share handler code via the `CtrlContext` trait.
 
 ## Further Reading
 

@@ -34,7 +34,7 @@ Products live under `projects/` and reuse code from `shared-libs/`. The OS, CLI,
 | `projects/start-sdk/`            | Start SDK        | `@start9labs/start-sdk` for building StartOS service packages                                             |
 | `projects/brochure-marketplace/` | Marketplace site | Public marketplace site (marketplace.start9.com)                                                          |
 | `projects/start-docs/`           | Docs site        | The documentation website (docs.start9.com)                                                               |
-| `shared-libs/crates/start-core/` | —                | The entire Rust backend library shared by all bins                                                        |
+| `shared-libs/crates/start-core/` | —                | Rust backend library shared by the main product binaries                                                  |
 | `shared-libs/ts-modules/`        | —                | Shared TypeScript modules (Angular libraries + non-Angular SDK core)                                      |
 | `shared-libs/crates/patch-db/`   | —                | Diff-based reactive state store (first-party crate)                                                       |
 

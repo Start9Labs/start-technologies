@@ -1,7 +1,8 @@
 # Built by build/build-apk.sh in the OpenWrt SDK and by the K1 image build,
 # which pass:
 #   STARTWRT_SRC      — absolute path to projects/start-wrt in the monorepo
-#   STARTWRT_PREBUILT — absolute path to the cross-compiled startwrt binary
+#   STARTWRT_PREBUILT — absolute path to the cross-compiled startwrt binary,
+#                       which has startwrt-dnsfwd beside it
 #   STARTWRT_VERSION  — version from backend/ctrl/Cargo.toml
 #   STARTWRT_PKGARCH  — OpenWrt package architecture the package is labelled
 #                       with; the image build leaves it unset
@@ -68,6 +69,7 @@ define Package/startwrt/install
 	$(INSTALL_BIN) $(STARTWRT_PREBUILT) $(1)/usr/bin/startwrt
 	$(LN) startwrt $(1)/usr/bin/startwrt-ctrld
 	$(LN) startwrt $(1)/usr/bin/startwrt-cli
+	$(INSTALL_BIN) $(dir $(STARTWRT_PREBUILT))startwrt-dnsfwd $(1)/usr/bin/startwrt-dnsfwd
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) $(addprefix $(STARTWRT_SRC)/backend/files/etc/init.d/,$(STARTWRT_SERVICES)) $(1)/etc/init.d/
 	$(INSTALL_DIR) $(1)/etc/hotplug.d/iface

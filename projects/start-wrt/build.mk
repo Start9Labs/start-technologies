@@ -7,6 +7,8 @@ STARTWRT_ARCH := riscv64
 
 startwrt_musl_bin = target/$(1)-unknown-linux-musl/$(PROFILE)/startwrt
 STARTWRT_BIN := $(call startwrt_musl_bin,$(STARTWRT_RUST_ARCH))
+# build-rust.sh writes the forwarder beside each startwrt binary.
+STARTWRT_BINS := $(STARTWRT_BIN) $(dir $(STARTWRT_BIN))startwrt-dnsfwd
 STARTWRT_WEB_DIST := $(STARTWRT_DIR)/web/dist/startwrt/browser/immutable-assets.txt
 STARTWRT_WEB_CONFIG := $(STARTWRT_DIR)/web/config.json
 STARTWRT_BINDINGS_DIR := $(STARTWRT_DIR)/web/src/app/services/api
@@ -59,7 +61,6 @@ STARTWRT_SDCARD_NAME := $(STARTWRT_BASENAME)-sdcard.img.gz
 STARTWRT_SYSUPGRADE_NAME := $(STARTWRT_BASENAME)-sysupgrade.img.gz
 STARTWRT_IMAGES := results/$(STARTWRT_SDCARD_NAME) results/$(STARTWRT_SYSUPGRADE_NAME)
 
-# Remote deploy target (binary only — web UI is embedded in the binary).
 STARTWRT_REMOTE ?= root@192.168.0.1
 
 .PHONY: start-wrt
@@ -187,16 +188,18 @@ $(STARTWRT_IMAGES) &: $(STARTWRT_OPENWRT)/.config $(STARTWRT_BIN) $(STARTWRT_PAC
 start-wrt-ca-test:
 	./$(STARTWRT_DIR)/build/test-ca-certificates.sh
 
-# Deploy binary + restart daemon over SSH (atomic temp -> sync -> rename).
 .PHONY: start-wrt-update
 start-wrt-update: $(STARTWRT_BIN)
-	cat $(STARTWRT_BIN) | \
+	@set -e; for binary in $(STARTWRT_BINS); do \
+		name=$${binary##*/}; \
+		ssh $(STARTWRT_REMOTE) "set -e; \
+			trap 'rm -f /usr/bin/.$$name.new' EXIT; \
+			cat > /usr/bin/.$$name.new; \
+			chmod +x /usr/bin/.$$name.new; \
+			sync; \
+			mv /usr/bin/.$$name.new /usr/bin/$$name" < "$$binary"; \
+	done
 	ssh $(STARTWRT_REMOTE) 'set -e; \
-		trap "rm -f /usr/bin/.startwrt.new" EXIT; \
-		cat > /usr/bin/.startwrt.new; \
-		chmod +x /usr/bin/.startwrt.new; \
-		sync; \
-		mv /usr/bin/.startwrt.new /usr/bin/startwrt; \
 		ln -sf startwrt /usr/bin/startwrt-ctrld; \
 		ln -sf startwrt /usr/bin/startwrt-cli; \
 		/etc/init.d/startwrt restart'
@@ -214,7 +217,7 @@ start-wrt-clean:
 # through `web-format`/`web-format-check`. This target is just the Rust crate.
 .PHONY: start-wrt-format start-wrt-format-check
 start-wrt-format:
-	$(FMT) cargo fmt -p startwrt-core -p uciedit -p uciedit_macros
+	$(FMT) cargo fmt -p startwrt-core -p uciedit -p uciedit_macros -p startwrt-dnsfwd
 
 start-wrt-format-check:
-	$(FMT) cargo fmt --check -p startwrt-core -p uciedit -p uciedit_macros
+	$(FMT) cargo fmt --check -p startwrt-core -p uciedit -p uciedit_macros -p startwrt-dnsfwd

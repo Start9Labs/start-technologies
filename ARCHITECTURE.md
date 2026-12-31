@@ -4,7 +4,7 @@ This repo is the **monorepo for all Start9 products**. Each product is a thin to
 
 ## Tech Stack
 
-- Backend: Rust (async/Tokio, Axum) — one library crate (`start-core`, lib name `start_core`) shared by all bins
+- Backend: Rust (async/Tokio, Axum) — the main product binaries share `start-core` (lib name `start_core`)
 - Frontend: Angular + TypeScript + Taiga UI — one workspace rooted at the repo root (`angular.json`, `package.json` at root) with shared source libraries in `shared-libs/ts-modules`
 - Container runtime: Node.js/TypeScript with LXC
 - Database/State: Patch-DB (in-repo at `shared-libs/crates/patch-db`) — diff-based store with reactive frontend sync
@@ -47,7 +47,7 @@ start-technologies/                # repo root (monorepo)
 
 ## Components
 
-- **`shared-libs/crates/start-core/`** — the entire Rust backend, one library crate. Modules: `bins`, `registry`, `tunnel`, `service`, `s9pk`, `net`, `db`, `install`, `update`, `lxc`, `os_install`, `backup`, `sign`, `version`, … Handles RPC API, service lifecycle, networking (DNS, ACME, WiFi, Tor, WireGuard), backups, and database state. All product bins depend on it. See [shared-libs/crates/start-core/ARCHITECTURE.md](shared-libs/crates/start-core/ARCHITECTURE.md).
+- **`shared-libs/crates/start-core/`** — the entire Rust backend, one library crate. Modules: `bins`, `registry`, `tunnel`, `service`, `s9pk`, `net`, `db`, `install`, `update`, `lxc`, `os_install`, `backup`, `sign`, `version`, … Handles RPC API, service lifecycle, networking (DNS, ACME, WiFi, Tor, WireGuard), backups, and database state. See [shared-libs/crates/start-core/ARCHITECTURE.md](shared-libs/crates/start-core/ARCHITECTURE.md).
 
 - **Product bins** — thin wrappers (feature toggles + `include_dir!` UI embed) over `start-core`:
   - `start-os` package → `startbox` (main daemon `startd`) and `start-container` (runs inside LXC containers)

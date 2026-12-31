@@ -47,8 +47,8 @@ case "$STARTWRT_PREBUILT" in
 "" | /*) ;;
 *) STARTWRT_PREBUILT="$ROOT/$STARTWRT_PREBUILT" ;;
 esac
-if [ -z "$STARTWRT_PREBUILT" ] || [ ! -f "$STARTWRT_PREBUILT" ]; then
-	echo "ERROR: STARTWRT_PREBUILT must point at the cross-built startwrt binary" >&2
+if [ -z "$STARTWRT_PREBUILT" ] || [ ! -f "$STARTWRT_PREBUILT" ] || [ ! -f "$(dirname "$STARTWRT_PREBUILT")/startwrt-dnsfwd" ]; then
+	echo "ERROR: STARTWRT_PREBUILT must point at the cross-built startwrt binary, with startwrt-dnsfwd beside it" >&2
 	echo "       (make start-wrt-aarch64, start-wrt-x86_64 or start-wrt builds it)" >&2
 	exit 1
 fi
