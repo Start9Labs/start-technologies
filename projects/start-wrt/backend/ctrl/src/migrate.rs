@@ -62,12 +62,14 @@ const MIGRATIONS: &[Migration] = &[
     Migration::ScopeIpv6Names,
     Migration::AdminProfileOnLanVlan,
     Migration::RemoveOrphanedProfileRouting,
+    Migration::RestoreFlowOffloading,
     Migration::ReservedTrunkReplay,
     Migration::AddTrunkBackhaul,
 ];
 
-/// The v1.5.0 migration count, before the access point bench builds.
-const RELEASED: usize = 18;
+/// The first entry an access point bench build may have recorded as applied
+/// without running it.
+const REPLAY_FROM: usize = 18;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Migration {
@@ -122,6 +124,7 @@ enum Migration {
     AdminProfileOnLanVlan,
     /// Earlier releases left most of a deleted profile's policy routing behind.
     RemoveOrphanedProfileRouting,
+    RestoreFlowOffloading,
     /// Keeps the final repair reachable from earlier bench counts.
     ReservedTrunkReplay,
     /// Replays applicable prerequisites before reconciling saved trunks.
@@ -140,7 +143,9 @@ impl Migration {
             Migration::RemoveSessionsJson => remove_sessions_json(root).await,
             Migration::ForceDhcpPools => force_dhcp_pools(root).await,
             Migration::RemoveServerCert => remove_server_cert(root).await,
-            Migration::EnableFlowOffloading => enable_flow_offloading(root).await,
+            Migration::EnableFlowOffloading | Migration::RestoreFlowOffloading => {
+                enable_flow_offloading(root).await
+            }
             Migration::ScopeReservedNames => scope_reserved_names(root).await,
             Migration::ReissueRootCa => reissue_root_ca(root).await,
             Migration::NameProfileFirewallSections => name_profile_firewall_sections(root).await,
@@ -195,7 +200,8 @@ impl Migration {
             | Migration::StoreVpnClientMtus
             | Migration::RouteVpnChainsByParent
             | Migration::ScopeIpv6Names
-            | Migration::RemoveOrphanedProfileRouting => !package,
+            | Migration::RemoveOrphanedProfileRouting
+            | Migration::RestoreFlowOffloading => !package,
         }
     }
 
@@ -219,7 +225,9 @@ impl Migration {
             Migration::RemoveServerCert => {
                 "remove the single HTTPS certificate earlier versions used"
             }
-            Migration::EnableFlowOffloading => "speed up forwarding of established connections",
+            Migration::EnableFlowOffloading | Migration::RestoreFlowOffloading => {
+                "speed up forwarding of established connections"
+            }
             Migration::ScopeReservedNames => {
                 "serve each reserved device's name only within its own profile"
             }
@@ -257,6 +265,14 @@ impl Migration {
             Migration::AddTrunkBackhaul => {
                 "let access points connect through ports delegated to a managed switch"
             }
+        }
+    }
+
+    fn undone_by(self) -> Option<Migration> {
+        match self {
+            Migration::EnableFlowOffloading => Some(Migration::DisableFlowOffloading),
+            Migration::DisableFlowOffloading => Some(Migration::RestoreFlowOffloading),
+            _ => None,
         }
     }
 }
@@ -332,7 +348,11 @@ impl Progress {
 }
 
 fn purposes(migrations: &[Migration]) -> String {
-    let purposes: Vec<_> = migrations.iter().map(|m| m.purpose()).collect();
+    let purposes: Vec<_> = migrations
+        .iter()
+        .filter(|m| !m.undone_by().is_some_and(|undo| migrations.contains(&undo)))
+        .map(|m| m.purpose())
+        .collect();
     match purposes.as_slice() {
         [] => String::new(),
         [one] => one.to_string(),
@@ -573,7 +593,7 @@ struct FirewallDefaults {
     flow_offloading: Option<String>,
 }
 
-/// An explicit setting is a later choice and stays.
+/// Legacy LuCI's "None" leaves no saved value to preserve.
 async fn enable_flow_offloading(root: &Path) -> Result<(), Error> {
     let arena = Arena::new();
     let mut cfgs = parse_all(uci_root(root), &arena, &["firewall"]).await?;
@@ -786,17 +806,20 @@ async fn remove_orphaned_profile_routing(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// The unreleased entries ahead of a migration.
-fn unreleased_before(migration: Migration) -> &'static [Migration] {
+/// Omits `RestoreFlowOffloading`: LuCI's "None" clears the setting it restores.
+fn replayed_before(migration: Migration) -> impl Iterator<Item = Migration> {
     let at = MIGRATIONS
         .iter()
         .position(|m| *m == migration)
         .expect("listed migration");
-    &MIGRATIONS[RELEASED.min(at)..at]
+    MIGRATIONS[REPLAY_FROM.min(at)..at]
+        .iter()
+        .copied()
+        .filter(|m| *m != Migration::RestoreFlowOffloading)
 }
 
 async fn replay_before_trunk_backhaul(root: &Path, package: bool) -> Result<(), Error> {
-    for &migration in unreleased_before(Migration::AddTrunkBackhaul) {
+    for migration in replayed_before(Migration::AddTrunkBackhaul) {
         if migration.applies_to(package) {
             Box::pin(migration.apply(root)).await?;
         }
@@ -1035,6 +1058,14 @@ mod tests {
             progress(&[dhcp, cert, offload], None).summary(true),
             Some(format!(
                 "Updated settings for v{v} to hand out addresses without first checking for another DHCP server, remove the single HTTPS certificate earlier versions used, and speed up forwarding of established connections"
+            ))
+        );
+        let disable = Migration::DisableFlowOffloading;
+        let restore = Migration::RestoreFlowOffloading;
+        assert_eq!(
+            progress(&[offload, cert, disable, restore], None).summary(true),
+            Some(format!(
+                "Updated settings for v{v} to remove the single HTTPS certificate earlier versions used and speed up forwarding of established connections"
             ))
         );
         assert_eq!(
@@ -1372,14 +1403,32 @@ config bridge-vlan
     }
 
     #[test]
-    fn the_backhaul_replays_exactly_the_unreleased_entries_ahead_of_it() {
-        let replayed = unreleased_before(Migration::AddTrunkBackhaul);
-        assert_eq!(replayed.first(), Some(&MIGRATIONS[RELEASED]));
+    fn the_backhaul_replays_the_entries_bench_builds_may_have_skipped() {
+        let replayed: Vec<_> = replayed_before(Migration::AddTrunkBackhaul).collect();
         assert_eq!(
-            MIGRATIONS[RELEASED + replayed.len()],
-            Migration::AddTrunkBackhaul
+            replayed,
+            [
+                Migration::BindDevicePermissionsToProfiles,
+                Migration::ConfigureDnsListenerAddress,
+                Migration::StoreVpnClientMtus,
+                Migration::RouteVpnChainsByParent,
+                Migration::ScopeIpv6Names,
+                Migration::AdminProfileOnLanVlan,
+                Migration::RemoveOrphanedProfileRouting,
+                Migration::ReservedTrunkReplay,
+            ]
         );
-        assert!(!replayed.contains(&Migration::RankWanBehindProfiles));
+    }
+
+    #[tokio::test]
+    async fn flow_offloading_turned_off_in_luci_after_it_was_restored_stays_off() {
+        for done in [Migration::ReservedTrunkReplay, Migration::AddTrunkBackhaul] {
+            let dir = router(Some(&pending(done)), true);
+            write(&dir, "etc/config/firewall", SHIPPED_FIREWALL_DEFAULTS);
+            run(dir.path()).await.unwrap();
+            assert_eq!(record(&dir), current());
+            assert_eq!(read(&dir, "etc/config/firewall"), SHIPPED_FIREWALL_DEFAULTS);
+        }
     }
 
     #[tokio::test]
@@ -1863,7 +1912,7 @@ config wifi-station
         assert_eq!(read(&dir, "etc/config/uhttpd"), migrated[5]);
         assert_eq!(wan_ipv6(&dir).as_deref(), Some("1"));
         assert!(migrated[1].contains("option dest 'vlan_guest'"));
-        assert!(!migrated[1].contains("flow_offloading"));
+        assert!(migrated[1].contains("option flow_offloading '1'"));
         assert!(migrated[2].contains("option lan_access 'all'"));
         assert!(migrated[2].contains("option lan_access 'same_profile'"));
         assert!(migrated[5].contains("list listen_http '127.0.0.1:8080'"));
@@ -2190,35 +2239,40 @@ config route 'vcrb_wg_child'
     }
 
     #[tokio::test]
-    async fn flow_offloading_stays_off_from_before_it_shipped() {
-        let dir = router(Some("9\n"), true);
-        write(&dir, "etc/config/firewall", SHIPPED_FIREWALL_DEFAULTS);
-        run(dir.path()).await.unwrap();
-        assert_eq!(record(&dir), current());
-        assert_eq!(read(&dir, "etc/config/firewall"), SHIPPED_FIREWALL_DEFAULTS);
+    async fn flow_offloading_is_enabled_unless_set() {
+        let offloaded = format!("{SHIPPED_FIREWALL_DEFAULTS}\toption flow_offloading '1'\n");
+        let last = pending(Migration::RestoreFlowOffloading);
+        for done in ["9\n", last.as_str()] {
+            let dir = router(Some(done), true);
+            write(&dir, "etc/config/firewall", SHIPPED_FIREWALL_DEFAULTS);
+            run(dir.path()).await.unwrap();
+            assert_eq!(record(&dir), current());
+            assert_eq!(read(&dir, "etc/config/firewall"), offloaded);
 
-        let disabled = format!("{SHIPPED_FIREWALL_DEFAULTS}\toption flow_offloading '0'\n");
-        let dir = router(Some("9\n"), true);
-        write(&dir, "etc/config/firewall", &disabled);
-        run(dir.path()).await.unwrap();
-        assert_eq!(read(&dir, "etc/config/firewall"), disabled);
+            for kept in ["0", "yes"] {
+                let chosen =
+                    format!("{SHIPPED_FIREWALL_DEFAULTS}\toption flow_offloading '{kept}'\n");
+                let dir = router(Some(done), true);
+                write(&dir, "etc/config/firewall", &chosen);
+                run(dir.path()).await.unwrap();
+                assert_eq!(read(&dir, "etc/config/firewall"), chosen);
+            }
+        }
     }
 
     #[tokio::test]
     async fn flow_offloading_an_earlier_release_enabled_is_cleared() {
         let offloaded = format!("{SHIPPED_FIREWALL_DEFAULTS}\toption flow_offloading '1'\n");
-        let before = pending(Migration::DisableFlowOffloading);
-        let dir = router(Some(&before), true);
+        let dir = router(Some("9\n"), true);
         write(&dir, "etc/config/firewall", &offloaded);
-        run(dir.path()).await.unwrap();
-        assert_eq!(record(&dir), current());
+        disable_flow_offloading(dir.path()).await.unwrap();
         assert_eq!(read(&dir, "etc/config/firewall"), SHIPPED_FIREWALL_DEFAULTS);
 
         for kept in ["0", "yes"] {
             let chosen = format!("{SHIPPED_FIREWALL_DEFAULTS}\toption flow_offloading '{kept}'\n");
-            let dir = router(Some(&before), true);
+            let dir = router(Some("9\n"), true);
             write(&dir, "etc/config/firewall", &chosen);
-            run(dir.path()).await.unwrap();
+            disable_flow_offloading(dir.path()).await.unwrap();
             assert_eq!(read(&dir, "etc/config/firewall"), chosen);
         }
     }

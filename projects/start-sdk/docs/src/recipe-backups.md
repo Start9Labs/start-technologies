@@ -4,7 +4,7 @@ Every StartOS package must define a backup strategy. The SDK provides builders f
 
 ## Solution
 
-Use `sdk.setupBackups()` with the appropriate builder. `sdk.Backups.ofVolumes('main')` for simple volume snapshots. `sdk.Backups.withPgDump()` for PostgreSQL (handles dump and restore). `sdk.Backups.withMysqlDump()` and `sdk.Backups.withMariadbDump()` dump MySQL and MariaDB, though a copied volume is usually the better choice for those (see [Databases](#databases-copy-the-volume-or-dump-it)). Chain `.addVolume('name')` for additional volumes. Use `.addSync({ dataPath, backupPath })` to select paths within a volume rather than copying the whole volume. Both forms use incremental rsync and skip unchanged files. To leave out a regenerable cache, pass `backupOptions: { exclude: ['/cache/'] }` on the sync; patterns are rsync patterns relative to `dataPath`. The next backup to a target removes excluded paths, and volumes no longer in the backup set, left there by an earlier backup.
+Use `sdk.setupBackups()` with the appropriate builder. `sdk.Backups.ofVolumes('main')` for simple volume snapshots. `sdk.Backups.withPgDump()` for PostgreSQL (handles dump and restore). `sdk.Backups.withMysqlDump()` and `sdk.Backups.withMariadbDump()` dump MySQL and MariaDB, though a copied volume is usually the better choice for those (see [Databases](#databases-copy-the-volume-or-dump-it)). Chain `.addVolume('name')` for additional volumes. Use `.addSync({ dataPath, backupPath })` to select paths within a volume rather than copying the whole volume. Both forms use incremental rsync and skip unchanged files. To leave out a regenerable cache, pass `backupOptions: { delete: true, exclude: ['/cache/'] }` on the sync; patterns are rsync patterns relative to `dataPath`. The next backup to a target removes excluded paths, and volumes no longer in the backup set, left there by an earlier backup.
 
 A restore installs the s9pk stored in the backup, so it runs that version's own backup and restore code; the current version's migrations run on the update after it. Backups on other targets and retained read-only snapshots keep their original contents.
 
@@ -27,4 +27,31 @@ A dump captures one database's contents, and the restore rebuilds the engine aro
 
 ## Examples
 
-See `startos/backups.ts` in: [hello-world](https://github.com/Start9Labs/hello-world-startos) (simple volume), [spliit](https://github.com/Start9Labs/spliit-startos) (pg_dump), [nextcloud](https://github.com/Start9Labs/nextcloud-startos) (pg_dump + rsync), [immich](https://github.com/Start9Labs/immich-startos) (pg_dump + rsync)
+Copy whole volumes:
+
+```typescript
+export const { createBackup, restoreInit } = sdk.setupBackups(async () => sdk.Backups.ofVolumes('main', 'startos'))
+```
+
+Dump a PostgreSQL database, and copy the volumes beside it without a regenerable cache:
+
+```typescript
+export const { createBackup, restoreInit } = sdk.setupBackups(async () =>
+  sdk.Backups.withPgDump({
+    imageId: 'postgres',
+    dbVolume: 'db', // dumped, so not also added as a volume
+    mountpoint: '/var/lib/postgresql',
+    pgdataPath: '/data', // PGDATA, relative to the mountpoint
+    database: 'my-app',
+    user: 'my-app',
+    // Called when a backup or restore runs; on restore, after the volumes are back.
+    password: async () => {
+      const password = await storeJson.read(s => s.pgPassword).once()
+      if (!password) throw new Error('No pgPassword in store.json')
+      return password
+    },
+  })
+    .addVolume('startos')
+    .addVolume('main', { backupOptions: { delete: true, exclude: ['/cache/'] } }),
+)
+```
