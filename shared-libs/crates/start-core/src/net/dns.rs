@@ -21,7 +21,8 @@ use hickory_server::zone_handler::{Catalog, MessageResponseBuilder, ZoneHandler}
 use imbl::OrdMap;
 use imbl_value::InternedString;
 use rpc_toolkit::{
-    Context, HandlerArgs, HandlerExt, ParentHandler, from_fn, from_fn_async, from_fn_blocking,
+    Context, HandlerArgs, HandlerExt, Nullable, ParentHandler, from_fn, from_fn_async,
+    from_fn_blocking,
 };
 use serde::{Deserialize, Serialize};
 use tokio::net::UdpSocket;
@@ -193,32 +194,27 @@ pub fn query_dns<C: Context>(
     Ok(res)
 }
 
-#[derive(Deserialize, Serialize, Parser, VisitFields)]
-#[group(skip)]
+#[derive(Deserialize, Serialize, VisitFields)]
 pub struct SetStaticDnsParams {
-    #[arg(help = "help.arg.gateway-id")]
+    #[visit(cli(help = "help.arg.gateway-id"))]
     pub gateway: GatewayId,
-    #[arg(
+    #[visit(cli(
         help = "help.arg.dns-servers",
-        required_unless_present = "clear",
-        conflicts_with = "clear"
-    )]
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<Vec<String>>", type_attributes(visit::input_wire))]
-    pub servers: Option<Vec<String>>,
-    #[arg(long, help = "help.arg.clear-static-dns-servers")]
-    #[serde(skip)]
-    #[visit(ts(skip))]
-    pub clear: bool,
+        clear_long = "clear",
+        clear_help = "help.arg.clear-static-dns-servers"
+    ))]
+    pub servers: Nullable<Vec<String>>,
 }
 
+rpc_toolkit::visit_cli!(SetStaticDnsParams);
 rpc_toolkit::reflect_ts!(SetStaticDnsParams);
 rpc_toolkit::ts_export!(SetStaticDnsParams, namespaces = [""]);
 
 pub async fn set_static_dns(
     ctx: RpcContext,
     SetStaticDnsParams {
-        gateway, servers, ..
+        gateway,
+        servers: Nullable(servers),
     }: SetStaticDnsParams,
 ) -> Result<(), Error> {
     let interfaces = ctx.net_controller.net_iface.watcher.ip_info();
@@ -2440,7 +2436,7 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(params.gateway.as_str(), "eth0");
-        assert_eq!(params.servers.unwrap(), ["192.0.2.53", "2001:db8::53"]);
+        assert_eq!(params.servers.0.unwrap(), ["192.0.2.53", "2001:db8::53"]);
         assert!(SetStaticDnsParams::try_parse_from(["set-static"]).is_err());
         assert!(SetStaticDnsParams::try_parse_from(["set-static", "eth0"]).is_err());
         assert!(
@@ -2449,7 +2445,7 @@ mod tests {
         );
         let cleared =
             SetStaticDnsParams::try_parse_from(["set-static", "eth0", "--clear"]).unwrap();
-        assert_eq!(cleared.servers, None);
+        assert_eq!(cleared.servers, Nullable(None));
         assert_eq!(
             serde_json::to_value(&cleared).unwrap(),
             serde_json::json!({ "gateway": "eth0", "servers": null })

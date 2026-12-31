@@ -11,6 +11,7 @@ pub struct GatewayId(InternedString);
 
 rpc_toolkit::reflect_ts!(GatewayId);
 rpc_toolkit::ts_export!(GatewayId, namespaces = ["", "tunnel"]);
+rpc_toolkit::cli_value!(GatewayId);
 impl GatewayId {
     pub fn as_str(&self) -> &str {
         &*self.0
