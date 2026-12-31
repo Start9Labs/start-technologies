@@ -185,6 +185,17 @@ fn help_keys_and_positionals_come_from_metadata() {
         "help.arg.clear-display-name"
     );
     assert_eq!(arg("port").get_long(), Some("port"));
+    let value_names = |id: &str| -> Vec<String> {
+        arg(id)
+            .get_value_names()
+            .unwrap_or_default()
+            .iter()
+            .map(|name| name.to_string())
+            .collect()
+    };
+    assert_eq!(value_names("thing_id"), ["THING_ID"]);
+    assert_eq!(value_names("display_name"), ["DISPLAY_NAME"]);
+    assert!(value_names("dry").is_empty());
     assert_eq!(arg("default-port").get_long(), Some("default-port"));
 }
 

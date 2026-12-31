@@ -127,9 +127,9 @@ impl CliField {
         field
     }
 
-    /// The value argument, named or positional per the metadata.
-    pub fn value_arg(&self) -> Arg {
-        let mut arg = Arg::new(self.id).action(ArgAction::Set);
+    /// The argument's names and help.
+    pub fn named_arg(&self) -> Arg {
+        let mut arg = Arg::new(self.id);
         if let Some(long) = &self.long {
             arg = arg.long(long.clone());
         }
@@ -139,10 +139,16 @@ impl CliField {
         if let Some(help) = self.help {
             arg = arg.help(help);
         }
-        if let Some(value_name) = self.value_name {
-            arg = arg.value_name(value_name);
-        }
         arg
+    }
+
+    /// The value argument, named or positional per the metadata.
+    pub fn value_arg(&self) -> Arg {
+        self.named_arg().action(ArgAction::Set).value_name(
+            self.value_name
+                .map(str::to_owned)
+                .unwrap_or_else(|| self.id.trim_start_matches("r#").to_ascii_uppercase()),
+        )
     }
 
     pub fn is_positional(&self) -> bool {
@@ -553,16 +559,10 @@ impl CliValue for bool {
     }
 }
 
-/// `true|false`.
+/// `true` or `false`.
 impl CliPayload for bool {
     fn configure(arg: Arg, _: bool) -> Arg {
-        let named = arg.get_value_names().is_none();
-        let arg = configure_scalar::<bool>(arg);
-        if named {
-            arg.value_name("true|false")
-        } else {
-            arg
-        }
+        configure_scalar::<bool>(arg)
     }
     fn read(id: &str, matches: &ArgMatches) -> Option<Value> {
         read_scalar(id, matches)
@@ -573,7 +573,7 @@ impl CliPayload for bool {
 impl CliArg for bool {
     fn cli_args(field: &CliField) -> Vec<Arg> {
         if field.flag {
-            vec![field.value_arg().action(ArgAction::SetTrue)]
+            vec![field.named_arg().action(ArgAction::SetTrue)]
         } else {
             vec![field.payload_arg::<bool>().required(true)]
         }
