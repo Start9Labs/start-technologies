@@ -462,13 +462,6 @@ async fn perform_backup(
 
     backup_guard.save().await?;
     crate::disk::mount::util::sync_directory(backup_guard.path()).await?;
-    for id in shared_volume_ids {
-        if let Some(info) = backup_guard.metadata.shared_volume_backups.get(id) {
-            volume::prune_copies(&backup_guard.shared_volume_data(id), info)
-                .await
-                .log_err();
-        }
-    }
     backup_guard.unmount().await?;
 
     ctx.db
