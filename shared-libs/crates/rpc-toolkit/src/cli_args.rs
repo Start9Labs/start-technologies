@@ -80,6 +80,8 @@ pub struct CliField {
     pub long: Option<String>,
     pub short: Option<char>,
     pub help: Option<&'static str>,
+    /// Doc-comment help, used without `help`, as clap's derive does.
+    pub doc: Option<(String, Option<String>)>,
     pub value_name: Option<&'static str>,
     pub clear_long: Option<String>,
     pub clear_help: Option<&'static str>,
@@ -95,6 +97,7 @@ impl CliField {
             long: None,
             short: None,
             help: None,
+            doc: doc_help(meta),
             value_name: None,
             clear_long: None,
             clear_help: None,
@@ -138,6 +141,11 @@ impl CliField {
         }
         if let Some(help) = self.help {
             arg = arg.help(help);
+        } else if let Some((help, long_help)) = &self.doc {
+            arg = arg.help(help.clone());
+            if let Some(long_help) = long_help {
+                arg = arg.long_help(long_help.clone());
+            }
         }
         arg
     }
@@ -181,6 +189,31 @@ impl CliField {
     pub fn cleared(&self, matches: &ArgMatches) -> bool {
         matches.get_flag(&self.clear_id())
     }
+}
+
+/// The summary paragraph without its final period, and the full text when it
+/// has more paragraphs.
+fn doc_help(meta: &[AttributeMeta]) -> Option<(String, Option<String>)> {
+    let lines: Vec<&str> = meta
+        .iter()
+        .filter_map(|item| match item {
+            AttributeMeta::NameValue {
+                path: "doc",
+                value: MetaValue::Str(s),
+                ..
+            } => Some(s.trim()),
+            _ => None,
+        })
+        .collect();
+    let paragraphs: Vec<String> = lines
+        .split(|line| line.is_empty())
+        .filter(|paragraph| !paragraph.is_empty())
+        .map(|paragraph| paragraph.join(" "))
+        .collect();
+    let summary = paragraphs.first()?;
+    let help = summary.strip_suffix('.').unwrap_or(summary).to_owned();
+    let long_help = (paragraphs.len() > 1).then(|| paragraphs.join("\n\n"));
+    Some((help, long_help))
 }
 
 fn nested<'a>(meta: &'a [AttributeMeta], path: &[&str]) -> &'a [AttributeMeta] {

@@ -18,6 +18,9 @@ struct SetThing {
     port: Nullable<u16>,
     #[visit(cli(long))]
     enabled: bool,
+    /// How chatty to be.
+    ///
+    /// Higher is louder.
     #[visit(cli(long, short))]
     verbose_mode: Option<u8>,
     #[serde(default, skip_serializing_if = "Patch::is_keep")]
@@ -196,6 +199,14 @@ fn help_keys_and_positionals_come_from_metadata() {
     assert_eq!(value_names("thing_id"), ["THING_ID"]);
     assert_eq!(value_names("display_name"), ["DISPLAY_NAME"]);
     assert!(value_names("dry").is_empty());
+    assert_eq!(
+        arg("verbose_mode").get_help().unwrap().to_string(),
+        "How chatty to be"
+    );
+    assert_eq!(
+        arg("verbose_mode").get_long_help().unwrap().to_string(),
+        "How chatty to be.\n\nHigher is louder."
+    );
     assert_eq!(arg("default-port").get_long(), Some("default-port"));
 }
 

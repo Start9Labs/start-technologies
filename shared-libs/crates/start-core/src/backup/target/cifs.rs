@@ -373,12 +373,25 @@ mod tests {
             serde_json::to_value(&add).unwrap()["password"],
             "provided out of band"
         );
-        let update =
-            CifsUpdateParams::try_parse_from(["update", "cifs-0", "nas", "share", "user"]).unwrap();
+        let update = CifsUpdateParams::try_parse_from([
+            "update",
+            "cifs-0",
+            "nas",
+            "share",
+            "user",
+            "--default-port",
+        ])
+        .unwrap();
         assert!(update.password.is_none());
         assert!(
             CifsUpdateParams::try_parse_from([
-                "update", "cifs-0", "nas", "share", "user", "secret"
+                "update",
+                "cifs-0",
+                "nas",
+                "share",
+                "user",
+                "secret",
+                "--default-port"
             ])
             .is_err()
         );
