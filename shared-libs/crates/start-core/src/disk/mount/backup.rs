@@ -24,6 +24,7 @@ use crate::util::io::{AtomicFile, blocking_fs};
 use crate::util::serde::IoFormat;
 
 const KEY_LOCK: &str = ".key.lock";
+const BACKUP_INFO_FILE: &str = "metadata.json";
 
 /// A server's backup directory beneath the target root.
 fn backup_directory(server_id: &str) -> Result<PathBuf, Error> {
@@ -83,6 +84,17 @@ async fn read_unencrypted_metadata(
         })?
         .map(|bytes| IoFormat::Json.from_slice(&bytes))
         .transpose()
+}
+
+/// An absent record permits reclaiming unrecorded copies.
+async fn read_backup_info(root: &Path) -> Result<BackupInfo, Error> {
+    let path = root.join(BACKUP_INFO_FILE);
+    let bytes = found(tokio::fs::read(&path).await)
+        .with_ctx(|_| (crate::ErrorKind::Filesystem, path.display().to_string()))?;
+    match bytes {
+        Some(bytes) => IoFormat::Json.from_slice(&bytes),
+        None => Ok(BackupInfo::default()),
+    }
 }
 
 /// A backup store opened beneath its target, named by a path valid while held.
@@ -284,17 +296,7 @@ impl<G: GenericMountGuard> BackupMountGuard<G> {
         )
         .await?;
 
-        let metadata_path = encrypted_guard.path().join("metadata.json");
-        let metadata: BackupInfo = if tokio::fs::metadata(&metadata_path).await.is_ok() {
-            IoFormat::Json.from_slice(&tokio::fs::read(&metadata_path).await.with_ctx(|_| {
-                (
-                    crate::ErrorKind::Filesystem,
-                    metadata_path.display().to_string(),
-                )
-            })?)?
-        } else {
-            Default::default()
-        };
+        let metadata = read_backup_info(encrypted_guard.path()).await?;
 
         save_unencrypted_metadata(&backup_directory, &unencrypted_metadata).await?;
 
@@ -367,7 +369,7 @@ impl<G: GenericMountGuard> BackupMountGuard<G> {
 
     #[instrument(skip_all)]
     pub async fn save(&self) -> Result<(), Error> {
-        let metadata_path = self.path().join("metadata.json");
+        let metadata_path = self.path().join(BACKUP_INFO_FILE);
         let mut file = AtomicFile::new(&metadata_path, None::<PathBuf>).await?;
         file.write_all(&IoFormat::Json.to_vec(&self.metadata)?)
             .await?;
@@ -486,6 +488,19 @@ mod tests {
             backup_directory("server-id").unwrap(),
             Path::new(BACKUP_DIR_NAME).join("server-id")
         );
+    }
+
+    #[tokio::test]
+    async fn only_missing_backup_info_defaults_to_empty() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = read_backup_info(directory.path()).await.unwrap();
+        assert!(missing.timestamp.is_none());
+        assert!(missing.shared_volume_backups.is_empty());
+
+        let not_a_directory = directory.path().join("file");
+        tokio::fs::write(&not_a_directory, b"").await.unwrap();
+        let error = read_backup_info(&not_a_directory).await.unwrap_err();
+        assert_eq!(error.kind, crate::ErrorKind::Filesystem);
     }
 
     #[tokio::test]
