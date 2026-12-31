@@ -610,6 +610,8 @@ fn challenge_pending(
 pub struct AcmeProvider(pub Url);
 
 rpc_toolkit::reflect_ts!(AcmeProvider);
+rpc_toolkit::cli_value!(AcmeProvider);
+
 impl FromStr for AcmeProvider {
     type Err = <Url as FromStr>::Err;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
