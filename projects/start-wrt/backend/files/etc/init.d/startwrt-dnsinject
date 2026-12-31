@@ -1,9 +1,11 @@
 #!/bin/sh /etc/rc.common
 
-# Precedes dnsmasq (START=19), whose ujail never mounts a file created later.
+# Precedes fw4 (START=19), whose first load needs the gateway guard,
+# and dnsmasq (START=19), whose ujail never mounts a file created later.
 START=18
 
 start() {
+    /usr/bin/startwrt-cli sync-gateway-guard 2>&1 | logger -t startwrt-dnsinject
     uci -q show dhcp | sed -n "s/.*'\(\/tmp\/startwrt-dns-inject\.[^']*\)'.*/\1/p" \
         | while read -r f; do
         [ -e "$f" ] || : > "$f"

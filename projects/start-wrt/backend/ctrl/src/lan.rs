@@ -13,6 +13,7 @@ use uciedit::{dump_all, parse_all, Arena, Config, Configs, Section};
 use crate::invoke::Invoke;
 use crate::prelude::*;
 use crate::utils::{DeserializeStdin, HandlerExtSerde};
+use crate::vpn_server::VpnRenumbering;
 use crate::{profiles, CtrlContext};
 
 pub const LAN_INTERFACE: &str = "lan";
@@ -242,6 +243,7 @@ pub async fn ipv4_set<C: CtrlContext>(
             ErrorKind::ParseNetAddress,
         )
     })?;
+    let _vpn_lock = crate::vpn_server::lock_live_vpn_changes(&ctx).await?;
     let mut retries = 4;
     loop {
         let arena = Arena::new();
@@ -285,41 +287,26 @@ pub async fn ipv4_set<C: CtrlContext>(
             None => false,
         };
 
-        // If the network block changed, update all profile interfaces and routing rules
-        let (profile_interfaces, moved_servers) = if block_changed {
-            let pi: HashSet<String> = profiles::list_config(ctx.clone(), &cfgs)?
-                .into_iter()
-                .map(|p| p.interface)
-                .collect();
-            let moved =
-                update_profile_ips_for_block_change(&mut cfgs, old_address.unwrap(), address, &pi)?;
-            (pi, moved)
+        let (interfaces, mut vpns) = if block_changed {
+            update_profile_ips_for_block_change(
+                ctx.clone(),
+                &mut cfgs,
+                old_address.unwrap(),
+                address,
+            )?
         } else {
-            Default::default()
+            (vec![LAN_INTERFACE.to_string()], VpnRenumbering::default())
         };
 
-        let ip_changed = old_address.map(|old| old != address).unwrap_or(false);
         crate::subnets::check(&before, &cfgs)?;
-
-        // Guard: check if IP change would break VPN peers
-        let removed_vpns = if ip_changed {
-            let affected: Vec<&str> = if block_changed {
-                // Block change affects all profiles
-                profile_interfaces
-                    .iter()
-                    .map(|s| s.as_str())
-                    .chain(std::iter::once(LAN_INTERFACE))
-                    .collect()
-            } else {
-                // Only the admin profile's subnet changed
-                vec![LAN_INTERFACE]
-            };
-            crate::vpn_server::guard_vpn_peers(&mut cfgs, &affected, req.force)?
-        } else {
-            Default::default()
-        };
-        let moved_vpns = crate::vpn_server::server_interface_states(&cfgs, moved_servers);
-
+        if old_address.is_some_and(|old| old != address) {
+            let affected: Vec<_> = interfaces.iter().map(String::as_str).collect();
+            vpns.guard_peers(&mut cfgs, &affected, req.force)?;
+        }
+        let restart_vpns = vpns.enabled_survivors(&cfgs);
+        if ctx.effectful() {
+            vpns.stop_before_commit().await?;
+        }
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
         match dump_result {
@@ -355,15 +342,8 @@ pub async fn ipv4_set<C: CtrlContext>(
                 }
 
                 if ctx.effectful() {
-                    let mut ifaces: Vec<String> = vec![LAN_INTERFACE.to_string()];
-                    ifaces.extend(
-                        profile_interfaces
-                            .iter()
-                            .filter(|i| *i != LAN_INTERFACE)
-                            .cloned(),
-                    );
-                    restart_network_services(ifaces, &moved_vpns).await;
-                    removed_vpns.apply_post_reload().await;
+                    restart_network_services(&ctx.uci_root(), interfaces, restart_vpns).await;
+                    vpns.clear_proxy_arp().await;
                 }
                 return Ok(());
             }
@@ -651,18 +631,19 @@ pub async fn ipv6_set<C: CtrlContext>(
     }
 }
 
-/// Update all profile network interface IPs and routing rules when the network
-/// block (first two octets) changes. Preserves each profile's 3rd/4th octets,
-/// and the 3rd octet of each inbound VPN's peer subnet.
-/// Returns the WireGuard interfaces whose peer subnets moved.
-pub fn update_profile_ips_for_block_change(
-    cfgs: &mut uciedit::Configs,
+/// Preserves each profile's host and subnet octets on a LAN block change.
+pub(crate) fn update_profile_ips_for_block_change(
+    ctx: impl CtrlContext,
+    cfgs: &mut Configs,
     old_address: Ipv4Addr,
     new_address: Ipv4Addr,
-    profile_interfaces: &HashSet<String>,
-) -> Result<Vec<String>, Error> {
+) -> Result<(Vec<String>, VpnRenumbering), Error> {
     let old_oct = old_address.octets();
     let new_oct = new_address.octets();
+    let mut profile_interfaces: HashSet<_> = profiles::list_config(ctx, cfgs)?
+        .into_iter()
+        .map(|profile| profile.interface)
+        .collect();
 
     // Update profile network interface IPs
     for section in &mut cfgs["network"].sections {
@@ -770,7 +751,11 @@ pub fn update_profile_ips_for_block_change(
         }
     }
 
-    crate::vpn_server::move_peer_subnets(cfgs, [new_oct[0], new_oct[1]])
+    profile_interfaces.remove(LAN_INTERFACE);
+    let mut interfaces = vec![LAN_INTERFACE.to_string()];
+    interfaces.extend(profile_interfaces);
+    let vpns = crate::vpn_server::move_peer_subnets(cfgs, [new_oct[0], new_oct[1]])?;
+    Ok((interfaces, vpns))
 }
 
 pub(crate) async fn ports_of(interfaces: &[String]) -> Vec<String> {
@@ -800,16 +785,22 @@ fn interface_targets(
     Ok(targets)
 }
 
-/// Refreshes LAN discovery and drops affected wired carrier after renumbering.
-/// The caller must exclude WAN interfaces.
-pub async fn restart_network_services(interfaces: Vec<String>, moved_vpns: &[(String, bool)]) {
+/// Cycles renumbered profile interfaces and restores VPNs after the guard load.
+pub(crate) async fn restart_network_services(
+    uci_root: &Path,
+    interfaces: Vec<String>,
+    restart_vpns: Vec<String>,
+) {
+    let guard_ready = crate::gateway_guard::sync(uci_root, Path::new("/"))
+        .await
+        .inspect_err(|e| tracing::error!("Gateway guard not updated for LAN renumbering: {e}"))
+        .is_ok();
     let ports = ports_of(&interfaces).await;
     // Truncation preserves the inode an existing dnsmasq instance writes.
     for path in crate::devices::dhcp_lease_files().await {
         let _ = tokio::fs::write(&path, "").await;
     }
-    // Cycle only the changed interfaces — `network reload` restarts ALL
-    // interfaces including WAN, causing its DHCP client to lose its lease.
+    // Cycling WAN would interrupt its DHCP lease.
     for iface in &interfaces {
         let _ = crate::run_quiet_async(tokio::process::Command::new("ifdown").arg(iface)).await;
     }
@@ -848,10 +839,10 @@ pub async fn restart_network_services(interfaces: Vec<String>, moved_vpns: &[(St
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
     }
-    crate::vpn_server::reapply_server_interfaces(moved_vpns).await;
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("reload"))
-            .await;
+    crate::published_ports::reload_firewall_logged().await;
+    if guard_ready {
+        crate::vpn_server::resume_renumbered(restart_vpns).await;
+    }
     // Reload preserves interface triggers while changed instances restart.
     let _ =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/dnsmasq").arg("reload"))

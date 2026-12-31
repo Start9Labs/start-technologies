@@ -192,6 +192,11 @@ async fn reconcile_at_boot<C: CtrlContext + Clone>(ctx: &C) {
     if let Err(e) = crate::lan_guard::heal_ra_allow("/etc/config").await {
         tracing::error!("LAN guard repair failed: {e}");
     }
+    // A daemon updated in place has not been through the init step that writes it.
+    if crate::gateway_guard::sync_logged("/etc/config").await {
+        tracing::info!("Gateway guard rewritten; reloading firewall");
+        crate::published_ports::reload_firewall();
+    }
     if let Err(e) = crate::vpn_client::heal_vpn_clients("/etc/config").await {
         tracing::error!("Outbound VPN repair failed: {e}");
     }

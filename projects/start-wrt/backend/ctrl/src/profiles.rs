@@ -21,6 +21,7 @@ use crate::invoke::Invoke;
 use crate::prelude::*;
 use crate::system::UciPreferences;
 use crate::utils::{DeserializeStdin, HandlerExtSerde};
+use crate::vpn_server::VpnRenumbering;
 use crate::CtrlContext;
 
 pub const DEFAULT_WAN_ZONE: &str = "wan";
@@ -970,8 +971,7 @@ pub async fn delete<C: CtrlContext>(
         return Ok(deleted);
     }
 
-    // Resolve the profile interface name before the retry loop so we can
-    // use it for ifdown after dump_all succeeds (delete_config consumes the query).
+    let _vpn_lock = crate::vpn_server::lock_live_vpn_changes(&ctx).await?;
     let interface_name = {
         let arena = Arena::new();
         let cfgs = parse_all(ctx.uci_root(), &arena, &["startwrt"]).await?;
@@ -998,6 +998,9 @@ pub async fn delete<C: CtrlContext>(
             }
         };
         deleted.name_devices(&crate::port_control::device_display_names(&cfgs["dhcp"])?);
+        if ctx.effectful() {
+            crate::vpn_server::stop_inbound_vpn(&wg_interface_name).await?;
+        }
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
         match dump_result {
@@ -1022,18 +1025,13 @@ pub async fn delete<C: CtrlContext>(
                     let smartdns_groups = dns::load_smartdns_groups(ctx.uci_root()).await?;
                     dns::apply_smartdns_groups(smartdns_groups).await?;
 
-                    // Bring down the WireGuard interface before reloading services.
-                    // reload_system() alone won't tear down an active WireGuard tunnel.
-                    let _ = crate::run_quiet_async(
-                        tokio::process::Command::new("ifdown").arg(&wg_interface_name),
-                    )
-                    .await;
                     crate::published_ports::sync_v6_mac_bind_logged(ctx.uci_root()).await;
                     if let Err(e) = crate::lan_guard::sync_ra_allow(ctx.uci_root()).await {
                         tracing::error!(
                             "lan-guard: router-advertisement allow list not updated: {e}"
                         );
                     }
+                    crate::gateway_guard::sync_logged(ctx.uci_root()).await;
                     crate::dns_inject::permission_changed();
                     reload_system_and_wifi().await?;
                 }
@@ -1319,32 +1317,8 @@ pub async fn reload_system_full() -> Result<(), Error> {
 }
 
 async fn reload_system_inner(restart_network: bool) -> Result<(), Error> {
-    // Before the network is touched: if this edit turned a profile's RA off
-    // (moved it onto an IPv4-only VPN, say), this is the only moment its clients
-    // can be told to drop the prefix — once netifd removes it there is nothing
-    // left to withdraw. See deprecate_odhcpd_prefixes. A no-op when nothing
-    // about IPv6 changed, beyond one extra RA.
-    crate::deprecate_odhcpd_prefixes().await;
-    if restart_network {
-        crate::wifi::restart_network().await;
-    } else {
-        let _ = crate::run_quiet_async(
-            tokio::process::Command::new("/etc/init.d/network").arg("reload"),
-        )
-        .await;
-    }
-    // odhcpd holds RA/DHCPv6 config in memory; restart so dhcp.*.ra_default
-    // (and other v6 advertisement changes) actually take effect.
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/odhcpd").arg("restart"))
-            .await;
-    dns::restart_smartdns().await;
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("restart"))
-            .await;
-    crate::devices::reload_dnsmasq_now().await;
-    // Re-apply WAN schedules — firewall restart rebuilds the nftables ruleset
-    reapply_schedules_after_reload().await;
+    reload_profile_network(restart_network).await;
+    reload_profile_services().await;
     Ok(())
 }
 
@@ -1363,11 +1337,17 @@ pub async fn reload_system_and_wifi_full() -> Result<(), Error> {
 }
 
 async fn reload_system_and_wifi_inner(restart_network: bool) -> Result<(), Error> {
-    // Before the network is touched: deleting a profile removes its interface
-    // and `ip6assign`, so this is the only moment its clients (still associated
-    // until `wifi` tears the SSID down, or wired on the VLAN) can be told to
-    // drop the prefix. See deprecate_odhcpd_prefixes. A no-op on profile
-    // create, beyond one extra RA.
+    reload_profile_network(restart_network).await;
+    if let Err(e) = crate::wifi::reload_wifi("/etc/config", crate::wifi::WifiReload::Restart).await
+    {
+        tracing::warn!("WiFi restart failed: {e}");
+    }
+    reload_profile_services().await;
+    Ok(())
+}
+
+async fn reload_profile_network(restart_network: bool) {
+    // odhcpd must advertise withdrawn prefixes before netifd removes them.
     crate::deprecate_odhcpd_prefixes().await;
     if restart_network {
         crate::wifi::restart_network().await;
@@ -1377,28 +1357,20 @@ async fn reload_system_and_wifi_inner(restart_network: bool) -> Result<(), Error
         )
         .await;
     }
-    if let Err(e) = crate::wifi::reload_wifi("/etc/config", crate::wifi::WifiReload::Restart).await
-    {
-        tracing::warn!("WiFi restart failed: {e}");
-    }
-    // odhcpd holds RA/DHCPv6 config in memory; restart so dhcp.*.ra_default
-    // (and other v6 advertisement changes) actually take effect.
+}
+
+async fn reload_profile_services() {
+    // odhcpd reads RA and DHCPv6 settings at startup.
     let _ =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/odhcpd").arg("restart"))
             .await;
     dns::restart_smartdns().await;
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("restart"))
-            .await;
+    crate::published_ports::reload_firewall_logged().await;
     crate::devices::reload_dnsmasq_now().await;
-    // Re-apply WAN schedules — firewall restart rebuilds the nftables ruleset
     reapply_schedules_after_reload().await;
-    Ok(())
 }
 
-/// Helper for reload functions (which have no CtrlContext) to re-apply WAN schedules
-/// after a firewall restart. The schedule rules are already in UCI, so this just
-/// ensures the current time-based state is correct.
+/// Re-evaluates persisted schedules against the clock after the firewall load.
 async fn reapply_schedules_after_reload() {
     #[derive(Clone)]
     struct ReloadCtx;
@@ -1496,6 +1468,7 @@ pub async fn set<C: CtrlContext>(
     let mut profile = req.profile;
     let force = req.force;
     let name = profile.id.fullname.clone().unwrap_or_default();
+    let _vpn_lock = crate::vpn_server::lock_live_vpn_changes(&ctx).await?;
     let mut retries = 4;
     loop {
         let arena = Arena::new();
@@ -1541,23 +1514,18 @@ pub async fn set<C: CtrlContext>(
             }
             _ => false,
         };
-        let mut restart_ifaces = vec![crate::lan::LAN_INTERFACE.to_string()];
-        let moved_servers = if block_changed {
-            let pi: std::collections::HashSet<String> = list_config(ctx.clone(), &cfgs)?
-                .into_iter()
-                .filter(|p| p.interface != crate::lan::LAN_INTERFACE)
-                .map(|p| p.interface)
-                .collect();
-            let moved = crate::lan::update_profile_ips_for_block_change(
+        let (restart_ifaces, mut vpns) = if block_changed {
+            crate::lan::update_profile_ips_for_block_change(
+                ctx.clone(),
                 &mut cfgs,
                 old_lan_ip.unwrap(),
                 profile.gateway_ip,
-                &pi,
-            )?;
-            restart_ifaces.extend(pi);
-            moved
+            )?
         } else {
-            Vec::new()
+            (
+                vec![crate::lan::LAN_INTERFACE.to_string()],
+                VpnRenumbering::default(),
+            )
         };
 
         crate::subnets::check(&before, &cfgs)?;
@@ -1567,18 +1535,18 @@ pub async fn set<C: CtrlContext>(
             .and_then(|s| s.gateway_ip)
             .map(|old| old != profile.gateway_ip)
             .unwrap_or(false);
-        let removed_vpns = if ip_changed || block_changed {
+        if ip_changed || block_changed {
             let affected: Vec<&str> = if block_changed {
-                restart_ifaces.iter().map(|s| s.as_str()).collect()
+                restart_ifaces.iter().map(String::as_str).collect()
             } else {
                 vec![out.interface.as_str()]
             };
-            crate::vpn_server::guard_vpn_peers(&mut cfgs, &affected, force)?
-        } else {
-            Default::default()
-        };
-        let moved_vpns = crate::vpn_server::server_interface_states(&cfgs, moved_servers);
-
+            vpns.guard_peers(&mut cfgs, &affected, force)?;
+        }
+        let restart_vpns = vpns.enabled_survivors(&cfgs);
+        if ctx.effectful() {
+            vpns.stop_before_commit().await?;
+        }
         let dump_result = dump_all(ctx.uci_root(), cfgs).await;
         drop(arena);
         match dump_result {
@@ -1604,8 +1572,14 @@ pub async fn set<C: CtrlContext>(
                     dns::apply_smartdns_groups(smartdns_groups).await?;
 
                     if admin_ip_changed {
-                        crate::lan::restart_network_services(restart_ifaces, &moved_vpns).await;
+                        crate::lan::restart_network_services(
+                            &ctx.uci_root(),
+                            restart_ifaces,
+                            restart_vpns,
+                        )
+                        .await;
                     } else {
+                        crate::gateway_guard::sync_logged(ctx.uci_root()).await;
                         // Full network restart (not reload) so an outbound change
                         // that flips IPv6 eligibility re-runs netifd prefix
                         // distribution (adds/removes the profile's /64).
@@ -1615,7 +1589,7 @@ pub async fn set<C: CtrlContext>(
                             crate::ethernet::bounce_ports(&ports).await;
                         }
                     }
-                    removed_vpns.apply_post_reload().await;
+                    vpns.clear_proxy_arp().await;
                 }
                 // Keep the schedule crontab in sync: its window-start commands
                 // embed the egress zone ("wan" vs "vpn_<X>"), which depends on
@@ -1977,6 +1951,7 @@ pub async fn create<C: CtrlContext>(
                     dns::apply_smartdns_groups(smartdns_groups).await?;
 
                     crate::dns_inject::ensure_hosts_file(&out.interface).await;
+                    crate::gateway_guard::sync_logged(ctx.uci_root()).await;
                     // Full network restart (not reload) so netifd re-runs IPv6
                     // prefix distribution and the new profile's VLAN gets its /64.
                     reload_system_and_wifi_full().await?;
@@ -4121,9 +4096,7 @@ fn find_zone_for_interface(cfgs: &Configs, interface: &str) -> String {
         .unwrap_or_else(|| format!("vlan_{interface}"))
 }
 
-/// Evaluate current time against all profile schedules and manage UCI firewall
-/// REJECT rules for currently-blocked profiles. Adds/removes named `sched_*`
-/// sections in the firewall config, then reloads fw3 if anything changed.
+/// Updates WAN blackout rules from the saved schedules and clock.
 pub(crate) async fn evaluate_and_apply_schedules(ctx: &impl CtrlContext) -> Result<(), Error> {
     let now = chrono_now().await;
 
@@ -4225,9 +4198,7 @@ pub(crate) async fn evaluate_and_apply_schedules(ctx: &impl CtrlContext) -> Resu
     drop(arena);
 
     if ctx.effectful() {
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("reload"))
-            .await
-            .map_err(|e| Error::new(eyre!("reloading firewall: {e}"), ErrorKind::Network))?;
+        crate::published_ports::reload_firewall_wait().await?;
     }
 
     Ok(())
