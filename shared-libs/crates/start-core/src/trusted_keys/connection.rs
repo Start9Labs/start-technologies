@@ -1,6 +1,6 @@
 use clap::Parser;
 use http::HeaderMap;
-use rpc_toolkit::HandlerArgs;
+use rpc_toolkit::Patch;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -24,64 +24,20 @@ rpc_toolkit::reflect_ts!(TrustedRegistryParams);
 #[derive(Debug, Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectRegistryParams {
+    #[visit(cli(help = "help.arg.registry-url"))]
     pub url: String,
     /// Omitted keeps a connected registry's name; `null` shows the registry's own.
-    #[serde(
-        default,
-        deserialize_with = "crate::util::serde::deserialize_some",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[visit(wire = "Option<String>", type_attributes(visit::wire))]
-    pub name: Option<Option<String>>,
-}
-
-rpc_toolkit::reflect_ts!(ConnectRegistryParams);
-
-#[derive(Debug, Deserialize, Serialize, Parser)]
-#[group(skip)]
-#[command(rename_all = "kebab-case")]
-pub struct CliConnectRegistryParams {
-    #[arg(help = "help.arg.registry-url")]
-    pub url: String,
-    #[arg(long, help = "help.arg.registry-name")]
-    pub name: Option<String>,
-    #[arg(
+    #[serde(default, skip_serializing_if = "Patch::is_keep")]
+    #[visit(cli(
         long,
-        conflicts_with = "name",
-        help = "help.arg.clear-connected-registry-name"
-    )]
-    pub clear_name: bool,
+        help = "help.arg.registry-name",
+        clear_help = "help.arg.clear-connected-registry-name"
+    ))]
+    pub name: Patch<String>,
 }
 
-impl From<CliConnectRegistryParams> for ConnectRegistryParams {
-    fn from(
-        CliConnectRegistryParams {
-            url,
-            name,
-            clear_name,
-        }: CliConnectRegistryParams,
-    ) -> Self {
-        Self {
-            url,
-            name: crate::util::serde::clearable(name, clear_name),
-        }
-    }
-}
-
-/// Returns the keys it added, which are trusted for packages.
-pub async fn cli_connect(
-    HandlerArgs {
-        context,
-        parent_method,
-        method,
-        params,
-        ..
-    }: HandlerArgs<CliContext, CliConnectRegistryParams>,
-) -> Result<BTreeSet<InternedString>, Error> {
-    context
-        .call_fronted(parent_method, method, &ConnectRegistryParams::from(params))
-        .await
-}
+rpc_toolkit::visit_cli!(ConnectRegistryParams);
+rpc_toolkit::reflect_ts!(ConnectRegistryParams);
 
 pub(crate) fn registry_url(value: &str) -> Result<Url, Error> {
     let mut url = value.parse::<Url>().with_kind(ErrorKind::ParseUrl)?;
@@ -219,7 +175,7 @@ pub async fn connect(
     ctx.db
         .mutate(|db| {
             db.as_public_mut()
-                .mutate(|public| connect_public(public, &url, params.name, &info))
+                .mutate(|public| connect_public(public, &url, params.name.into_update(), &info))
         })
         .await
         .result
@@ -534,21 +490,20 @@ mod tests {
     #[test]
     fn cli_parses_registry_commands() {
         let add = |args: &[&str]| {
-            CliConnectRegistryParams::try_parse_from(
+            ConnectRegistryParams::try_parse_from(
                 ["add", "https://registry.example"]
                     .iter()
                     .chain(args)
                     .copied(),
             )
-            .map(ConnectRegistryParams::from)
         };
         let named = add(&["--name", "Mine"]).unwrap();
         assert_eq!(
             (named.url.as_str(), named.name),
-            ("https://registry.example", Some(Some("Mine".into())))
+            ("https://registry.example", Patch::Set("Mine".into()))
         );
-        assert_eq!(add(&[]).unwrap().name, None);
-        assert_eq!(add(&["--clear-name"]).unwrap().name, Some(None));
+        assert_eq!(add(&[]).unwrap().name, Patch::Keep);
+        assert_eq!(add(&["--clear-name"]).unwrap().name, Patch::Clear);
         assert!(add(&["--name", "Mine", "--clear-name"]).is_err());
         assert_eq!(
             TrustedRegistryParams::try_parse_from(["remove", "https://registry.example"])

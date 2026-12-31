@@ -524,14 +524,9 @@ pub fn server<C: Context>() -> ParentHandler<C> {
             "set-smtp",
             from_fn_async(system::set_system_smtp)
                 .with_metadata(EFFECT, Effect::Destructive.into())
-                .no_cli(),
-        )
-        .subcommand(
-            "set-smtp",
-            from_fn_async(system::cli_set_system_smtp)
-                .no_ts()
                 .no_display()
-                .with_about("about.set-smtp"),
+                .with_about("about.set-smtp")
+                .with_call_remote::<CliContext>(),
         )
         .subcommand(
             "test-smtp",

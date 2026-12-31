@@ -187,3 +187,46 @@ fn help_keys_and_positionals_come_from_metadata() {
     assert_eq!(arg("port").get_long(), Some("port"));
     assert_eq!(arg("default-port").get_long(), Some("default-port"));
 }
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, clap::ValueEnum)]
+#[serde(rename_all = "camelCase")]
+enum Security {
+    Starttls,
+    Tls,
+}
+rpc_toolkit::cli_value_enum!(Security);
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, visit_rs::VisitFields)]
+struct SetSecurity {
+    #[visit(cli(long))]
+    security: Security,
+    #[serde(default, skip_serializing_if = "Patch::is_keep")]
+    #[visit(cli(long))]
+    fallback: Patch<Security>,
+}
+rpc_toolkit::visit_cli!(SetSecurity);
+
+#[test]
+fn value_enums_parse_their_clap_names_and_list_them() {
+    let parse = |args: &[&str]| {
+        SetSecurity::command()
+            .no_binary_name(true)
+            .try_get_matches_from(args)
+            .and_then(|matches| SetSecurity::from_arg_matches(&matches))
+    };
+    let parsed = parse(&["--security", "tls", "--fallback", "starttls"]).unwrap();
+    assert_eq!(parsed.security, Security::Tls);
+    assert_eq!(parsed.fallback, Patch::Set(Security::Starttls));
+    assert!(parse(&["--security", "ssl"]).is_err());
+    let command = SetSecurity::command();
+    let security = command
+        .get_arguments()
+        .find(|arg| arg.get_id() == "security")
+        .unwrap();
+    let names: Vec<_> = security
+        .get_possible_values()
+        .iter()
+        .map(|value| value.get_name().to_owned())
+        .collect();
+    assert_eq!(names, ["starttls", "tls"]);
+}

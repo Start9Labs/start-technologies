@@ -24,7 +24,7 @@
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use clap::builder::ValueParser;
+use clap::builder::{TypedValueParser, ValueParser};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use imbl_value::{InOMap, InternedString, Value};
 use serde::de::DeserializeOwned;
@@ -34,9 +34,9 @@ use visit_rs::{Named, Static, StructInfo, TypeInfo, Visit, VisitFieldsStaticName
 
 use crate::{Nullable, Patch};
 
-/// A single CLI token type, parsed into its JSON value.
+/// A single CLI token type; its parser yields the token's JSON value.
 pub trait CliValue {
-    fn parse_value(token: &str) -> Result<Value, String>;
+    fn value_parser() -> ValueParser;
 }
 
 /// Parses a token with `FromStr` and serializes the result.
@@ -48,8 +48,15 @@ where
     imbl_value::to_value(&value).map_err(|e| e.to_string())
 }
 
-fn value_parser<T: CliValue + 'static>() -> ValueParser {
-    ValueParser::new(T::parse_value)
+/// Parses a `ValueEnum` token, keeping its possible values for help.
+pub fn value_enum_parser<T>() -> ValueParser
+where
+    T: clap::ValueEnum + Serialize + Clone + Send + Sync + 'static,
+{
+    ValueParser::new(
+        clap::builder::EnumValueParser::<T>::new()
+            .try_map(|value| imbl_value::to_value(&value).map_err(|e| e.to_string())),
+    )
 }
 
 /// A field type's CLI arguments and the JSON value they produce.
@@ -419,10 +426,31 @@ macro_rules! visit_cli {
 macro_rules! cli_value {
     ($($ty:ty),* $(,)?) => { $(
         impl $crate::cli_args::CliValue for $ty {
-            fn parse_value(token: &str) -> ::core::result::Result<$crate::imbl_value::Value, String> {
-                $crate::cli_args::parse_from_str::<$ty>(token)
+            fn value_parser() -> $crate::clap::builder::ValueParser {
+                $crate::clap::builder::ValueParser::new($crate::cli_args::parse_from_str::<$ty>)
             }
         }
+        $crate::__cli_scalar!($ty);
+    )* };
+}
+
+/// Makes `clap::ValueEnum + Serialize` types CLI scalars, as `cli_value!`.
+#[macro_export]
+macro_rules! cli_value_enum {
+    ($($ty:ty),* $(,)?) => { $(
+        impl $crate::cli_args::CliValue for $ty {
+            fn value_parser() -> $crate::clap::builder::ValueParser {
+                $crate::cli_args::value_enum_parser::<$ty>()
+            }
+        }
+        $crate::__cli_scalar!($ty);
+    )* };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __cli_scalar {
+    ($ty:ty) => {
         impl $crate::cli_args::CliPayload for $ty {
             fn configure(arg: $crate::clap::Arg, _: bool) -> $crate::clap::Arg {
                 $crate::cli_args::configure_scalar::<$ty>(arg)
@@ -445,7 +473,7 @@ macro_rules! cli_value {
                 $crate::cli_args::read_scalar(field.id, matches)
             }
         }
-    )* };
+    };
 }
 
 /// Marks types with no CLI argument; their fields take serde's default.
@@ -476,7 +504,7 @@ pub trait CliPayload {
 
 #[doc(hidden)]
 pub fn configure_scalar<T: CliValue + 'static>(arg: Arg) -> Arg {
-    arg.action(ArgAction::Set).value_parser(value_parser::<T>())
+    arg.action(ArgAction::Set).value_parser(T::value_parser())
 }
 
 #[doc(hidden)]
@@ -520,8 +548,8 @@ crate::cli_value!(
 crate::cli_value!(ipnet::IpNet, ipnet::Ipv4Net, ipnet::Ipv6Net);
 
 impl CliValue for bool {
-    fn parse_value(token: &str) -> Result<Value, String> {
-        parse_from_str::<bool>(token)
+    fn value_parser() -> ValueParser {
+        ValueParser::new(clap::builder::BoolValueParser::new().map(Value::Bool))
     }
 }
 
@@ -567,7 +595,7 @@ impl<T: CliValue + 'static> CliPayload for Vec<T> {
     fn configure(arg: Arg, positional: bool) -> Arg {
         let arg = arg
             .action(ArgAction::Append)
-            .value_parser(value_parser::<T>());
+            .value_parser(T::value_parser());
         if positional {
             arg.num_args(1..)
         } else {

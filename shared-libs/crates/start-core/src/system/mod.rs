@@ -7,7 +7,9 @@ use clap::Parser;
 use color_eyre::eyre::eyre;
 use futures::{FutureExt, StreamExt};
 use imbl_value::InternedString;
-use rpc_toolkit::{Context, Empty, HandlerArgs, HandlerExt, ParentHandler, from_fn_async};
+use rpc_toolkit::{
+    Context, Empty, HandlerArgs, HandlerExt, ParentHandler, Patch, from_fn_async,
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tokio::process::Command;
 use tokio::sync::broadcast::Receiver;
@@ -1209,6 +1211,7 @@ pub enum SmtpSecurity {
 
 rpc_toolkit::reflect_ts!(SmtpSecurity);
 rpc_toolkit::ts_export!(SmtpSecurity, namespaces = [""]);
+rpc_toolkit::cli_value_enum!(SmtpSecurity);
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
@@ -1230,21 +1233,27 @@ rpc_toolkit::ts_export!(SmtpValue, namespaces = [""]);
 #[derive(Debug, Clone, Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct SetSmtpParams {
+    #[visit(cli(long, help = "help.arg.smtp-host"))]
     pub host: String,
+    #[visit(cli(long, help = "help.arg.smtp-port"))]
     pub port: u16,
+    #[visit(cli(long, help = "help.arg.smtp-from"))]
     pub from: String,
+    #[visit(cli(long, help = "help.arg.smtp-username"))]
     pub username: String,
     /// Omitted keeps the stored password; `null` clears it.
-    #[serde(
-        default,
-        deserialize_with = "crate::util::serde::deserialize_some",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[visit(wire = "Option<String>", type_attributes(visit::wire))]
-    pub password: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Patch::is_keep")]
+    #[visit(cli(
+        long,
+        help = "help.arg.smtp-password",
+        clear_help = "help.arg.clear-smtp-password"
+    ))]
+    pub password: Patch<String>,
+    #[visit(cli(long, help = "help.arg.smtp-security"))]
     pub security: SmtpSecurity,
 }
 
+rpc_toolkit::visit_cli!(SetSmtpParams);
 rpc_toolkit::reflect_ts!(SetSmtpParams);
 rpc_toolkit::ts_export!(SetSmtpParams, namespaces = [""]);
 
@@ -1262,7 +1271,7 @@ pub async fn set_system_smtp(
     ctx.db
         .mutate(|db| {
             let smtp = db.as_public_mut().as_server_info_mut().as_smtp_mut();
-            let password = match password {
+            let password = match password.into_update() {
                 Some(password) => password,
                 None => smtp.de()?.and_then(|smtp| smtp.password),
             };
@@ -1279,66 +1288,6 @@ pub async fn set_system_smtp(
         .result
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, Parser)]
-#[group(skip)]
-#[command(rename_all = "kebab-case")]
-pub struct CliSetSmtpParams {
-    #[arg(long, help = "help.arg.smtp-host")]
-    pub host: String,
-    #[arg(long, help = "help.arg.smtp-port")]
-    pub port: u16,
-    #[arg(long, help = "help.arg.smtp-from")]
-    pub from: String,
-    #[arg(long, help = "help.arg.smtp-username")]
-    pub username: String,
-    #[arg(long, help = "help.arg.smtp-password")]
-    pub password: Option<String>,
-    #[arg(
-        long,
-        conflicts_with = "password",
-        help = "help.arg.clear-smtp-password"
-    )]
-    pub clear_password: bool,
-    #[arg(long, help = "help.arg.smtp-security")]
-    pub security: SmtpSecurity,
-}
-
-impl From<CliSetSmtpParams> for SetSmtpParams {
-    fn from(
-        CliSetSmtpParams {
-            host,
-            port,
-            from,
-            username,
-            password,
-            clear_password,
-            security,
-        }: CliSetSmtpParams,
-    ) -> Self {
-        Self {
-            host,
-            port,
-            from,
-            username,
-            password: clearable(password, clear_password),
-            security,
-        }
-    }
-}
-
-pub async fn cli_set_system_smtp(
-    HandlerArgs {
-        context,
-        parent_method,
-        method,
-        params,
-        ..
-    }: HandlerArgs<CliContext, CliSetSmtpParams>,
-) -> Result<(), Error> {
-    context
-        .call_fronted(parent_method, method, &SetSmtpParams::from(params))
-        .await
-}
 pub async fn clear_system_smtp(ctx: RpcContext) -> Result<(), Error> {
     ctx.db
         .mutate(|db| {
