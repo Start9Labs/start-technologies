@@ -222,6 +222,8 @@ impl Default for LocaleString {
         Self::Translated(String::new())
     }
 }
+rpc_toolkit::cli_value!(LocaleString);
+
 impl std::str::FromStr for LocaleString {
     type Err = std::convert::Infallible;
     fn from_str(s: &str) -> Result<Self, Self::Err> {

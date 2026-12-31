@@ -73,6 +73,8 @@ impl AsRef<str> for Guid {
         self.0.as_ref()
     }
 }
+rpc_toolkit::cli_value!(Guid);
+
 impl FromStr for Guid {
     type Err = Error;
     fn from_str(s: &str) -> Result<Self, Self::Err> {

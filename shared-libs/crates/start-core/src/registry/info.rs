@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use clap::Parser;
 use imbl_value::InternedString;
 use itertools::Itertools;
-use rpc_toolkit::{Context, Empty, HandlerArgs, HandlerExt, ParentHandler, from_fn_async};
+use rpc_toolkit::{
+    Context, Empty, HandlerArgs, HandlerExt, Nullable, ParentHandler, from_fn_async,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::context::CliContext;
@@ -50,13 +52,9 @@ pub fn info_api<C: Context>() -> ParentHandler<C, WithIoFormat<Empty>> {
             from_fn_async(set_description)
                 .with_metadata(WRITES_INDEX, Value::Bool(true))
                 .with_metadata("admin", Value::Bool(true))
-                .no_cli(),
-        )
-        .subcommand(
-            "set-description",
-            from_fn_async(cli_set_description)
                 .no_display()
-                .with_about("about.set-registry-description"),
+                .with_about("about.set-registry-description")
+                .with_call_remote::<CliContext>(),
         )
         .subcommand(
             "set-default-locale",
@@ -139,25 +137,19 @@ pub(crate) fn info_value(index: &Model<FullIndex>) -> Result<Value, Error> {
     .into())
 }
 
-#[derive(Debug, Deserialize, Serialize, Parser, VisitFields)]
-#[group(skip)]
-#[command(rename_all = "kebab-case")]
+#[derive(Debug, Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct SetTrustSignersParams {
-    #[arg(
+    #[visit(cli(
         value_name = "SIGNER",
         help = "help.arg.registry-trust-signers",
-        num_args = 1..,
-        required_unless_present = "clear",
-        conflicts_with = "clear"
-    )]
+        clear_long = "clear",
+        clear_help = "help.arg.clear-registry-trust-signers"
+    ))]
     pub signers: Vec<Guid>,
-    #[arg(long, help = "help.arg.clear-registry-trust-signers")]
-    #[serde(skip)]
-    #[visit(ts(skip))]
-    pub clear: bool,
 }
 
+rpc_toolkit::visit_cli!(SetTrustSignersParams);
 rpc_toolkit::reflect_ts!(SetTrustSignersParams);
 
 async fn set_trust_signers(
@@ -206,31 +198,26 @@ pub async fn set_name(
         .result
 }
 
-#[derive(Debug, Deserialize, Serialize, Parser, VisitFields)]
-#[group(skip)]
-#[command(rename_all = "kebab-case")]
+#[derive(Debug, Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct SetDefaultLocaleParams {
-    #[arg(
+    #[visit(cli(
         help = "help.arg.registry-default-locale",
-        required_unless_present = "clear",
-        conflicts_with = "clear"
-    )]
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(input_wire = "Option<String>", type_attributes(visit::input_wire))]
-    pub default_locale: Option<InternedString>,
-    #[arg(long, help = "help.arg.clear-registry-default-locale")]
-    #[serde(skip)]
-    #[visit(ts(skip))]
-    pub clear: bool,
+        clear_long = "clear",
+        clear_help = "help.arg.clear-registry-default-locale"
+    ))]
+    pub default_locale: Nullable<InternedString>,
 }
 
+rpc_toolkit::visit_cli!(SetDefaultLocaleParams);
 rpc_toolkit::reflect_ts!(SetDefaultLocaleParams);
 rpc_toolkit::ts_export!(SetDefaultLocaleParams, namespaces = [""]);
 
 pub async fn set_default_locale(
     ctx: RegistryContext,
-    SetDefaultLocaleParams { default_locale, .. }: SetDefaultLocaleParams,
+    SetDefaultLocaleParams {
+        default_locale: Nullable(default_locale),
+    }: SetDefaultLocaleParams,
 ) -> Result<(), Error> {
     ctx.db
         .mutate(|db| {
@@ -245,20 +232,23 @@ pub async fn set_default_locale(
 #[derive(Debug, Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct SetDescriptionParams {
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(
-        input_wire = "Option<LocaleString>",
-        type_attributes(visit::input_wire)
-    )]
-    pub description: Option<LocaleString>,
+    #[visit(cli(
+        help = "help.arg.registry-description",
+        clear_long = "clear",
+        clear_help = "help.arg.clear-registry-description"
+    ))]
+    pub description: Nullable<LocaleString>,
 }
 
+rpc_toolkit::visit_cli!(SetDescriptionParams);
 rpc_toolkit::reflect_ts!(SetDescriptionParams);
 rpc_toolkit::ts_export!(SetDescriptionParams, namespaces = [""]);
 
 pub async fn set_description(
     ctx: RegistryContext,
-    SetDescriptionParams { description }: SetDescriptionParams,
+    SetDescriptionParams {
+        description: Nullable(description),
+    }: SetDescriptionParams,
 ) -> Result<(), Error> {
     ctx.db
         .mutate(|db| db.as_index_mut().as_description_mut().ser(&description))
@@ -266,50 +256,10 @@ pub async fn set_description(
         .result
 }
 
-#[derive(Debug, Deserialize, Serialize, Parser, VisitFields)]
-#[group(skip)]
-#[command(rename_all = "kebab-case")]
-#[serde(rename_all = "camelCase")]
-pub struct CliSetDescriptionParams {
-    #[arg(
-        help = "help.arg.registry-description",
-        required_unless_present = "clear",
-        conflicts_with = "clear"
-    )]
-    pub description: Option<LocaleString>,
-    #[arg(long, help = "help.arg.clear-registry-description")]
-    pub clear: bool,
-}
-
-rpc_toolkit::reflect_ts!(CliSetDescriptionParams);
-rpc_toolkit::ts_export!(CliSetDescriptionParams, namespaces = [""]);
-
-pub async fn cli_set_description(
-    HandlerArgs {
-        context: ctx,
-        parent_method,
-        method,
-        params: CliSetDescriptionParams { description, .. },
-        ..
-    }: HandlerArgs<CliContext, CliSetDescriptionParams>,
-) -> Result<(), Error> {
-    ctx.call_remote::<RegistryContext>(
-        &parent_method.into_iter().chain(method).join("."),
-        imbl_value::json!({ "description": description }),
-    )
-    .await?;
-    Ok(())
-}
-
 #[derive(Debug, Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct SetIconParams {
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[visit(
-        input_wire = "Option<DataUrl<'static>>",
-        type_attributes(visit::input_wire)
-    )]
-    pub icon: Option<DataUrl<'static>>,
+    pub icon: Nullable<DataUrl<'static>>,
 }
 
 rpc_toolkit::reflect_ts!(SetIconParams);
@@ -317,7 +267,9 @@ rpc_toolkit::ts_export!(SetIconParams, namespaces = [""]);
 
 pub async fn set_icon(
     ctx: RegistryContext,
-    SetIconParams { icon }: SetIconParams,
+    SetIconParams {
+        icon: Nullable(icon),
+    }: SetIconParams,
 ) -> Result<(), Error> {
     ctx.db
         .mutate(|db| db.as_index_mut().as_icon_mut().ser(&icon))
@@ -325,30 +277,27 @@ pub async fn set_icon(
         .result
 }
 
-#[derive(Debug, Deserialize, Serialize, Parser, VisitFields)]
-#[group(skip)]
-#[command(rename_all = "kebab-case")]
+#[derive(Debug, Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
 pub struct CliSetIconParams {
-    #[arg(
+    #[visit(cli(
         help = "help.arg.icon-source",
-        required_unless_present = "clear",
-        conflicts_with = "clear"
-    )]
-    pub icon: Option<String>,
-    #[arg(long, help = "help.arg.clear-registry-icon")]
-    pub clear: bool,
+        clear_long = "clear",
+        clear_help = "help.arg.clear-registry-icon"
+    ))]
+    pub icon: Nullable<String>,
 }
 
-rpc_toolkit::reflect_ts!(CliSetIconParams);
-rpc_toolkit::ts_export!(CliSetIconParams, namespaces = [""]);
+rpc_toolkit::visit_cli!(CliSetIconParams);
 
 pub async fn cli_set_icon(
     HandlerArgs {
         context: ctx,
         parent_method,
         method,
-        params: CliSetIconParams { icon, .. },
+        params: CliSetIconParams {
+            icon: Nullable(icon),
+        },
         ..
     }: HandlerArgs<CliContext, CliSetIconParams>,
 ) -> Result<(), Error> {
@@ -513,32 +462,26 @@ mod tests {
         ] {
             let params = CliSetIconParams::try_parse_from(["set-icon", value]).unwrap();
             assert_eq!(params.icon.as_deref(), Some(value));
-            assert!(!params.clear);
         }
         let params = CliSetIconParams::try_parse_from(["set-icon", "--clear"]).unwrap();
         assert!(params.icon.is_none());
-        assert!(params.clear);
         assert!(CliSetIconParams::try_parse_from(["set-icon"]).is_err());
         assert!(CliSetIconParams::try_parse_from(["set-icon", "icon.png", "--clear"]).is_err());
         assert!(CliSetIconParams::try_parse_from(["set-icon", "--clear", "icon.png"]).is_err());
 
         for value in ["Description", "", r#"{"en_US":"Description"}"#] {
-            let params =
-                CliSetDescriptionParams::try_parse_from(["set-description", value]).unwrap();
-            assert_eq!(params.description, Some(value.parse().unwrap()));
-            assert!(!params.clear);
+            let params = SetDescriptionParams::try_parse_from(["set-description", value]).unwrap();
+            assert_eq!(params.description, Nullable(Some(value.parse().unwrap())));
         }
-        let params =
-            CliSetDescriptionParams::try_parse_from(["set-description", "--clear"]).unwrap();
+        let params = SetDescriptionParams::try_parse_from(["set-description", "--clear"]).unwrap();
         assert!(params.description.is_none());
-        assert!(params.clear);
-        assert!(CliSetDescriptionParams::try_parse_from(["set-description"]).is_err());
+        assert!(SetDescriptionParams::try_parse_from(["set-description"]).is_err());
         assert!(
-            CliSetDescriptionParams::try_parse_from(["set-description", "Description", "--clear"])
+            SetDescriptionParams::try_parse_from(["set-description", "Description", "--clear"])
                 .is_err()
         );
         assert!(
-            CliSetDescriptionParams::try_parse_from(["set-description", "--clear", "Description"])
+            SetDescriptionParams::try_parse_from(["set-description", "--clear", "Description"])
                 .is_err()
         );
         assert!(SetNameParams::try_parse_from(["set-name", "--clear"]).is_err());
