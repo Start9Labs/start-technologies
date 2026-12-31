@@ -206,6 +206,8 @@ pub trait TS {
     const DOCS: &'static [&'static str] = &[];
     /// Marks nullable options whose named input fields may be omitted or flattened.
     const IS_OPTION: bool = false;
+    /// Marks `Patch` fields, which require serde's `default` and `skip_serializing_if`.
+    const IS_PATCH: bool = false;
     /// JSON literal of `Default::default()`, for types whose default is fixed.
     const DEFAULT: Option<&'static str> = None;
     /// Returns the schema name, including consumer metadata overrides.
@@ -230,6 +232,7 @@ where
     fn visit(&self, visitor: &mut TSVisitor) -> <TSVisitor as Visitor>::Result {
         visitor.append_type::<T>();
         visitor.type_optional = T::IS_OPTION;
+        visitor.type_patch = T::IS_PATCH;
         visitor.type_default = T::DEFAULT;
     }
 }
@@ -243,6 +246,7 @@ pub struct TSVisitor {
     pub ty: String,
     active: Vec<&'static str>,
     type_optional: bool,
+    type_patch: bool,
     type_default: Option<&'static str>,
     suppress_types: bool,
     pending_reference: bool,
@@ -306,6 +310,16 @@ const OBJECT_PRELUDE: &str = "const object = <Shape extends z.core.$ZodLooseShap
 /// from bundlers once TypeScript erases the cast; a typed constant does not.
 const EMPTY_PRELUDE: &str = "const empty: z.ZodType<{}, {}> = /* @__PURE__ */ object({});\n";
 
+/// A rendered member type and its typed facts.
+pub(super) struct CapturedField {
+    pub expr: Expr,
+    pub optional: bool,
+    pub patch: bool,
+    pub default: Option<&'static str>,
+    pub recursive: bool,
+    pub edges: Vec<Edge>,
+}
+
 impl TSVisitor {
     /// Starts with an empty expression/definition registry.
     pub fn new() -> Self {
@@ -315,6 +329,7 @@ impl TSVisitor {
             ty: String::new(),
             active: Vec::new(),
             type_optional: false,
+            type_patch: false,
             type_default: None,
             suppress_types: false,
             pending_reference: false,
@@ -650,6 +665,7 @@ impl TSVisitor {
         let value = self.ts.len();
         let ty = self.ty.len();
         let optional = std::mem::replace(&mut self.type_optional, false);
+        let patch = std::mem::replace(&mut self.type_patch, false);
         let default = self.type_default.take();
         visit(self);
         let expression = Expr {
@@ -657,29 +673,36 @@ impl TSVisitor {
             ty: self.ty.split_off(ty),
         };
         self.type_optional = optional;
+        self.type_patch = patch;
         self.type_default = default;
         expression
     }
 
-    /// Renders a member type, reporting typed optionality and default, whether
-    /// it refers to a declaration still being rendered, and the references it
-    /// made, which the caller commits once it knows whether a getter defers them.
-    pub(super) fn capture_field(
-        &mut self,
-        visit: impl FnOnce(&mut Self),
-    ) -> (Expr, bool, Option<&'static str>, bool, Vec<Edge>) {
+    /// Renders a member type, reporting its typed facts, whether it refers to a
+    /// declaration still being rendered, and the references it made, which the
+    /// caller commits once it knows whether a getter defers them.
+    pub(super) fn capture_field(&mut self, visit: impl FnOnce(&mut Self)) -> CapturedField {
         let pending = std::mem::replace(&mut self.pending_reference, false);
         self.frames.push(Vec::new());
         let mut optional = false;
+        let mut patch = false;
         let mut default = None;
-        let expression = self.capture(|visitor| {
+        let expr = self.capture(|visitor| {
             visit(visitor);
             optional = visitor.type_optional;
+            patch = visitor.type_patch;
             default = visitor.type_default;
         });
         let edges = self.frames.pop().unwrap();
         let recursive = std::mem::replace(&mut self.pending_reference, pending);
-        (expression, optional, default, recursive, edges)
+        CapturedField {
+            expr,
+            optional,
+            patch,
+            default,
+            recursive,
+            edges,
+        }
     }
 
     /// Records a member's references in the enclosing declaration.
@@ -1111,6 +1134,7 @@ impl Visit<TSVisitor> for LiteralTS {
         let literal = visitor.literal(&self.0);
         visitor.push(literal);
         visitor.type_optional = false;
+        visitor.type_patch = false;
         visitor.type_default = None;
     }
 }
@@ -1410,6 +1434,7 @@ macro_rules! pointer {
     ($($ty:ident),*) => { $(
         impl<T: TS + ?Sized> TS for $ty<T> {
             const IS_OPTION: bool = T::IS_OPTION;
+            const IS_PATCH: bool = T::IS_PATCH;
             const DEFAULT: Option<&'static str> = T::DEFAULT;
             fn visit_ts(visitor: &mut TSVisitor) { visitor.append_type::<T>(); }
         }
@@ -1418,12 +1443,14 @@ macro_rules! pointer {
 pointer!(Box, Arc, Rc);
 impl<T: TS + ?Sized> TS for &T {
     const IS_OPTION: bool = T::IS_OPTION;
+    const IS_PATCH: bool = T::IS_PATCH;
     fn visit_ts(v: &mut TSVisitor) {
         v.append_type::<T>();
     }
 }
 impl<T: TS + std::borrow::ToOwned + ?Sized> TS for std::borrow::Cow<'_, T> {
     const IS_OPTION: bool = T::IS_OPTION;
+    const IS_PATCH: bool = T::IS_PATCH;
     const DEFAULT: Option<&'static str> = T::DEFAULT;
     fn visit_ts(v: &mut TSVisitor) {
         v.append_type::<T>();

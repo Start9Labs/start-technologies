@@ -23,6 +23,8 @@ mod server;
 pub mod ts;
 
 pub mod util;
+pub mod wire;
+pub use wire::{Nullable, Patch};
 
 #[cfg(not(feature = "ts"))]
 pub mod ts {

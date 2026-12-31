@@ -39,6 +39,7 @@ impl Target {
 struct Rendered {
     expr: Expr,
     option: bool,
+    patch: bool,
     default: Option<&'static str>,
     recursive: bool,
     edges: Vec<Edge>,
@@ -350,20 +351,29 @@ impl TSVisitor {
 
     fn render_type(&mut self, hints: &Hints, callback: Callback) -> Rendered {
         self.errors.extend(hints.errors.iter().cloned());
-        let (expr, option, default, recursive, edges) = match &hints.literal {
+        match &hints.literal {
             Some(literal) => {
-                let (_, option, _, recursive, edges) =
-                    self.capture_field(|visitor| visitor.with_suppressed_types(callback));
-                (self.literal(literal), option, None, recursive, edges)
+                let field = self.capture_field(|visitor| visitor.with_suppressed_types(callback));
+                Rendered {
+                    expr: self.literal(literal),
+                    option: field.optional,
+                    patch: field.patch,
+                    default: None,
+                    recursive: field.recursive,
+                    edges: field.edges,
+                }
             }
-            None => self.capture_field(callback),
-        };
-        Rendered {
-            expr,
-            option,
-            default,
-            recursive,
-            edges,
+            None => {
+                let field = self.capture_field(callback);
+                Rendered {
+                    expr: field.expr,
+                    option: field.optional,
+                    patch: field.patch,
+                    default: field.default,
+                    recursive: field.recursive,
+                    edges: field.edges,
+                }
+            }
         }
     }
 
@@ -411,6 +421,12 @@ impl TSVisitor {
                 continue;
             };
             let field = self.render_type(&plan.field.hints, callback);
+            if field.patch && plan.target.is_none() && !plan.field.optional {
+                self.error(format!(
+                    "Patch field {} requires #[serde(default, skip_serializing_if = \"Patch::is_keep\")]",
+                    plan.field.name
+                ));
+            }
             rendered.push((plan, field));
         }
         rendered
@@ -434,6 +450,12 @@ impl TSVisitor {
                 let in_opt = plan.field.optional
                     || (style == Style::Struct && field.option && plan.field.option_default);
                 let out_opt = outputs[&key(plan.position)].field.optional;
+                if field.patch && plan.target.is_none() && !out_opt {
+                    self.error(format!(
+                        "Patch field {} requires #[serde(default, skip_serializing_if = \"Patch::is_keep\")]",
+                        plan.field.name
+                    ));
+                }
                 (plan, field, in_opt, out_opt)
             })
             .collect();
