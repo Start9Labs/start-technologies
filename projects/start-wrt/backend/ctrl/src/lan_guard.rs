@@ -253,6 +253,23 @@ config profile 'guest'
         }
     }
 
+    #[test]
+    fn forwarded_drops_also_match_copies_leaving_tagged_ports() {
+        let guard = include_str!("../../nftables/ruleset-pre/10-startwrt-lan-dhcp-guard.nft");
+        let forward = &guard[guard.find("chain forward").unwrap()..];
+        let forward = &forward[..forward.find("\t}").unwrap()];
+        let drops: Vec<_> = forward
+            .lines()
+            .filter(|l| l.contains("counter drop"))
+            .collect();
+        assert_eq!(drops.len(), 3, "{forward}");
+        for drop in drops {
+            assert!(drop.trim_start().starts_with("meta protocol ip"), "{drop}");
+            assert!(drop.contains(" meta l4proto "), "{drop}");
+            assert!(!drop.contains("ether type"), "{drop}");
+        }
+    }
+
     #[tokio::test]
     async fn retries_activation_when_include_already_matches() {
         let dir = uci_root().await;
