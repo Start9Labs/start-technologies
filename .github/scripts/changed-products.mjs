@@ -22,6 +22,7 @@ export const PRODUCTS = {
       'projects/start-os/**',
       'shared-libs/**',
       'projects/start-sdk/**',
+      '!projects/start-sdk/docs/**',
       'Cargo.toml',
       'Cargo.lock',
       'angular.json',

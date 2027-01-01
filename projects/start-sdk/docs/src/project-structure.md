@@ -277,8 +277,11 @@ and signing/S3 secrets described above. The workflows target Forgejo 16 with
 Forgejo Runner 13 or newer. Use isolated x86-64 Ubuntu runner environments labeled
 `ubuntu-latest`, with Node.js 24 for the imported JavaScript actions, Git, npm,
 jq, curl, and passwordless sudo. Build jobs install their Rust, Docker/Buildx,
-QEMU, and squashfs tooling; container-backed runners need privileged Docker
-access. Keep `FREE_DISK_SPACE` disabled on shared hosts: that optional action
+QEMU, and squashfs tooling. Container-backed runners need privileged Docker
+access and a dedicated Docker volume mounted at the job user's
+`$HOME/setup-docker-action` (for example, `/root/setup-docker-action` for root).
+The nested daemon's snapshotter data must be outside the job's overlay filesystem.
+Keep `FREE_DISK_SPACE` disabled on shared hosts: that optional action
 removes host tools and prunes Docker images.
 
 Cross-host reusable calls execute within the selected runner rather than expanding
@@ -300,6 +303,49 @@ Release assets keep a 2 GiB per-file ceiling. Without S3, a larger public `.s9pk
 goes to the owner's generic package registry, which requires the `PACKAGES_TOKEN`
 secret; the release notes link it under **Downloads** and the registry indexes it
 from there. Ensure the Forgejo instance's upload limit permits the remaining assets.
+
+### Gitea Actions
+
+Gitea users can opt into self-contained versions of the five package workflows.
+They live in this monorepo's `projects/start-sdk/docs/gitea-workflows/`, outside
+the package template, so scaffolding does not enable Gitea CI. The supported
+baseline is Gitea 28.1.0 with Gitea Runner 5.1.1 (formerly act_runner).
+
+Gitea restricts reusable-workflow imports to its own instance, so these files
+embed the shared jobs, including the nested tag-and-release pipeline. Their steps
+still call Start9's actions at `@master`, as the GitHub and Forgejo workflows do,
+and those actions change without regard to older copies. Copy the files from
+`master`: the workspace's guide checkout tracks `live-docs`, whose copies trail
+`master` until the next SDK release. From a package directly inside a packaging
+workspace, before enabling
+[Actions on the Gitea repository](https://docs.gitea.com/usage/actions/overview):
+
+```bash
+git -C ../start-technologies fetch https://github.com/Start9Labs/start-technologies.git master
+mkdir -p .gitea/workflows
+git -C ../start-technologies archive FETCH_HEAD:projects/start-sdk/docs/gitea-workflows \
+  | tar -x -f - -C .gitea/workflows
+```
+
+Commit these files and adjust the base-branch lists for the package, just as for
+the GitHub workflows. Gitea prefers `.gitea/workflows/` over `.github/workflows/`
+and ignores `.forgejo/workflows/` by default; the other workflow directories can
+remain in the repo. Keep the copies up to date with `master`: refresh them the
+same way whenever the shared package CI changes or a Gitea run fails in a Start9
+action, then reapply the branch lists.
+
+Use the isolated `ubuntu-latest` runner environment described in the Forgejo
+section above. The embedded jobs read the registry variables and the `DEV_KEY`,
+S3 and `PACKAGES_TOKEN` secrets described above directly from the repository or
+its owner. Gitea enforces job `permissions:` within the repository/owner token
+policy; allow the requested repository write and pull-request access for release
+and sync jobs. Neither `build.yml` nor `pr-retarget.yml` receives the signing
+key. The automatic token handles checkout, tag pushes, releases, and sync pull
+requests. Artifact upload/download, in-place release asset replacement, and
+`PACKAGES_TOKEN` uploads to the owner's generic package registry work as on
+Forgejo, as do private repositories' encrypted packages and the 2 GiB per-file
+release-asset ceiling. The Gitea instance's upload limits must also permit the
+release assets and packages.
 
 ### AGENTS.md and CLAUDE.md
 
