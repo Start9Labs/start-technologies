@@ -193,6 +193,32 @@ pub fn query_dns<C: Context>(
     Ok(res)
 }
 
+/// An in-flight system lookup continues after caller cancellation.
+pub(super) async fn lookup_tcp_addrs(
+    domain: String,
+    port: u16,
+    family: libc::c_int,
+) -> Result<Vec<SocketAddr>, Error> {
+    tokio::task::spawn_blocking(move || {
+        let hints = dns_lookup::AddrInfoHints {
+            address: family,
+            socktype: libc::SOCK_STREAM,
+            ..Default::default()
+        };
+        dns_lookup::getaddrinfo(Some(&domain), None, Some(hints))
+            .map_err(std::io::Error::from)?
+            .map(|addr| {
+                let mut addr = addr?.sockaddr;
+                addr.set_port(port);
+                Ok(addr)
+            })
+            .collect::<std::io::Result<Vec<_>>>()
+    })
+    .await
+    .with_kind(ErrorKind::Network)?
+    .with_kind(ErrorKind::Network)
+}
+
 #[derive(Deserialize, Serialize, Parser, VisitFields)]
 #[group(skip)]
 pub struct SetStaticDnsParams {
