@@ -54,6 +54,9 @@ pub struct FirewallRule {
     */
     pub name: String,
     pub src: String,
+    /// Match a device on ingress unless the rule specifies the outgoing direction.
+    #[uci(default)]
+    pub device: Option<String>,
     #[uci(default)]
     pub src_ip: Option<String>,
     #[uci(default)]
@@ -500,6 +503,9 @@ pub struct NetworkRule {
     pub action: Option<String>,
     #[uci(default)]
     pub priority: Option<u32>,
+    /// `FRA_SUPPRESS_PREFIXLEN`: suppress matches whose prefix length is ≤ this value.
+    #[uci(default)]
+    pub suppress_prefixlength: Option<u32>,
 }
 
 #[derive(Debug, TypedSection, Default)]

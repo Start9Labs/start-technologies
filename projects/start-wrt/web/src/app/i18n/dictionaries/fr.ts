@@ -628,4 +628,8 @@ export default {
   678: 'La confirmation change l’adresse du LAN : cette connexion sera coupée. Ensuite, reconnectez-vous au réseau et ouvrez l’adresse ci-dessous.',
   679: 'Le routeur n’a pas fini d’appliquer les modifications. Vérifiez-les à nouveau, puis confirmez.',
   680: 'Aucune radio Wi-Fi détectée',
+  681: 'Accès au routeur',
+  682: 'Autoriser l’accès à l’interface web',
+  683: 'Autoriser l’accès SSH',
+  684: 'Toute personne que le serveur de ce VPN laisse passer peut y accéder, y compris l’opérateur du serveur. Ne les autorisez que sur un serveur VPN que vous contrôlez, comme StartTunnel.',
 } satisfies i18n

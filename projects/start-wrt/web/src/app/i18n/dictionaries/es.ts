@@ -628,4 +628,8 @@ export default {
   678: 'Al confirmar cambia la dirección LAN, por lo que esta conexión se perderá. Después, vuelva a conectarse a la red y abra la dirección de abajo.',
   679: 'El router no terminó de aplicar los cambios. Revíselos de nuevo y luego confirme.',
   680: 'No se detectó ninguna radio Wi-Fi',
+  681: 'Acceso al router',
+  682: 'Permitir el acceso a la interfaz web',
+  683: 'Permitir el acceso SSH',
+  684: 'Cualquiera a quien el servidor de esta VPN deje pasar puede acceder a ellos, incluido el operador del servidor. Permítalos solo en un servidor VPN que usted controle, como StartTunnel.',
 } satisfies i18n

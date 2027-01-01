@@ -674,9 +674,10 @@ pub(crate) fn sync_peer_policy_routes(
 /// rules (driven by `lan_access`) — these routes only correct the L3 path and
 /// grant no reachability the firewall does not already permit.
 pub(crate) fn sync_vpn_peer_cross_routes(cfgs: &mut Configs) -> Result<(), Error> {
+    const PREFIX: &str = "vxr_";
     cfgs["network"]
         .sections
-        .retain(|s| !s.name().as_deref().map_or(false, |n| n.starts_with("vxr_")));
+        .retain(|s| !crate::utils::owns_named_section(s, &[(NetworkRoute::TY, PREFIX)]));
 
     let vpn_profiles = crate::profiles::vpn_routing_tables(&cfgs["startwrt"]);
     if vpn_profiles.is_empty() {
@@ -702,15 +703,16 @@ pub(crate) fn sync_vpn_peer_cross_routes(cfgs: &mut Configs) -> Result<(), Error
                 continue;
             }
             for ip in &peer_ips {
-                let route_name = format!("vxr_{}_{}_{}", server_iface, table_iface, ip.octets()[3]);
-                cfgs["network"].append(
+                let route_name = format!("{PREFIX}{server_iface}_{table_iface}_{}", ip.octets()[3]);
+                profiles::upsert_named(
+                    &mut cfgs["network"],
+                    &route_name,
                     &NetworkRoute {
                         interface: wg_iface.clone(),
-                        target: format!("{}/32", ip),
+                        target: format!("{ip}/32"),
                         table: Some(*table),
                         ..Default::default()
                     },
-                    Some(&route_name),
                 )?;
             }
         }
@@ -2288,6 +2290,7 @@ fn ensure_wireguard_firewall_rule(
         family: None,
         enabled: None,
         set_mark: None,
+        device: None,
         _pp_id: None,
         _pp_mac: None,
         _apf_label: None,

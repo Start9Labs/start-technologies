@@ -1513,6 +1513,10 @@ struct OutboundVpn {
     /// Seconds since the tunnel's latest handshake, measured on the router.
     /// null when it has never completed one.
     last_handshake_secs: Option<u64>,
+    /// Private addresses behind the tunnel may reach the router's web interface.
+    admin_web: bool,
+    /// Private addresses behind the tunnel may reach the router's SSH server.
+    admin_ssh: bool,
 }
 
 #[serde(rename_all = "kebab-case")]
@@ -1542,6 +1546,10 @@ struct OutboundVpnCreateRequest {
     /// Replaces the .conf's `DNS =` servers. null/absent keeps them.
     #[serde(default)]
     dns: Option<Vec<IpAddr>>,
+    #[serde(default)]
+    admin_web: bool,
+    #[serde(default)]
+    admin_ssh: bool,
 }
 
 #[derive(Serialize)]
@@ -1614,6 +1622,19 @@ struct OutboundVpnCreateResponse {
 // An edit or endpoint refresh cannot make an additional VPN's path budget
 // fall below 1280 (InvalidValue). Existing paths below the minimum remain
 // editable, and their interface MTU and `default_mtu` stay at 1280.
+//
+// Router access: `admin_web` (TCP 443 and 80) and `admin_ssh` (TCP 22)
+// admit new connections from RFC 1918 or ULA sources arriving on the VPN's
+// interface and addressed to its tunnel addresses. The peer's AllowedIPs still
+// govern which sources WireGuard accepts. A priority-120 source rule for each
+// opted-in address looks up the VPN's existing egress table (6000 + chain_id).
+// A priority-110 `lookup main suppress_prefixlength 0`
+// rule prefers specific routes in main, including for LAN clients that dial
+// the tunnel address. A remote client's address must not have a competing
+// specific main route through another interface. Opted-in VPNs cannot share a
+// reply source address, including while disabled. Turning off both options
+// removes their input and routing rules and releases any unused zone. Package
+// removal withdraws the rules; adopting again reapplies the saved opt-ins.
 ```
 
 ### `vpn-client.update`
@@ -1631,6 +1652,12 @@ struct OutboundVpnUpdateRequest {
     /// Replaces the interface's `list dns`. null/absent keeps it.
     #[serde(default)]
     dns: Option<Vec<IpAddr>>,
+    /// null/absent keeps it.
+    #[serde(default)]
+    admin_web: Option<bool>,
+    /// null/absent keeps it.
+    #[serde(default)]
+    admin_ssh: Option<bool>,
 }
 // Response: null
 // Backend: updates label+target metadata and the interface `mtu` and `dns`

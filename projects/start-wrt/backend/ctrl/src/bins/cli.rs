@@ -66,6 +66,14 @@ pub fn main(args: VecDeque<OsString>) {
             }
             return;
         }
+        Some("withdraw-vpn-admin-access") => {
+            let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
+            if let Err(e) = rt.block_on(crate::adopt::withdraw_vpn_admin_on_uninstall()) {
+                eprintln!("withdrawing VPN router access failed: {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some("guest-portal") => {
             let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
             if let Err(e) = rt.block_on(crate::adopt::follow_guest_portal()) {
