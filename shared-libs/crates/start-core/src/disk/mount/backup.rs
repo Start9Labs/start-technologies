@@ -117,7 +117,7 @@ impl AsRef<Path> for StoreDir {
     }
 }
 
-fn existing_key(
+async fn existing_key(
     metadata: &BackupUnencryptedMetadata,
     password: &str,
 ) -> Result<(String, bool), Error> {
@@ -127,8 +127,13 @@ fn existing_key(
             crate::ErrorKind::Backup,
         ));
     };
-    check_password(hash, password)?;
-    unwrap_backup_key(wrapped, password)
+    let hash = hash.clone();
+    let wrapped = wrapped.clone();
+    crate::auth::with_blocking_password(password, move |password| {
+        check_password(&hash, password)?;
+        unwrap_backup_key(&wrapped, password)
+    })
+    .await
 }
 
 #[derive(Clone)]
@@ -160,7 +165,7 @@ impl<G: GenericMountGuard> BackupMountGuard<G> {
             unencrypted_metadata.password_hash.as_ref(),
             unencrypted_metadata.wrapped_key.as_ref(),
         ) {
-            (Some(_), Some(_)) => existing_key(&unencrypted_metadata, password)?,
+            (Some(_), Some(_)) => existing_key(&unencrypted_metadata, password).await?,
             (None, None) => {
                 let exists = {
                     let backup_dir = backup_dir.try_clone()?;
@@ -181,7 +186,7 @@ impl<G: GenericMountGuard> BackupMountGuard<G> {
                     true,
                 )
             }
-            _ => existing_key(&unencrypted_metadata, password)?,
+            _ => existing_key(&unencrypted_metadata, password).await?,
         };
         let new_store = unencrypted_metadata.password_hash.is_none();
         if new_store {
@@ -218,7 +223,7 @@ impl<G: GenericMountGuard> BackupMountGuard<G> {
             .await?
             .and_then(|metadata| metadata.password_hash)
         {
-            check_password(&hash, password)?;
+            crate::auth::check_password_async(&hash, password).await?;
         }
         Ok(())
     }
@@ -253,7 +258,7 @@ impl<G: GenericMountGuard> BackupMountGuard<G> {
                     crate::ErrorKind::Backup,
                 )
             })?;
-        let (key, needs_wrap) = existing_key(&metadata, password)?;
+        let (key, needs_wrap) = existing_key(&metadata, password).await?;
         let key = Zeroizing::new(key);
         if needs_wrap {
             metadata.wrapped_key = Some(wrap_backup_key(&key, password)?);

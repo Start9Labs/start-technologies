@@ -1,0 +1,37 @@
+_version: 2
+about.fde-begin-enable:
+  en_US: 'Begin or resume encryption setup with fresh password authentication'
+  de_DE: 'Verschlüsselungseinrichtung mit erneuter Passwortprüfung beginnen oder fortsetzen'
+  es_ES: 'Iniciar o reanudar la configuración del cifrado con una nueva autenticación por contraseña'
+  fr_FR: 'Commencer ou reprendre la configuration du chiffrement avec une nouvelle authentification par mot de passe'
+  pl_PL: 'Rozpocznij lub wznów konfigurację szyfrowania po ponownym uwierzytelnieniu hasłem'
+about.fde-commands:
+  en_US: 'Manage full-disk encryption setup'
+  de_DE: 'Einrichtung der vollständigen Datenträgerverschlüsselung verwalten'
+  es_ES: 'Administrar la configuración del cifrado completo del disco'
+  fr_FR: 'Gérer la configuration du chiffrement intégral du disque'
+  pl_PL: 'Zarządzaj konfiguracją pełnego szyfrowania dysku'
+about.fde-pause:
+  en_US: 'Pause setup while retaining credentials, signing keys and recovery authority'
+  de_DE: 'Einrichtung pausieren und Zugangsdaten, Signaturschlüssel und Wiederherstellungsberechtigung beibehalten'
+  es_ES: 'Pausar la configuración conservando credenciales, claves de firma y autoridad de recuperación'
+  fr_FR: 'Mettre la configuration en pause en conservant les identifiants, les clés de signature et les droits de récupération'
+  pl_PL: 'Wstrzymaj konfigurację, zachowując dane uwierzytelniające, klucze podpisujące i uprawnienia odzyskiwania'
+about.fde-status:
+  en_US: 'Show setup intent, firmware enrollment and disk protection separately'
+  de_DE: 'Einrichtungsstatus, Firmware-Registrierung und Datenträgerschutz getrennt anzeigen'
+  es_ES: 'Mostrar por separado el estado de configuración, la inscripción del firmware y la protección del disco'
+  fr_FR: 'Afficher séparément l’état de configuration, l’inscription du micrologiciel et la protection du disque'
+  pl_PL: 'Pokaż osobno stan konfiguracji, rejestrację w oprogramowaniu układowym i ochronę dysku'
+fde.cli.current-password:
+  en_US: 'Current server password: '
+  de_DE: 'Aktuelles Serverpasswort: '
+  es_ES: 'Contraseña actual del servidor: '
+  fr_FR: 'Mot de passe actuel du serveur : '
+  pl_PL: 'Aktualne hasło serwera: '
+help.arg.fde-acknowledged-offline:
+  en_US: 'After every restart, your server and its services will remain offline until you unlock it with your password.'
+  de_DE: 'Nach jedem Neustart bleiben Ihr Server und seine Dienste offline, bis Sie ihn mit Ihrem Passwort entsperren.'
+  es_ES: 'Después de cada reinicio, su servidor y sus servicios permanecerán desconectados hasta que lo desbloquee con su contraseña.'
+  fr_FR: 'Après chaque redémarrage, votre serveur et ses services resteront hors ligne jusqu’à son déverrouillage avec votre mot de passe.'
+  pl_PL: 'Po każdym ponownym uruchomieniu serwer i jego usługi pozostaną offline do czasu odblokowania go hasłem.'

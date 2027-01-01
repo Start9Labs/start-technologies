@@ -1380,6 +1380,7 @@ pub fn apply_expr(input: jaq_core::Val, expr: &str) -> Result<jaq_core::Val, Err
 
 pub mod binary;
 pub mod der64;
+pub(crate) mod secret;
 pub use der64::{Der64, DerEncoding};
 
 pub trait PemEncoding: Sized {
@@ -1458,7 +1459,7 @@ impl PemEncoding for ed25519_dalek::SigningKey {
 }
 
 pub mod pem {
-    use serde::{Deserialize, Deserializer, Serializer};
+    use serde::{Deserializer, Serializer};
 
     use crate::util::serde::PemEncoding;
 
@@ -1466,14 +1467,30 @@ pub mod pem {
         value: &T,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&value.to_pem()?)
+        let pem = zeroize::Zeroizing::new(value.to_pem()?);
+        serializer.serialize_str(&pem)
     }
 
     pub fn deserialize<'de, T: PemEncoding, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<T, D::Error> {
-        let pem = String::deserialize(deserializer)?;
-        Ok(T::from_pem(&pem)?)
+        struct Visitor<T>(std::marker::PhantomData<T>);
+        impl<'de, T: PemEncoding> serde::de::Visitor<'de> for Visitor<T> {
+            type Value = T;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a PEM string")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, pem: &str) -> Result<T, E> {
+                T::from_pem(pem)
+            }
+
+            fn visit_string<E: serde::de::Error>(self, pem: String) -> Result<T, E> {
+                self.visit_str(&zeroize::Zeroizing::new(pem))
+            }
+        }
+        deserializer.deserialize_str(Visitor(std::marker::PhantomData))
     }
 }
 

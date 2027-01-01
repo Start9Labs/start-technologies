@@ -62,7 +62,7 @@ Each body has `protocol: "Start-RPC-Session"`, `version: 1` and a `hello` map:
    HTTP reports the same failures through it.
 
 Temporary identities must not enter fingerprint history. Normal browser encrypted RPC
-rejects them before sending application payloads; only explicit setup/init/diagnostic
+rejects them before sending application payloads; explicit setup/init/diagnostic/unlock
 clients may accept them without warning or recording them. Older clients reject the unfamiliar
 temporary field; committed-account handshakes retain their existing shape.
 

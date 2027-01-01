@@ -1,0 +1,19 @@
+_version: 2
+util.mok.incomplete-key-pair:
+  en_US: 'The DKMS signing key or certificate is missing; the existing identity was preserved'
+  de_DE: 'Der DKMS-Signaturschlüssel oder das Zertifikat fehlt; die vorhandene Identität wurde beibehalten'
+  es_ES: 'Falta la clave de firma o el certificado de DKMS; se conservó la identidad existente'
+  fr_FR: 'La clé de signature ou le certificat DKMS est absent ; l’identité existante a été conservée'
+  pl_PL: 'Brakuje klucza podpisującego lub certyfikatu DKMS; istniejąca tożsamość została zachowana'
+util.mok.invalid-status:
+  en_US: 'Unexpected MOK enrollment status'
+  de_DE: 'Unerwarteter MOK-Registrierungsstatus'
+  es_ES: 'Estado de inscripción MOK inesperado'
+  fr_FR: 'État d’inscription MOK inattendu'
+  pl_PL: 'Nieoczekiwany stan rejestracji MOK'
+util.mok.unsupported-auth-refresh:
+  en_US: 'MOK enrollment requires the matching StartOS system image'
+  de_DE: 'Die MOK-Registrierung erfordert das passende StartOS-Systemabbild'
+  es_ES: 'La inscripción MOK requiere la imagen de sistema StartOS correspondiente'
+  fr_FR: 'L’inscription MOK nécessite l’image système StartOS correspondante'
+  pl_PL: 'Rejestracja MOK wymaga zgodnego obrazu systemu StartOS'

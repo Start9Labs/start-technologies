@@ -10,6 +10,44 @@ const CHILD_ARGS: &str = "START_CLI_OUTPUT_ARGS";
 const BROKEN_STREAM: &str = "START_CLI_BROKEN_STREAM";
 
 #[test]
+fn fde_mutators_prompt_for_passwords_instead_of_accepting_secret_arguments() {
+    let command = super::app().into_command();
+    let fde = command
+        .find_subcommand("server")
+        .unwrap()
+        .find_subcommand("fde")
+        .unwrap();
+    for name in ["status", "begin-enable", "resume", "pause"] {
+        let child = fde.find_subcommand(name).unwrap();
+        assert!(
+            child
+                .get_arguments()
+                .all(|arg| !arg.get_id().as_str().contains("password"))
+        );
+        command
+            .clone()
+            .try_get_matches_from(["start-cli", "server", "fde", name])
+            .unwrap();
+        for tail in [vec!["--password", "secret"], vec!["secret"]] {
+            assert!(
+                command
+                    .clone()
+                    .try_get_matches_from(
+                        ["start-cli", "server", "fde", name].into_iter().chain(tail)
+                    )
+                    .is_err()
+            );
+        }
+    }
+    for name in ["begin-enable", "resume"] {
+        command
+            .clone()
+            .try_get_matches_from(["start-cli", "server", "fde", name, "--acknowledged-offline"])
+            .unwrap();
+    }
+}
+
+#[test]
 fn binding_reassign_port_accepts_server_and_package_targets() {
     for prefix in [
         vec!["start-cli", "server", "host", "binding"],

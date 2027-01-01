@@ -1,6 +1,9 @@
 use aes::cipher::{KeyIvInit, StreamCipher};
 use hmac::Hmac;
 use josekit::jwk::Jwk;
+use openssl::ec::{EcGroup, EcKey};
+use openssl::nid::Nid;
+use openssl::pkey::{PKey, Private};
 use rand::rand_core::UnwrapErr;
 use rand::rngs::ThreadRng;
 use serde::{Deserialize, Serialize};
@@ -9,6 +12,47 @@ use tracing::instrument;
 use zeroize::Zeroizing;
 
 use crate::prelude::*;
+
+pub const NIST_P256_CURVE: Nid = Nid::X9_62_PRIME256V1;
+
+lazy_static::lazy_static! {
+    static ref EC_GROUP: EcGroup = EcGroup::from_curve_name(NIST_P256_CURVE).unwrap();
+}
+
+/// Produces the encoded hash accepted by shadow files and MOK requests.
+#[instrument(skip_all)]
+pub fn shadow_password_hash(password: &str) -> Result<String, Error> {
+    sha_crypt::sha512_simple(password, &sha_crypt::Sha512Params::default())
+        .map_err(|error| Error::new(eyre!("{error:?}"), ErrorKind::Serialization))
+}
+
+#[test]
+fn shadow_hash_preserves_password_and_crypt_encoding() {
+    let hash = shadow_password_hash("firmware-approval-credential").unwrap();
+    assert!(hash.starts_with("$6$"));
+    sha_crypt::sha512_check("firmware-approval-credential", &hash).unwrap();
+    assert!(sha_crypt::sha512_check("different-credential", &hash).is_err());
+}
+
+#[instrument(skip_all)]
+pub fn gen_nistp256() -> Result<PKey<Private>, Error> {
+    Ok(PKey::from_ec_key(EcKey::generate(EC_GROUP.as_ref())?)?)
+}
+
+#[test]
+fn p256_generation_returns_distinct_valid_private_keys() {
+    let first = gen_nistp256().unwrap();
+    let second = gen_nistp256().unwrap();
+    for key in [&first, &second] {
+        let ec = key.ec_key().unwrap();
+        assert_eq!(ec.group().curve_name(), Some(Nid::X9_62_PRIME256V1));
+        ec.check_key().unwrap();
+    }
+    assert_ne!(
+        first.public_key_to_der().unwrap(),
+        second.public_key_to_der().unwrap()
+    );
+}
 
 /// Supplies infallible randomness required by ed25519-dalek and ssh-key.
 pub fn os_rng() -> UnwrapErr<ThreadRng> {
@@ -59,6 +103,27 @@ fn backup_wrapping_aad(header: &[u8]) -> Vec<u8> {
     [WRAP_VERSION.as_bytes(), header].concat()
 }
 
+/// Wipes owned plaintext on authentication failure and after its consumer drops it.
+pub(crate) fn decrypt_aes256_gcm(
+    key: &[u8],
+    nonce: &[u8],
+    aad: &[u8],
+    ciphertext: &[u8],
+    tag: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, openssl::error::ErrorStack> {
+    use openssl::symm::{Cipher, Crypter, Mode};
+
+    let cipher = Cipher::aes_256_gcm();
+    let mut decryptor = Crypter::new(cipher, Mode::Decrypt, key, Some(nonce))?;
+    let mut plaintext = Zeroizing::new(vec![0; ciphertext.len() + cipher.block_size()]);
+    decryptor.aad_update(aad)?;
+    let written = decryptor.update(ciphertext, &mut plaintext)?;
+    decryptor.set_tag(tag)?;
+    let tail = decryptor.finalize(&mut plaintext[written..])?;
+    plaintext.truncate(written + tail);
+    Ok(plaintext)
+}
+
 /// Wraps a base32 backup key with Argon2id and AES-256-GCM.
 pub fn wrap_backup_key(key: &str, password: &str) -> Result<String, Error> {
     validate_backup_key(key.as_bytes())?;
@@ -97,30 +162,29 @@ pub fn unwrap_backup_key(wrapped: &str, password: &str) -> Result<(String, bool)
     let wrapped = base32::decode(base32::Alphabet::Rfc4648 { padding: true }, encoded)
         .filter(|bytes| bytes.len() == expected_len)
         .ok_or_else(invalid_backup_key)?;
-    let plaintext = Zeroizing::new(if legacy {
+    let plaintext = if legacy {
         let (prefix, ciphertext) = wrapped.split_at(32);
         let mut aeskey = aes::cipher::Key::<Aes256Ctr>::default();
         pbkdf2::pbkdf2::<Hmac<Sha256>>(password.as_bytes(), &prefix[16..], 1000, &mut aeskey)
             .map_err(|_| invalid_backup_key())?;
         let mut aes =
             Aes256Ctr::new_from_slices(&aeskey, &prefix[..16]).map_err(|_| invalid_backup_key())?;
-        let mut plaintext = ciphertext.to_vec();
+        let mut plaintext = Zeroizing::new(ciphertext.to_vec());
         aes.apply_keystream(&mut plaintext);
         plaintext
     } else {
         let (header, body) = wrapped.split_at(WRAP_HEADER_LEN);
         let (ciphertext, tag) = body.split_at(BACKUP_KEY_LEN);
         let aeskey = backup_wrapping_key(password, &header[..WRAP_SALT_LEN])?;
-        openssl::symm::decrypt_aead(
-            openssl::symm::Cipher::aes_256_gcm(),
+        decrypt_aes256_gcm(
             &aeskey,
-            Some(&header[WRAP_SALT_LEN..]),
+            &header[WRAP_SALT_LEN..],
             &backup_wrapping_aad(header),
             ciphertext,
             tag,
         )
         .map_err(|_| invalid_backup_key())?
-    });
+    };
     Ok((validate_backup_key(&plaintext)?.to_owned(), legacy))
 }
 

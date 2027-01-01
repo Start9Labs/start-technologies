@@ -18,6 +18,15 @@ const targetsRunByCi = new Set(
     .filter(arg => !arg.startsWith('-')),
 )
 
+test('backend CI runs software FDE fixtures without invoking managed-guest capture', () => {
+  assert.ok(
+    workflow.jobs['start-core'].steps.some(step =>
+      /\bmake\s+start-os-fde-software-test\b/.test(step.run ?? ''),
+    ),
+  )
+  assert.ok(!targetsRunByCi.has('start-os-fde-capture-test'))
+})
+
 function prerequisites(file, target) {
   const rule = readFileSync(join(REPO, file), 'utf8').match(
     new RegExp(`^${target}:([^\\n]*)$`, 'm'),

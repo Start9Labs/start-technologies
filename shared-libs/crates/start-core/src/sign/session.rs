@@ -3,7 +3,7 @@
 use std::future::Future;
 
 use hkdf::Hkdf;
-use openssl::symm::{Cipher, decrypt_aead, encrypt_aead};
+use openssl::symm::{Cipher, encrypt_aead};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -488,10 +488,9 @@ impl SessionCipher {
             return Err(invalid());
         }
         let (data, tag) = ciphertext.split_at(ciphertext.len() - TAG_BYTES);
-        let plaintext = decrypt_aead(
-            Cipher::aes_256_gcm(),
+        let plaintext = crate::util::crypto::decrypt_aes256_gcm(
             &*self.receive.key,
-            Some(&self.receive.nonce()?),
+            &self.receive.nonce()?,
             &self.receive.aad,
             data,
             tag,

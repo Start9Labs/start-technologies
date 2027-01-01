@@ -1,0 +1,11 @@
+#!/bin/bash
+set -euo pipefail
+source_dir=$PWD
+output=$(realpath "${1:?absolute output directory required}")
+mkdir startos-query-build
+cd startos-query-build
+"$source_dir/configure" --with-platform=emu --disable-grub-emu-usb \
+    --disable-grub-emu-pci --disable-grub-emu-sdl --disable-grub-emu-sdl2
+make -j"$(nproc)" V=0
+install -m 0755 grub-core/grub-emu "$output/startos-grub-query"
+install -m 0644 "$source_dir/COPYING" "$output/COPYING"

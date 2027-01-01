@@ -136,7 +136,9 @@ jobs:
 
       - name: Run start-core tests
         run: make start-core-test
-      # Reuses the test harness compiled by the step above.
+      - name: Run software TPM and native profile tests
+        run: make start-os-fde-software-test
+      # Reuses the test harness compiled by the steps above.
       - name: Check man pages
         if: '!cancelled()'
         run: make manpages-check
@@ -213,7 +215,7 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all -- .github/actions/upload-each/dist)"
 
       - name: Install shell test dependencies
-        run: sudo apt-get install -y bash-completion grub-common
+        run: sudo apt-get install -y bash-completion b3sum grub-common
 
       - name: Run SDK, runtime and script tests
         run: make start-sdk-test container-runtime-test start-os-scripts-test bash-completion-test

@@ -17,7 +17,6 @@ use rpc_toolkit::{
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncWriteExt;
 use tracing::instrument;
 
 use crate::context::{CliContext, RpcContext};
@@ -204,61 +203,148 @@ impl LoginContext for RpcContext {
         Ok(Some(db.as_private().as_password().de()?))
     }
     async fn post_login_hook(&self, password: &str) -> Result<(), Error> {
-        if tokio::fs::metadata("/media/startos/config/overlay/etc/shadow")
-            .await
-            .is_err()
+        let snapshot = self.db.peek().await;
+        if shadow_overlay_exists().await
+            && snapshot.as_private().as_pending_shadow().de()?.is_none()
+            && !crate::fde::enrollment::pause_pending(&snapshot)?
         {
-            write_shadow(&password).await?;
+            return Ok(());
         }
-        Ok(())
+        let ctx = self.clone();
+        let password = zeroize::Zeroizing::new(password.to_owned());
+        crate::util::future::complete_owned_operation(async move {
+            let _exclusive = ctx.password_changes.lock().await;
+            let root = Path::new("/");
+            let repaired = crate::account::password::recover_shadow_on_access(&ctx.db, root).await;
+            if repaired.is_none() || verify_password::<Self>(&ctx, &password).await.is_err() {
+                return Ok(());
+            }
+            if !shadow_overlay_exists().await {
+                write_shadow_hash(root, &shadow_hash(&password).await?).await?;
+            }
+            crate::fde::enrollment::recover_with_password(&ctx.db, &password).await;
+            Ok(())
+        })
+        .await
     }
 }
 
+pub(crate) const SHADOW_PATH: &str = "/etc/shadow";
+const SAVED_SHADOW_PATH: &str =
+    const_format::formatcp!("/media/startos/config/overlay{SHADOW_PATH}");
+
+async fn shadow_overlay_exists() -> bool {
+    tokio::fs::metadata(SAVED_SHADOW_PATH).await.is_ok()
+}
+
 pub async fn write_shadow(password: &str) -> Result<(), Error> {
-    let hash: String = sha_crypt::sha512_simple(password, &sha_crypt::Sha512Params::default())
-        .map_err(|e| Error::new(eyre!("{e:?}"), ErrorKind::Serialization))?;
-    let shadow_contents = tokio::fs::read_to_string("/etc/shadow").await?;
-    let mut shadow_file =
-        create_file_mod("/media/startos/config/overlay/etc/shadow", 0o640).await?;
+    write_shadow_hash(Path::new("/"), &shadow_hash(password).await?).await?;
+    crate::util::mok::enroll_mok(Path::new("/")).await.log_err();
+    Ok(())
+}
+
+/// The crypt(3) hash shared by shadow files and MOK request authentication.
+pub(crate) async fn shadow_hash(password: &str) -> Result<zeroize::Zeroizing<String>, Error> {
+    with_blocking_password(password, crate::util::crypto::shadow_password_hash)
+        .await
+        .map(zeroize::Zeroizing::new)
+}
+
+/// The caller serializes credential writers; existing projected file aliases stay intact.
+pub(crate) async fn write_shadow_hash(root: &Path, hash: &str) -> Result<(), Error> {
+    let contents = prepare_shadow_hash(root, hash).await?;
+    write_prepared_shadow(root, &contents).await
+}
+
+pub(crate) async fn prepare_shadow_hash(
+    root: &Path,
+    hash: &str,
+) -> Result<zeroize::Zeroizing<String>, Error> {
+    let shadow_bytes = read_shadow(root).await?;
+    prepare_shadow_contents(&shadow_bytes, hash)
+}
+
+pub(crate) async fn read_shadow(root: &Path) -> Result<zeroize::Zeroizing<Vec<u8>>, Error> {
+    let active = root.join(SHADOW_PATH.trim_start_matches('/'));
+    crate::util::io::read_secret_file(crate::util::io::open_file(&active).await?).await
+}
+
+pub(crate) fn prepare_shadow_contents(
+    source: &[u8],
+    hash: &str,
+) -> Result<zeroize::Zeroizing<String>, Error> {
+    let shadow_contents = std::str::from_utf8(source).with_kind(ErrorKind::ParseSysInfo)?;
+    let mut contents = zeroize::Zeroizing::new(String::with_capacity(
+        shadow_contents.len() + hash.len() * shadow_contents.lines().count(),
+    ));
+    let malformed = || {
+        Error::new(
+            eyre!("{}", t!("auth.malformed-etc-shadow")),
+            ErrorKind::ParseSysInfo,
+        )
+    };
+    let mut has_start9 = false;
     for line in shadow_contents.lines() {
         match line.split_once(":") {
             Some((user, rest)) if user == "start9" || user == "kiosk" => {
-                let (_, rest) = rest.split_once(":").ok_or_else(|| {
-                    Error::new(
-                        eyre!("{}", t!("auth.malformed-etc-shadow")),
-                        ErrorKind::ParseSysInfo,
-                    )
-                })?;
-                shadow_file
-                    .write_all(format!("{user}:{hash}:{rest}\n").as_bytes())
-                    .await?;
+                has_start9 |= user == "start9";
+                let (_, rest) = rest.split_once(":").ok_or_else(malformed)?;
+                contents.push_str(user);
+                contents.push(':');
+                contents.push_str(hash);
+                contents.push(':');
+                contents.push_str(rest);
             }
-            _ => {
-                shadow_file.write_all(line.as_bytes()).await?;
-                shadow_file.write_all(b"\n").await?;
-            }
+            _ => contents.push_str(line),
         }
+        contents.push('\n');
     }
+    if !has_start9 {
+        return Err(malformed());
+    }
+    Ok(contents)
+}
+
+/// Both files finish syncing before the caller retires durable synchronization intent.
+pub(crate) async fn write_prepared_shadow(root: &Path, contents: &str) -> Result<(), Error> {
+    let active = root.join(SHADOW_PATH.trim_start_matches('/'));
+    let saved = root.join(SAVED_SHADOW_PATH.trim_start_matches('/'));
+    let shadow_file = create_file_mod(&saved, 0o640).await?;
+    crate::util::io::write_secret_file(
+        &shadow_file,
+        zeroize::Zeroizing::new(contents.as_bytes().to_vec()),
+    )
+    .await?;
     shadow_file.sync_all().await?;
-    tokio::fs::copy("/media/startos/config/overlay/etc/shadow", "/etc/shadow").await?;
-
-    // MOK enrollment requires the password established during setup.
-    crate::util::mok::enroll_mok(std::path::Path::new("/"))
-        .await
-        .log_err();
-
+    crate::util::io::copy_file(&saved, &active).await?;
+    crate::util::io::open_file(&active)
+        .await?
+        .sync_all()
+        .await?;
+    for path in [&saved, &active] {
+        crate::util::io::open_file(path.parent().unwrap())
+            .await?
+            .sync_all()
+            .await?;
+    }
     Ok(())
 }
 
 /// The start9 user's crypt(3) hash in `<root>/etc/shadow`. `None` when the user is absent or locked.
-pub(crate) async fn start9_password_hash(root: &Path) -> Result<Option<String>, Error> {
-    let shadow = tokio::fs::read_to_string(root.join("etc/shadow")).await?;
-    Ok(shadow
+pub(crate) async fn start9_password_hash(
+    root: &Path,
+) -> Result<Option<zeroize::Zeroizing<String>>, Error> {
+    let bytes = read_shadow(root).await?;
+    let shadow = std::str::from_utf8(&bytes).with_kind(ErrorKind::ParseSysInfo)?;
+    Ok(start9_hash(shadow).map(|hash| zeroize::Zeroizing::new(hash.to_owned())))
+}
+
+pub(crate) fn start9_hash(shadow: &str) -> Option<&str> {
+    shadow
         .lines()
         .find_map(|line| line.strip_prefix("start9:"))
         .and_then(|rest| rest.split(':').next())
         .filter(|hash| hash.starts_with('$'))
-        .map(str::to_owned))
 }
 
 /// Accepts SHA-512 crypt hashes, the format [`write_shadow`] writes.
@@ -779,7 +865,7 @@ pub async fn login_params<C: IdKeyContext>(ctx: &C) -> Result<Value, Error> {
 
 pub fn check_password(hash: &str, password: &str) -> Result<(), Error> {
     ensure_code!(
-        argon2::verify_encoded(&hash, password.as_bytes()).map_err(|_| {
+        argon2::verify_encoded(hash, password.as_bytes()).map_err(|_| {
             Error::new(
                 eyre!("{}", t!("auth.password-incorrect")),
                 crate::ErrorKind::IncorrectPassword,
@@ -789,6 +875,22 @@ pub fn check_password(hash: &str, password: &str) -> Result<(), Error> {
         t!("auth.password-incorrect")
     );
     Ok(())
+}
+
+/// Owns zeroizing plaintext through blocking credential work, including waiter cancellation.
+pub(crate) async fn with_blocking_password<T: Send + 'static>(
+    password: &str,
+    operation: impl FnOnce(&str) -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    let password = zeroize::Zeroizing::new(password.to_owned());
+    tokio::task::spawn_blocking(move || operation(&password))
+        .await
+        .with_kind(ErrorKind::Unknown)?
+}
+
+pub(crate) async fn check_password_async(hash: &str, password: &str) -> Result<(), Error> {
+    let hash = hash.to_owned();
+    with_blocking_password(password, move |password| check_password(&hash, password)).await
 }
 
 #[derive(Deserialize, Serialize, VisitFields)]
@@ -850,22 +952,20 @@ pub async fn login_impl<C: LoginContext>(
 }
 
 /// Returns the verified database hash; holds no database lock while hashing.
-async fn verify_password<C: LoginContext>(
+pub(crate) async fn verify_password<C: LoginContext>(
     ctx: &C,
     password: &str,
 ) -> Result<Option<String>, Error> {
     let db = ctx.db().peek().await;
-    let password = password.to_owned();
-    tokio::task::spawn_blocking(move || {
-        C::check_password(&db, &password)?;
+    with_blocking_password(password, move |password| {
+        C::check_password(&db, password)?;
         C::password_hash(&db)
     })
     .await
-    .with_kind(ErrorKind::Unknown)?
 }
 
 /// Enrollment rejects a replaced database password before inserting persistent or ephemeral keys.
-fn check_verified_password<C: LoginContext>(
+pub(crate) fn check_verified_password<C: LoginContext>(
     db: &Model<C::Database>,
     verified_hash: &Option<String>,
 ) -> Result<(), Error> {
@@ -1122,20 +1222,14 @@ pub(crate) async fn cli_reset_password(
     Ok(())
 }
 
+/// An authorized session replaces the password without the old plaintext.
 #[instrument(skip_all)]
 pub async fn reset_password_impl(
     ctx: RpcContext,
     ResetPasswordParams { new_password }: ResetPasswordParams,
 ) -> Result<(), Error> {
-    let new_password = new_password.unwrap_or_default().decrypt(&ctx)?;
-
-    let account = ctx.account.mutate(|account| {
-        account.set_password(&new_password)?;
-        Ok::<_, Error>(account.clone())
-    })?;
-    ctx.db.mutate(|d| account.save(d)).await.result?;
-    write_shadow(&new_password).await?;
-    Ok(())
+    let new_password = zeroize::Zeroizing::new(new_password.unwrap_or_default().decrypt(&ctx)?);
+    crate::account::reset_password(ctx, new_password).await
 }
 
 #[instrument(skip_all)]
@@ -1150,6 +1244,75 @@ mod password_snapshot_tests {
     use super::*;
     use crate::tunnel::context::TunnelContext;
     use crate::tunnel::db::TunnelDatabase;
+
+    #[tokio::test]
+    async fn password_verification_preserves_whitespace_and_error_classification() {
+        let password = "  correct horse\n";
+        let hash = argon2::hash_encoded(
+            password.as_bytes(),
+            b"verification fixture salt",
+            &argon2::Config::default(),
+        )
+        .unwrap();
+        check_password_async(&hash, password).await.unwrap();
+        for (hash, password) in [
+            (hash.as_str(), password.trim()),
+            (hash.as_str(), "wrong"),
+            ("malformed", password),
+            ("", password),
+        ] {
+            assert_eq!(
+                check_password_async(hash, password).await.unwrap_err().kind,
+                ErrorKind::IncorrectPassword
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn blocking_password_work_keeps_the_async_executor_available() {
+        let executor_thread = std::thread::current().id();
+        let (entered, ready) = tokio::sync::oneshot::channel();
+        let (resume, blocked) = std::sync::mpsc::channel();
+        let verify = with_blocking_password("  worker secret\n", move |password| {
+            assert_ne!(std::thread::current().id(), executor_thread);
+            entered.send(()).unwrap();
+            blocked
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            assert_eq!(password, "  worker secret\n");
+            Ok(42)
+        });
+        let observer = async move {
+            ready.await.unwrap();
+            resume.send(()).unwrap();
+        };
+        let (result, ()) = tokio::join!(verify, observer);
+        assert_eq!(result.unwrap(), 42);
+    }
+
+    #[tokio::test]
+    async fn cancelled_password_waiter_retains_the_worker_input_until_completion() {
+        let password = zeroize::Zeroizing::new("  retained secret\n".to_owned());
+        let (entered, ready) = tokio::sync::oneshot::channel();
+        let (resume, blocked) = std::sync::mpsc::channel();
+        let (completed, finished) = tokio::sync::oneshot::channel();
+        let waiter = tokio::spawn(async move {
+            with_blocking_password(&password, move |password| {
+                entered.send(()).unwrap();
+                blocked
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                completed.send(password == "  retained secret\n").unwrap();
+                Ok(())
+            })
+            .await
+        });
+        ready.await.unwrap();
+        waiter.abort();
+        assert!(waiter.await.unwrap_err().is_cancelled());
+        resume.send(()).unwrap();
+        assert!(finished.await.unwrap());
+    }
 
     #[test]
     fn startos_password_replacement_invalidates_verified_snapshot() {
@@ -1199,6 +1362,7 @@ mod shadow_tests {
         for (field, expected) in [
             ("$6$salt$hash", Some("$6$salt$hash")),
             ("!$y$j9T$factory", None),
+            ("!$6$salt$hash", None),
             ("!", None),
             ("*", None),
             ("", None),
@@ -1211,7 +1375,11 @@ mod shadow_tests {
             .await
             .unwrap();
             assert_eq!(
-                start9_password_hash(&root).await.unwrap().as_deref(),
+                start9_password_hash(&root)
+                    .await
+                    .unwrap()
+                    .as_ref()
+                    .map(|hash| hash.as_str()),
                 expected,
                 "{field:?}",
             );
