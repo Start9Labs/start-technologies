@@ -256,6 +256,33 @@ fn encrypted(cipher: &mut SessionCipher, plaintext: &[u8]) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn split_seals_interleave_with_whole_records() {
+    let (mut client, mut server) = pair().await;
+    let mut opened = Vec::new();
+    for (parts, whole) in [
+        (vec![&b"head"[..], &b"er and body"[..]], false),
+        (vec![&b"whole record"[..]], true),
+        (vec![&b""[..], &b"only body"[..]], false),
+        (vec![&b""[..], &b""[..]], false),
+    ] {
+        let plaintext = parts.concat();
+        let record = if whole {
+            encrypted(&mut client, &plaintext)
+        } else {
+            let mut record = bytes::BytesMut::new();
+            client.seal_into(&parts, &mut record).unwrap();
+            record.to_vec()
+        };
+        let mut output = vec![0; record.len()];
+        let length = server.read_message(&record, &mut output).unwrap();
+        opened.push((output[..length].to_vec(), plaintext));
+    }
+    for (opened, plaintext) in opened {
+        assert_eq!(opened, plaintext);
+    }
+}
+
+#[tokio::test]
 async fn two_messages_authenticate_both_identities_and_both_record_directions() {
     let client_key = signer(1);
     let server_key = signer(2);

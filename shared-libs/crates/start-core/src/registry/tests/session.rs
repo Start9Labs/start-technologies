@@ -14,6 +14,8 @@ use crate::util::net::secure::tests::raw_socket;
 mod admission;
 #[path = "session_browser.rs"]
 mod browser;
+#[path = "session_fanout.rs"]
+mod fanout;
 
 async fn session_server(ctx: RegistryContext) -> (Url, NonDetachingJoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

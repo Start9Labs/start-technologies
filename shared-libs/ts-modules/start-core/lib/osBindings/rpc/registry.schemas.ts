@@ -1991,7 +1991,10 @@ export const SubscribeStart: z.ZodObject<{
   epoch: z.ZodString
   id: z.ZodInt
   value: z.ZodDefault<z.ZodNullable<z.ZodUnknown>>
-  revisions: z.ZodDefault<z.ZodNullable<z.ZodArray<typeof Revision>>>
+  revisions: z.ZodCodec<
+    z.ZodOptional<z.ZodNullable<z.ZodArray<typeof Revision>>>,
+    z.ZodNullable<z.ZodArray<typeof Revision>>
+  >
   /**
    * Names the stream to `db.subscription.update`; absent where its projection is fixed.
    */
@@ -2003,10 +2006,10 @@ export const SubscribeStart: z.ZodObject<{
     .unknown()
     .nullable()
     .default(() => null),
-  revisions: z
-    .array(Revision)
-    .nullable()
-    .default(() => null),
+  revisions: wire(
+    z.array(Revision).nullable().optional(),
+    z.array(Revision).nullable(),
+  ),
   /**
    * Names the stream to `db.subscription.update`; absent where its projection is fixed.
    */

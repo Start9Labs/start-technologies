@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use imbl_value::{json, Value};
 use json_ptr::{JsonPointer, ROOT};
-use patch_db::{Catchup, DiffPatch, Error, JsonCatchup, PatchDb, Revision};
+use patch_db::{Catchup, DiffPatch, Error, PatchDb, Revision};
 use proptest::prelude::*;
 use tokio::fs;
 use tokio::runtime::Builder;
@@ -15,7 +15,7 @@ use crate::{self as patch_db};
 
 static TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-fn unique_db_path(prefix: &str) -> String {
+pub(crate) fn unique_db_path(prefix: &str) -> String {
     let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("test-{}-{}.db", prefix, id)
 }
@@ -39,7 +39,7 @@ async fn init_db(db_name: String) -> PatchDb {
     db
 }
 
-async fn cleanup_db(db_name: &str) {
+pub(crate) async fn cleanup_db(db_name: &str) {
     let path = Path::new(db_name);
     fs::remove_file(path).await.ok();
     fs::remove_file(path.with_extension("bak")).await.ok();
@@ -239,12 +239,10 @@ async fn json_catch_up_replays_within_its_epoch_and_streams_later_revisions() {
     let capacity = NonZeroUsize::new(8).unwrap();
     let (epoch, catchup, _) = db
         .catch_up_and_sub_json(index.clone(), None, capacity)
-        .await
-        .unwrap();
-    let JsonCatchup::Dump(json) = catchup else {
+        .await;
+    let Catchup::Dump(dump) = catchup else {
         panic!("expected a dump")
     };
-    let dump: patch_db::Dump = serde_json::from_slice(&json).unwrap();
     db.put(&"/other".parse::<JsonPointer>().unwrap(), &1)
         .await
         .unwrap();
@@ -254,9 +252,8 @@ async fn json_catch_up_replays_within_its_epoch_and_streams_later_revisions() {
 
     let (_, catchup, mut sub) = db
         .catch_up_and_sub_json(index.clone(), Some((&epoch, dump.id)), capacity)
-        .await
-        .unwrap();
-    let JsonCatchup::Replay { id, revisions } = catchup else {
+        .await;
+    let Catchup::Replay { id, revisions } = catchup else {
         panic!("expected a replay")
     };
     assert_eq!(id, dump.id + 2);
@@ -272,27 +269,29 @@ async fn json_catch_up_replays_within_its_epoch_and_streams_later_revisions() {
     db.put(&"/index/package/b".parse::<JsonPointer>().unwrap(), &1)
         .await
         .unwrap();
-    let next: Revision = serde_json::from_slice(&sub.recv().await.unwrap().unwrap()).unwrap();
+    let next: Revision = imbl_value::from_value(sub.recv().await.unwrap().unwrap()).unwrap();
     assert_eq!(next.id, id + 1);
 
     let (_, catchup, _) = db
         .catch_up_and_sub_json(index, Some(("other", dump.id)), capacity)
-        .await
-        .unwrap();
-    assert!(matches!(catchup, JsonCatchup::Dump(_)));
+        .await;
+    assert!(matches!(catchup, Catchup::Dump(_)));
 }
 
 #[tokio::test]
 async fn catch_up_dumps_once_history_no_longer_reaches_back() {
     let db = PatchDb::in_memory();
-    for i in 0..1100 {
+    let window = crate::subscriber::HISTORY_LEN;
+    for i in 0..window + 76 {
         db.put(&ROOT, &i).await.unwrap();
     }
     let (epoch, _, _) = db.catch_up_and_sub(ROOT.to_owned(), None).await;
     let (_, oldest, _) = db
         .catch_up_and_sub(ROOT.to_owned(), Some((&epoch, 76)))
         .await;
-    assert!(matches!(oldest, Catchup::Replay { revisions, .. } if revisions.len() == 1024));
+    assert!(
+        matches!(oldest, Catchup::Replay { revisions, .. } if revisions.len() as u64 == window)
+    );
     let (_, older, _) = db
         .catch_up_and_sub(ROOT.to_owned(), Some((&epoch, 75)))
         .await;

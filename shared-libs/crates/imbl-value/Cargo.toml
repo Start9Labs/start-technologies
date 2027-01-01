@@ -11,9 +11,14 @@ arbitrary = ["proptest", "proptest-derive", "imbl/proptest"]
 default = []
 
 [dependencies]
+bytes = "1.9"
 imbl = { version = "7", features = ["serde", "small-chunks"] }
 proptest = { version = "1", optional = true }
 proptest-derive = { version = "0.6", optional = true }
 serde = { version = "1", features = ["derive", "rc"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
+typeid = "1"
 yasi = { path = "../yasi", features = ["serde"] }
+
+[dev-dependencies]
+serde_cbor = "0.11"

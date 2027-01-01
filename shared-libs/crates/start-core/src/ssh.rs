@@ -6,7 +6,8 @@ use clap::builder::ValueParserFactory;
 use imbl_value::InternedString;
 use rpc_toolkit::{Context, Empty, HandlerExt, ParentHandler, from_fn_async};
 use serde::{Deserialize, Serialize};
-use tokio::fs::OpenOptions;
+use tokio::fs::{File, OpenOptions};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tracing::instrument;
 
@@ -267,8 +268,6 @@ pub async fn sync_keys<P: AsRef<Path>>(
     pubkeys: &SshKeys,
     ssh_dir: P,
 ) -> Result<(), Error> {
-    use tokio::io::AsyncWriteExt;
-
     let ssh_dir = ssh_dir.as_ref();
     if tokio::fs::metadata(ssh_dir).await.is_err() {
         tokio::fs::create_dir_all(ssh_dir).await?;
@@ -299,7 +298,7 @@ pub async fn sync_keys<P: AsRef<Path>>(
         })?;
     f.write_all(privkey.to_string().as_bytes()).await?;
     f.write_all(b"\n").await?;
-    f.sync_all().await?;
+    sync_key_file(f).await?;
     let mut f = create_file(ssh_dir.join(id_alg).with_extension("pub")).await?;
     f.write_all(
         (privkey
@@ -313,7 +312,7 @@ pub async fn sync_keys<P: AsRef<Path>>(
     )
     .await?;
     f.write_all(b"\n").await?;
-    f.sync_all().await?;
+    sync_key_file(f).await?;
 
     sync_pubkeys(pubkeys, ssh_dir).await?;
 
@@ -329,8 +328,6 @@ pub async fn sync_keys<P: AsRef<Path>>(
 
 #[instrument(skip_all)]
 pub async fn sync_pubkeys<P: AsRef<Path>>(pubkeys: &SshKeys, ssh_dir: P) -> Result<(), Error> {
-    use tokio::io::AsyncWriteExt;
-
     let ssh_dir = ssh_dir.as_ref();
     if tokio::fs::metadata(ssh_dir).await.is_err() {
         tokio::fs::create_dir_all(ssh_dir).await?;
@@ -341,8 +338,15 @@ pub async fn sync_pubkeys<P: AsRef<Path>>(pubkeys: &SshKeys, ssh_dir: P) -> Resu
         f.write_all(key.0.to_key_format().as_bytes()).await?;
         f.write_all(b"\n").await?;
     }
+    sync_key_file(f).await?;
 
     Ok(())
+}
+
+/// Propagates buffered write errors that Tokio's `sync_all` defers.
+async fn sync_key_file(mut file: File) -> std::io::Result<()> {
+    file.flush().await?;
+    file.sync_all().await
 }
 
 #[cfg(test)]
@@ -377,6 +381,16 @@ mod tests {
         assert_eq!(saved.created_at, original.created_at);
         assert!(saved.updated_at > original.updated_at);
         assert_eq!(saved.0.comment.as_deref(), Some("desktop"));
+    }
+
+    #[tokio::test]
+    async fn syncing_a_key_file_reports_the_buffered_write_error() {
+        let fixture = tempfile::NamedTempFile::new().unwrap();
+        let mut file = File::open(fixture.path()).await.unwrap();
+        file.write_all(b"\n").await.unwrap();
+
+        let error = sync_key_file(file).await.unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(nix::libc::EBADF));
     }
 
     #[tokio::test]

@@ -9,12 +9,25 @@ use serde_json::{Error, Number, Result};
 
 use crate::{to_value, InOMap as Map, InternedString, Value};
 
+const SHARED: &str = "$imbl_value::Value";
+
+thread_local! {
+    static SHARED_VALUE: std::cell::RefCell<Option<Value>> = const { std::cell::RefCell::new(None) };
+}
+
 impl Serialize for Value {
     #[inline]
     fn serialize<S>(&self, serializer: S) -> result::Result<S::Ok, S::Error>
     where
         S: ::serde::Serializer,
     {
+        if typeid::of::<S>() == typeid::of::<Serializer>() {
+            SHARED_VALUE.with(|shared| *shared.borrow_mut() = Some(self.clone()));
+            return serializer.serialize_newtype_struct(SHARED, &());
+        }
+        if let Some(json) = crate::shared::cached_for::<S>(self) {
+            return crate::shared::serialize_shared(json, serializer);
+        }
         match self {
             Value::Null => serializer.serialize_unit(),
             Value::Bool(b) => serializer.serialize_bool(*b),
@@ -177,10 +190,15 @@ impl serde::Serializer for Serializer {
     }
 
     #[inline]
-    fn serialize_newtype_struct<T>(self, _name: &'static str, value: &T) -> Result<Value>
+    fn serialize_newtype_struct<T>(self, name: &'static str, value: &T) -> Result<Value>
     where
         T: ?Sized + Serialize,
     {
+        if name == SHARED {
+            if let Some(shared) = SHARED_VALUE.with(|shared| shared.borrow_mut().take()) {
+                return Ok(shared);
+            }
+        }
         value.serialize(self)
     }
 

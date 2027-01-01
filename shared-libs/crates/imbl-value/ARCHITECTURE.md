@@ -48,7 +48,15 @@ so consumers don't need to add those crates themselves.
   and arbitrary `Serialize`/`Deserialize` types.
 - **`ser.rs` / `de.rs`** implement (de)serialization for `Value` by hand rather than deferring to
   `serde_json`. `ser.rs` also defines a custom `Serializer` that drives the `T -> Value` conversion behind
-  `to_value`; `de.rs` defines the visitors that build a `Value` from any deserializer.
+  `to_value`, which takes a `Value` nested anywhere in its input by reference count instead of copying
+  it; `de.rs` defines the visitors that build a `Value` from any deserializer. Both checks of the
+  serializer type compare exact `typeid`s.
+- **`shared.rs`** owns compact JSON encodings shared between clones. `Value::shared_json` encodes a
+  value once; an object keeps that encoding in a slot its clones share until any `&mut` access to it
+  detaches the slot. Serializing a `Value` reuses an existing encoding, without creating one, only for
+  the compact `serde_json` writers it lists; pretty or custom formatters, CBOR and `to_value` see the
+  value. `to_json_segments` returns compact JSON as owned pieces around each shared encoding, which a
+  transport can send without copying it.
 - **`from.rs`** carries the cheap, infallible conversions: `serde_json::Value` ↔ `Value`, and
   slices/arrays/`&str` → `Value`.
 - **`index.rs`** implements indexing (`value["key"]`, `value[0]`) via a private `Index` trait, with

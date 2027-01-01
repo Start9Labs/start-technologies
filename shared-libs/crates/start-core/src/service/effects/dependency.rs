@@ -13,7 +13,7 @@ use crate::db::model::package::{
     TaskEntry,
 };
 use crate::dependencies::DepInfo;
-use crate::disk::mount::filesystem::bind::{Bind, FileType};
+use crate::disk::mount::filesystem::bind::FileType;
 use crate::disk::mount::filesystem::idmapped::IdMap;
 use crate::disk::mount::filesystem::syscall::userns_fd_from_idmap;
 use crate::lxc::service_idmap;
@@ -849,6 +849,7 @@ mod test {
     async fn idmap_host_side_remaps_uids() {
         use std::os::unix::fs::MetadataExt;
 
+        use crate::disk::mount::filesystem::bind::Bind;
         use crate::disk::mount::filesystem::{FileSystem, MountType};
         use crate::disk::mount::util::unmount;
         use crate::lxc::service_filesystem;

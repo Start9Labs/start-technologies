@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
-use patch_db::json_ptr::JsonPointer;
-use patch_db::{ModelExt, PatchDb};
-use tokio::sync::watch;
+use patch_db::json_ptr::{JsonPointer, ROOT};
+use patch_db::{Lineage, ModelExt, PatchDb};
+use tokio::sync::{MutexGuard, watch};
 
 use crate::prelude::*;
 use crate::registry::device_info::WireCompatibility;
@@ -12,11 +12,31 @@ use crate::registry::locales::IndexLocales;
 use crate::registry::package::icon::icons_dir;
 use crate::registry::package::index::Requester;
 use crate::registry::{FullIndex, RegistryDatabase};
+use crate::rpc_continuations::Guid;
 use crate::sign::AnyVerifyingKey;
 use crate::util::future::NonDetachingJoinHandle;
 
-pub type IndexMirrors =
-    tokio::sync::Mutex<BTreeMap<(Option<InternedString>, IndexView), Weak<IndexMirror>>>;
+type MirrorMap = BTreeMap<(Option<InternedString>, IndexView), Weak<IndexMirror>>;
+
+#[derive(Default)]
+pub struct IndexMirrors {
+    mirrors: tokio::sync::Mutex<MirrorMap>,
+}
+
+impl IndexMirrors {
+    pub async fn lock(&self) -> MutexGuard<'_, MirrorMap> {
+        self.mirrors.lock().await
+    }
+
+    /// Mirrors some subscriber still holds.
+    pub async fn live(&self) -> usize {
+        self.lock()
+            .await
+            .values()
+            .filter(|mirror| mirror.strong_count() > 0)
+            .count()
+    }
+}
 
 /// Client-specific presentation of the index; equal views share one mirror.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -75,6 +95,18 @@ impl IndexView {
             .collect::<BTreeSet<_>>();
         Ok(visible == self.locales)
     }
+
+    async fn project(
+        &self,
+        root: &Value,
+        key: Option<&AnyVerifyingKey>,
+        icons: &Path,
+    ) -> Result<Option<Value>, Error> {
+        if !self.has_current_locales(root, key)? {
+            return Ok(None);
+        }
+        projected_root(root, key, self, icons).await.map(Some)
+    }
 }
 
 impl From<WireCompatibility> for IndexView {
@@ -87,32 +119,103 @@ impl From<WireCompatibility> for IndexView {
     }
 }
 
+/// Numbers its revisions with the main database's under a stable view epoch.
+/// Public mirrors resume their predecessors' cursors within the retained window.
 /// Localized mirrors retire when their visible locale inventory changes.
 pub struct IndexMirror {
     pub db: PatchDb,
+    epoch: InternedString,
     completion: watch::Receiver<Option<Arc<Error>>>,
     _sync: NonDetachingJoinHandle<()>,
 }
 
+/// The running binary's identity; a different build projects under different epochs.
+fn binary_identity() -> &'static str {
+    static IDENTITY: OnceLock<String> = OnceLock::new();
+    IDENTITY.get_or_init(|| {
+        let binary = if cfg!(target_os = "linux") {
+            std::fs::File::open("/proc/self/exe")
+        } else {
+            std::env::current_exe().and_then(std::fs::File::open)
+        };
+        binary
+            .and_then(|file| Ok(blake3::Hasher::new().update_reader(file)?.finalize()))
+            .map(|hash| hash.to_hex().to_string())
+            .unwrap_or_else(|error| {
+                tracing::warn!(
+                    "Cannot hash the registry binary; cursors will not survive a restart: {error}"
+                );
+                Guid::new().as_ref().to_owned()
+            })
+    })
+}
+
+fn view_epoch(
+    binary: &str,
+    lineage: &Lineage,
+    key: Option<&AnyVerifyingKey>,
+    view: &IndexView,
+) -> InternedString {
+    let key = key.map(|key| key.interned_der64());
+    let identity = format!(
+        "{binary}\0{lineage}\0{}\0{:?}\0{:?}",
+        key.as_deref().unwrap_or(""),
+        view.wire,
+        view.language,
+    );
+    InternedString::intern(&blake3::hash(identity.as_bytes()).to_hex()[..16])
+}
+
 impl IndexMirror {
+    /// A public mirror retains the latest contiguous projectable suffix of the source window.
+    /// A view selected by a reader's grants starts from the current snapshot.
     async fn spawn(
         main: &TypedPatchDb<RegistryDatabase>,
         key: Option<AnyVerifyingKey>,
         view: IndexView,
         datadir: &Path,
+        binary: &str,
     ) -> Result<Arc<Self>, Error> {
-        let (dump, mut sub) = main.dump_and_sub(JsonPointer::default()).await;
-        let mut root = dump.value;
-        ensure_code!(
-            view.has_current_locales(&root, key.as_ref())?,
-            ErrorKind::Cancelled,
-            "{}",
-            rust_i18n::t!("error.cancelled")
-        );
         let icons = icons_dir(datadir);
-        let visible = projected_root(&root, key.as_ref(), &view, &icons).await?;
-        let db = PatchDb::in_memory();
-        db.put(&JsonPointer::<&str>::default(), &visible).await?;
+        let epoch = view_epoch(binary, &main.lineage().await, key.as_ref(), &view);
+        let window = match key {
+            None => main.window_and_sub().await,
+            Some(_) => None,
+        };
+        let (base, revisions, mut sub) = match window {
+            Some(window) => window,
+            None => {
+                let (dump, sub) = main.dump_and_sub(JsonPointer::default()).await;
+                (dump, Vec::new(), sub)
+            }
+        };
+        let mut root = base.value;
+        let mut built: Result<Option<PatchDb>, Error> = Ok(None);
+        for (id, revision) in std::iter::once((base.id, None))
+            .chain(revisions.into_iter().map(|rev| (rev.id, Some(rev))))
+        {
+            if let Some(revision) = revision {
+                patch_db::json_patch::patch(&mut root, &revision.patch)
+                    .map_err(|e| Error::new(eyre!("{e}"), ErrorKind::Database))?;
+            }
+            built = match (built, view.project(&root, key.as_ref(), &icons).await) {
+                (Ok(Some(db)), Ok(Some(visible))) => {
+                    db.put_at(&ROOT, &visible, id).await?;
+                    Ok(Some(db))
+                }
+                (_, Ok(Some(visible))) => {
+                    Ok(Some(PatchDb::in_memory_at(visible, id, epoch.clone())))
+                }
+                (_, Ok(None)) => Ok(None),
+                (_, Err(error)) => Err(error),
+            };
+        }
+        let db = built?.ok_or_else(|| {
+            Error::new(
+                eyre!("{}", rust_i18n::t!("error.cancelled")),
+                ErrorKind::Cancelled,
+            )
+        })?;
         let mirror = db.clone();
         let (completed, completion) = watch::channel(None);
         let sync = tokio::spawn(async move {
@@ -120,11 +223,10 @@ impl IndexMirror {
                 let res = async {
                     patch_db::json_patch::patch(&mut root, &rev.patch)
                         .map_err(|e| Error::new(eyre!("{e}"), ErrorKind::Database))?;
-                    if !view.has_current_locales(&root, key.as_ref())? {
+                    let Some(next) = view.project(&root, key.as_ref(), &icons).await? else {
                         return Ok(false);
-                    }
-                    let next = projected_root(&root, key.as_ref(), &view, &icons).await?;
-                    mirror.put(&JsonPointer::<&str>::default(), &next).await?;
+                    };
+                    mirror.put_at(&ROOT, &next, rev.id).await?;
                     Ok::<_, Error>(true)
                 }
                 .await;
@@ -142,9 +244,14 @@ impl IndexMirror {
         });
         Ok(Arc::new(Self {
             db,
+            epoch,
             completion,
             _sync: sync.into(),
         }))
+    }
+
+    pub fn epoch(&self) -> &InternedString {
+        &self.epoch
     }
 
     pub async fn closed(&self) -> Result<(), Error> {
@@ -188,17 +295,17 @@ pub async fn index_mirror(
     datadir: &Path,
 ) -> Result<Arc<IndexMirror>, Error> {
     let identity = (key.as_ref().map(|key| key.interned_der64()), view.clone());
-    let mut mirrors = mirrors.lock().await;
-    if let Some(mirror) = mirrors
+    let mut map = mirrors.lock().await;
+    if let Some(mirror) = map
         .get(&identity)
         .and_then(Weak::upgrade)
         .filter(|m| m.is_running())
     {
         return Ok(mirror);
     }
-    let mirror = IndexMirror::spawn(main, key, view, datadir).await?;
-    mirrors.retain(|_, m| m.strong_count() > 0);
-    mirrors.insert(identity, Arc::downgrade(&mirror));
+    let mirror = IndexMirror::spawn(main, key, view, datadir, binary_identity()).await?;
+    map.retain(|_, m| m.strong_count() > 0);
+    map.insert(identity, Arc::downgrade(&mirror));
     Ok(mirror)
 }
 
@@ -238,6 +345,7 @@ mod tests {
     use imbl_value::json;
 
     use super::*;
+    use crate::registry::db::{DbCursor, subscription_start};
     use crate::rpc_continuations::Guid;
 
     fn key() -> AnyVerifyingKey {
@@ -478,7 +586,8 @@ mod tests {
                 .unwrap();
             assert!(canonical.is_running());
 
-            let stale = IndexMirror::spawn(&main, None, view, Path::new("")).await;
+            let stale =
+                IndexMirror::spawn(&main, None, view, Path::new(""), binary_identity()).await;
             assert!(matches!(stale, Err(error) if error.kind == ErrorKind::Cancelled));
             let snapshot = main.peek().await;
             let view = IndexView::localized(
@@ -502,6 +611,215 @@ mod tests {
                 json!(expected)
             );
         }
+    }
+
+    /// A registry database whose log was last compacted at `revision`.
+    async fn compacted_at(
+        path: &Path,
+        revision: u64,
+        root: &Value,
+    ) -> TypedPatchDb<RegistryDatabase> {
+        let mut file = Vec::new();
+        serde_cbor::into_writer(&revision, &mut file).unwrap();
+        serde_cbor::into_writer(root, &mut file).unwrap();
+        tokio::fs::write(path, file).await.unwrap();
+        TypedPatchDb::load_unchecked(PatchDb::open(path).await.unwrap())
+    }
+
+    async fn reopen(path: &Path) -> TypedPatchDb<RegistryDatabase> {
+        TypedPatchDb::load_unchecked(PatchDb::open(path).await.unwrap())
+    }
+
+    async fn view(main: &TypedPatchDb<RegistryDatabase>, binary: &str) -> Arc<IndexMirror> {
+        IndexMirror::spawn(main, None, IndexView::default(), Path::new(""), binary)
+            .await
+            .unwrap()
+    }
+
+    /// A subscriber's cursor and the value it holds there.
+    struct Saved {
+        ptr: JsonPointer,
+        cursor: DbCursor,
+        value: Value,
+    }
+
+    async fn save(mirror: &IndexMirror, ptr: &JsonPointer) -> Saved {
+        let (start, _) = subscription_start(mirror, ptr.clone(), None).await;
+        Saved {
+            ptr: ptr.clone(),
+            cursor: DbCursor {
+                epoch: start.epoch,
+                id: start.id,
+            },
+            value: start.value.unwrap(),
+        }
+    }
+
+    /// Whether the cursor resumed, after checking it reaches what a fresh dump holds. A cursor
+    /// inside an array a replayed revision shifted gets a dump.
+    async fn resumes(mirror: &IndexMirror, saved: &Saved) -> bool {
+        let (start, _) = subscription_start(mirror, saved.ptr.clone(), Some(&saved.cursor)).await;
+        let fresh = mirror.db.dump(&saved.ptr).await;
+        assert_eq!(start.id, fresh.id);
+        let Some(revisions) = start.revisions else {
+            assert_eq!(start.value.as_ref(), Some(&fresh.value));
+            return false;
+        };
+        assert_eq!(start.epoch, saved.cursor.epoch);
+        let mut value = saved.value.clone();
+        for revision in revisions {
+            let revision: patch_db::Revision = from_value(revision).unwrap();
+            patch_db::json_patch::patch(&mut value, &revision.patch).unwrap();
+        }
+        assert_eq!(value, fresh.value, "{}", saved.ptr);
+        true
+    }
+
+    #[tokio::test]
+    async fn a_localized_view_resumes_from_its_first_valid_state() {
+        let datadir = tempfile::tempdir().unwrap();
+        let path = datadir.path().join("registry.db");
+        let main = reopen(&path).await;
+        assert_eq!(main.window().await, (0, 0));
+        main.put(&ROOT, &RegistryDatabase::init()).await.unwrap();
+        let ptr = "/index/description".parse::<JsonPointer>().unwrap();
+        main.put(&ptr, &json!({ "en_US": "First" })).await.unwrap();
+
+        let snapshot = main.peek().await;
+        let localized = IndexView::localized(
+            &snapshot,
+            &IndexLocales::of(snapshot.as_index()).unwrap(),
+            None,
+            WireCompatibility::default(),
+            "en_US",
+        )
+        .unwrap();
+        let first = IndexMirror::spawn(&main, None, localized.clone(), datadir.path(), "a")
+            .await
+            .unwrap();
+        let saved = save(&first, &"/index".parse().unwrap()).await;
+        assert_eq!(saved.value["description"], json!("First"));
+        drop(first);
+        main.put(&ptr, &json!({ "en_US": "Second" })).await.unwrap();
+        drop(main);
+
+        let main = reopen(&path).await;
+        let restarted = IndexMirror::spawn(&main, None, localized, datadir.path(), "a")
+            .await
+            .unwrap();
+        assert!(resumes(&restarted, &saved).await);
+        assert_eq!(restarted.db.dump(&ptr).await.value, json!("Second"));
+    }
+
+    #[tokio::test]
+    async fn a_view_selected_by_reader_grants_starts_with_a_snapshot() {
+        let datadir = tempfile::tempdir().unwrap();
+        let main = reopen(&datadir.path().join("registry.db")).await;
+        let admin = Guid::new();
+        main.put(&ROOT, &root(false, &admin, &[&admin]))
+            .await
+            .unwrap();
+        let index: JsonPointer = "/index".parse().unwrap();
+        let first =
+            IndexMirror::spawn(&main, Some(key()), IndexView::default(), Path::new(""), "a")
+                .await
+                .unwrap();
+        let saved = save(&first, &index).await;
+        drop(first);
+        main.put(&"/index/name".parse::<JsonPointer>().unwrap(), &"renamed")
+            .await
+            .unwrap();
+        let rebuilt =
+            IndexMirror::spawn(&main, Some(key()), IndexView::default(), Path::new(""), "a")
+                .await
+                .unwrap();
+        assert!(!resumes(&rebuilt, &saved).await);
+        let live = save(&rebuilt, &index).await;
+        main.put(&"/index/name".parse::<JsonPointer>().unwrap(), &"again")
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while rebuilt.db.sequence().await < main.sequence().await {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(resumes(&rebuilt, &live).await);
+    }
+
+    #[tokio::test]
+    async fn views_resume_cursors_from_the_last_compaction_across_restarts() {
+        let datadir = tempfile::tempdir().unwrap();
+        let path = datadir.path().join("registry.db");
+        let reader = Guid::new();
+        let categories: JsonPointer = "/index/package/packages/public/categories".parse().unwrap();
+        let removed = categories.clone().join_end_idx(2);
+        let index: JsonPointer = "/index".parse().unwrap();
+        let mut initial = root(false, &reader, &[]);
+        initial["index"]["package"]["packages"]["public"]["categories"] =
+            json!(["first", "second", "third"]);
+        let main = compacted_at(&path, 4090, &initial).await;
+
+        let first = view(&main, "a").await;
+        let at_base = [save(&first, &index).await, save(&first, &removed).await];
+        assert_eq!(at_base[0].cursor.id, 4090);
+        assert_eq!(at_base[1].value, json!("third"));
+        main.put(&categories, &["first", "second"]).await.unwrap();
+        let mid = save(&first, &index).await;
+        drop(first);
+
+        main.put(&categories, &["first"]).await.unwrap();
+        let rebuilt = view(&main, "a").await;
+        for saved in at_base.iter().chain([&mid]) {
+            assert_eq!(
+                resumes(&rebuilt, saved).await,
+                saved.ptr == index,
+                "{}",
+                saved.ptr
+            );
+        }
+        drop((rebuilt, main));
+
+        for _ in 0..2 {
+            let main = reopen(&path).await;
+            let restarted = view(&main, "a").await;
+            for saved in at_base.iter().chain([&mid]) {
+                assert_eq!(
+                    resumes(&restarted, saved).await,
+                    saved.ptr == index,
+                    "{}",
+                    saved.ptr
+                );
+            }
+            assert!(!resumes(&*view(&main, "b").await, &mid).await);
+        }
+
+        let main = reopen(&path).await;
+        for n in 0..4 {
+            main.put(&"/index/name".parse::<JsonPointer>().unwrap(), &n)
+                .await
+                .unwrap();
+        }
+        assert_eq!(main.sequence().await, 4096);
+        let at_compaction = save(&*view(&main, "a").await, &index).await;
+        assert_eq!(at_compaction.cursor.id, 4096);
+        main.put(&"/index/name".parse::<JsonPointer>().unwrap(), &"after")
+            .await
+            .unwrap();
+        drop(main);
+        let main = reopen(&path).await;
+        assert_eq!(main.window().await.0, 4096);
+        let restarted = view(&main, "a").await;
+        assert!(resumes(&restarted, &at_compaction).await);
+        assert!(!resumes(&restarted, &at_base[0]).await);
+        drop((restarted, main));
+
+        let mut file = tokio::fs::read(&path).await.unwrap();
+        file.extend([0xa1, 0x61]);
+        tokio::fs::write(&path, file).await.unwrap();
+        let main = reopen(&path).await;
+        assert!(!resumes(&*view(&main, "a").await, &at_compaction).await);
     }
 
     #[tokio::test]

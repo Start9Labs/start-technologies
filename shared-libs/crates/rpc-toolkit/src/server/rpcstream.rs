@@ -165,6 +165,14 @@ impl<Item, Final> RpcStream<Item, Final> {
         self.send_serialized(serialize(value.borrow()))
     }
 
+    /// Sends an event already in the wire form of `Item`, keeping the shared JSON it carries.
+    pub fn send_value(
+        &self,
+        value: Value,
+    ) -> impl Future<Output = Result<(), RpcError>> + Send + '_ {
+        self.send_serialized(Ok(value))
+    }
+
     async fn send_serialized(&self, value: Result<Value, RpcError>) -> Result<(), RpcError> {
         self.events
             .send(value?)

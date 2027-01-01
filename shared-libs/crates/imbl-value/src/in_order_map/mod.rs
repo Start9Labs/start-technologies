@@ -4,12 +4,14 @@ use std::fmt::{Debug, Formatter};
 use std::hash::{Hash, Hasher};
 use std::iter::Sum;
 use std::ops::{Add, Deref, Index, IndexMut};
+use std::sync::{Arc, OnceLock};
 
 pub mod my_visitor;
 use imbl::shared_ptr::DefaultSharedPtr;
 use imbl::Vector;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::value::RawValue;
 
 #[macro_export]
 macro_rules! inOMap {
@@ -39,6 +41,30 @@ where
     V: Clone,
 {
     value: Vector<(K, V)>,
+    /// Compact JSON of this map, shared with clones until either is mutated.
+    json: JsonCache,
+}
+
+/// One slot for every unmutated clone, filled at most once; `&mut` access to a map detaches it.
+#[derive(Clone, Default)]
+pub(crate) struct JsonCache(Arc<OnceLock<Arc<RawValue>>>);
+
+impl JsonCache {
+    pub(crate) fn get(&self) -> Option<&Arc<RawValue>> {
+        self.0.get()
+    }
+
+    /// Concurrent callers wait for the first to finish.
+    pub(crate) fn get_or_init(&self, init: impl FnOnce() -> Arc<RawValue>) -> &Arc<RawValue> {
+        self.0.get_or_init(init)
+    }
+
+    fn detach(&mut self) {
+        match Arc::get_mut(&mut self.0) {
+            Some(slot) => drop(slot.take()),
+            None => *self = Self::default(),
+        }
+    }
 }
 
 impl<K, V> From<Vector<(K, V)>> for InOMap<K, V>
@@ -47,7 +73,10 @@ where
     V: Clone,
 {
     fn from(value: Vector<(K, V)>) -> Self {
-        Self { value }
+        Self {
+            value,
+            json: JsonCache::default(),
+        }
     }
 }
 
@@ -167,9 +196,7 @@ where
     #[inline]
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            value: Default::default(),
-        }
+        Self::from(Vector::new())
     }
     #[inline]
     #[must_use]
@@ -187,8 +214,17 @@ where
     K: Eq + Clone,
     V: Clone,
 {
+    pub(crate) fn json(&self) -> &JsonCache {
+        &self.json
+    }
+
     pub fn ptr_eq(&self, other: &Self) -> bool {
         self.value.ptr_eq(&other.value)
+    }
+
+    fn entries_mut(&mut self) -> &mut Vector<(K, V)> {
+        self.json.detach();
+        &mut self.value
     }
 }
 
@@ -215,7 +251,7 @@ where
     }
 
     pub fn clear(&mut self) {
-        self.value.clear();
+        self.entries_mut().clear();
     }
 }
 
@@ -308,7 +344,7 @@ where
     #[inline]
     #[must_use]
     pub fn iter_mut(&mut self) -> imbl::vector::IterMut<'_, (K, V), DefaultSharedPtr> {
-        self.value.iter_mut()
+        self.entries_mut().iter_mut()
     }
 
     /// Get a mutable reference to the value for a key from a hash
@@ -337,7 +373,7 @@ where
         BK: Eq + ?Sized,
         K: Borrow<BK> + PartialEq<BK>,
     {
-        self.value
+        self.entries_mut()
             .iter_mut()
             .find(|(k, _)| k == key.borrow())
             .map(|(_, v)| v)
@@ -372,8 +408,8 @@ where
             .enumerate()
             .find(|(_, (k, _))| k == &key)
             .map(|(index, _)| index)
-            .map(|x| self.value.remove(x));
-        self.value.push_back((key, v));
+            .map(|x| self.entries_mut().remove(x));
+        self.entries_mut().push_back((key, v));
         previous.map(|(_, v)| v)
     }
 
@@ -408,7 +444,7 @@ where
             .enumerate()
             .find(|x| &x.1 .0 == &*k)
             .map(|x| x.0)
-            .map(|x| self.value.remove(x))
+            .map(|x| self.entries_mut().remove(x))
             .map(|x| x.1)
     }
 
@@ -439,7 +475,7 @@ where
             .enumerate()
             .find(|x| &x.1 .0 == &*k)
             .map(|x| x.0)
-            .map(|x| self.value.remove(x))
+            .map(|x| self.entries_mut().remove(x))
     }
 
     /// Get the [`Entry`][Entry] for a key in the map for in-place manipulation.
@@ -449,6 +485,7 @@ where
     /// [Entry]: enum.Entry.html
     #[must_use]
     pub fn entry(&mut self, key: K) -> Entry<'_, K, V> {
+        self.json.detach();
         let found_index = self
             .value
             .iter()
@@ -626,7 +663,7 @@ where
     where
         F: FnMut(&K, &V) -> bool,
     {
-        self.value.retain(|(k, v)| f(k, v));
+        self.entries_mut().retain(|(k, v)| f(k, v));
     }
 
     /// Remove a key/value pair from a map, if it exists, and return
@@ -1477,6 +1514,7 @@ where
     fn default() -> Self {
         Self {
             value: Default::default(),
+            json: JsonCache::default(),
         }
     }
 }

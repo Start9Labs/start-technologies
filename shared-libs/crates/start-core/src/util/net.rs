@@ -52,6 +52,15 @@ pub struct WebSocket<S = AxumWebSocket> {
 }
 
 impl<S: rpc_toolkit::WebSocketTransport> WebSocket<S> {
+    /// Outgoing traffic postpones the next ping.
+    fn sent(&mut self) {
+        if self.ping_state.is_none() {
+            self.next_ping
+                .as_mut()
+                .reset(Instant::now() + PING_INTERVAL);
+        }
+    }
+
     pub fn new(ws: S) -> Self {
         Self {
             inner: ws,
@@ -205,11 +214,7 @@ impl<S: rpc_toolkit::WebSocketTransport> Sink<Message> for WebSocket<S> {
 
     fn start_send(self: Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
         let this = self.get_mut();
-        if this.ping_state.is_none() {
-            this.next_ping
-                .as_mut()
-                .reset(Instant::now() + PING_INTERVAL);
-        }
+        this.sent();
         this.inner.start_send_unpin(item)
     }
 
@@ -219,6 +224,13 @@ impl<S: rpc_toolkit::WebSocketTransport> Sink<Message> for WebSocket<S> {
 
     fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         self.get_mut().inner.poll_close_unpin(cx)
+    }
+}
+
+impl<S: rpc_toolkit::WebSocketTransport> rpc_toolkit::WebSocketTransport for WebSocket<S> {
+    fn start_send_text(&mut self, segments: Vec<bytes::Bytes>) -> Result<(), axum::Error> {
+        self.sent();
+        self.inner.start_send_text(segments)
     }
 }
 

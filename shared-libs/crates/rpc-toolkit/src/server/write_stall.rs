@@ -153,3 +153,12 @@ impl<S: Sink<Message, Error = axum::Error> + Unpin> Sink<Message> for WriteStall
             .poll_progress(cx, |inner, cx| inner.poll_close_unpin(cx), axum::Error::new)
     }
 }
+
+impl<S: super::WebSocketTransport> super::WebSocketTransport for WriteStallTimeout<S> {
+    fn start_send_text(&mut self, segments: Vec<axum::body::Bytes>) -> Result<(), axum::Error> {
+        if self.timed_out() {
+            return Err(axum::Error::new(stalled_write()));
+        }
+        self.inner.start_send_text(segments)
+    }
+}

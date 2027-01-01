@@ -36,6 +36,8 @@ struct FlushSocket {
     finished: bool,
 }
 
+impl rpc_toolkit::WebSocketTransport for FlushSocket {}
+
 impl Stream for FlushSocket {
     type Item = Result<Message, axum::Error>;
     fn poll_next(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
