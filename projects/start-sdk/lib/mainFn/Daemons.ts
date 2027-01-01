@@ -19,7 +19,7 @@ import * as CP from 'node:child_process'
 
 export { Daemon } from './Daemon'
 export { CommandController } from './CommandController'
-import { EXIT_SUCCESS, HealthDaemon } from './HealthDaemon'
+import { EXIT_SUCCESS, HealthDaemon, healthDisplay } from './HealthDaemon'
 import { Daemon } from './Daemon'
 import { CommandController } from './CommandController'
 import { Oneshot } from './Oneshot'
@@ -951,6 +951,9 @@ type RunningEntry<M extends T.SDKManifest> = {
  * Implements {@link T.DaemonBuildable}: `build()` performs the first
  * reconcile and wires up the re-run trigger; `term()` shuts everything
  * down in dependent-first order.
+ *
+ * Stopped instances must not restore cleared health or overwrite replacement health.
+ * Reconciliation admits no new entries after teardown begins.
  */
 export class DaemonsReconciler<M extends T.SDKManifest>
   implements T.DaemonBuildable
@@ -959,7 +962,7 @@ export class DaemonsReconciler<M extends T.SDKManifest>
   private inFlight: Promise<void> | null = null
   private pendingRerun = false
   private sharedVolumesRevision = 0
-  private isTerminating = false
+  private readonly termination = new AbortController()
   private termPromise: Promise<void> | null = null
   private detached = false
 
@@ -995,7 +998,7 @@ export class DaemonsReconciler<M extends T.SDKManifest>
 
   /** Trigger an out-of-band reconcile. Internal — exposed for testing. */
   scheduleRerun(): void {
-    if (this.isTerminating) return
+    if (this.termination.signal.aborted) return
     if (this.inFlight) {
       this.pendingRerun = true
       return
@@ -1029,10 +1032,7 @@ export class DaemonsReconciler<M extends T.SDKManifest>
   }
 
   private runReconcile(): Promise<void> {
-    if (this.isTerminating) return Promise.resolve()
-    // Tracking the in-flight promise (rather than a boolean) lets term()
-    // await its completion before mutating `running` — eliminating the
-    // race between teardown and a concurrent reconcile.
+    if (this.termination.signal.aborted) return Promise.resolve()
     const p = (async () => {
       try {
         const recorded = await this.fn({ effects: this.builderEffects() })
@@ -1045,7 +1045,7 @@ export class DaemonsReconciler<M extends T.SDKManifest>
     this.inFlight = p
     p.finally(() => {
       if (this.inFlight === p) this.inFlight = null
-      if (this.pendingRerun && !this.isTerminating) {
+      if (this.pendingRerun && !this.termination.signal.aborted) {
         this.pendingRerun = false
         this.runReconcile().catch(e => logErrorOnce(asError(e)))
       }
@@ -1145,9 +1145,11 @@ export class DaemonsReconciler<M extends T.SDKManifest>
       }
     }
 
-    await this.stopEntries(toStop)
+    const stoppedDaemons = await this.stopEntries(toStop)
+    await this.retireHealth(stoppedDaemons, desiredById)
 
     for (const entry of entries) {
+      if (this.termination.signal.aborted) return
       if (this.running.has(entry.id)) continue
       try {
         await this.startEntry(
@@ -1161,8 +1163,49 @@ export class DaemonsReconciler<M extends T.SDKManifest>
     }
   }
 
-  private async stopEntries(ids: Set<string>): Promise<void> {
-    if (ids.size === 0) return
+  private async retireHealth(
+    stoppedDaemons: ReadonlyArray<HealthDaemon<M>>,
+    desiredById: ReadonlyMap<string, DaemonEntry<M>>,
+  ): Promise<void> {
+    const signal = this.termination.signal
+    if (signal.aborted || stoppedDaemons.length === 0) return
+
+    let onTerminating!: () => void
+    const terminated = new Promise<void>(resolve => {
+      onTerminating = resolve
+      signal.addEventListener('abort', onTerminating, { once: true })
+    })
+    try {
+      await Promise.race([
+        Promise.all(stoppedDaemons.map(hd => hd.waitForHealthWrites())),
+        terminated,
+      ])
+    } finally {
+      signal.removeEventListener('abort', onTerminating)
+    }
+    if (signal.aborted) return
+
+    const ids = stoppedDaemons
+      .filter(daemon => {
+        if (!daemon.mayHaveReportedHealth) return false
+        const desired = desiredById.get(daemon.id)
+        return (
+          !desired ||
+          desired.kind === 'oneshot' ||
+          !healthDisplay(desired.ready)
+        )
+      })
+      .map(daemon => daemon.id)
+    if (!ids.length) return
+    try {
+      // Service restart must not overtake an in-flight clear.
+      await this.rootEffects.clearHealth({ ids })
+    } catch (e) {
+      logErrorOnce(asError(e))
+    }
+  }
+
+  private async stopEntries(ids: Set<string>): Promise<HealthDaemon<M>[]> {
     const order: string[] = []
     const visited = new Set<string>()
     const visit = (id: string) => {
@@ -1174,6 +1217,7 @@ export class DaemonsReconciler<M extends T.SDKManifest>
       order.push(id)
     }
     for (const id of ids) visit(id)
+    const stoppedDaemons: HealthDaemon<M>[] = []
     for (const id of order) {
       const cur = this.running.get(id)
       if (!cur) continue
@@ -1183,8 +1227,7 @@ export class DaemonsReconciler<M extends T.SDKManifest>
         logErrorOnce(asError(e))
       }
       if (cur.subcontainer) {
-        // destroy() is idempotent and defers until the last hold release
-        // — safe even if other still-running daemons share this subcontainer.
+        // Destruction waits for the last subcontainer hold.
         try {
           await cur.subcontainer.destroy()
         } catch (e) {
@@ -1192,7 +1235,9 @@ export class DaemonsReconciler<M extends T.SDKManifest>
         }
       }
       this.running.delete(id)
+      stoppedDaemons.push(cur.healthDaemon)
     }
+    return stoppedDaemons
   }
 
   private async startEntry(
@@ -1249,12 +1294,8 @@ export class DaemonsReconciler<M extends T.SDKManifest>
 
   private async term(): Promise<void> {
     if (this.termPromise) return this.termPromise
-    this.isTerminating = true
+    this.termination.abort()
     this.termPromise = (async () => {
-      // Drain any in-flight reconcile before stopping. The reconcile
-      // catches its own errors, so awaiting it never throws; the await
-      // just synchronises so we don't race against startEntry/stopEntries
-      // mutations to `running`.
       if (this.inFlight) {
         await this.inFlight.catch(() => {})
       }

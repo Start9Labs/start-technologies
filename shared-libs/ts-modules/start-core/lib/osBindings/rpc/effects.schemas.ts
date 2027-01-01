@@ -947,6 +947,27 @@ export const ClearActionsParams: z.ZodObject<{
 }> = /* @__PURE__ */ object({ except: z.array(ActionId) }).meta({
   id: 'ClearActionsParams',
 })
+
+/**
+ * Health check results to remove from the calling package.
+ */
+export const ClearHealth: z.ZodObject<{
+  /**
+   * Health check IDs whose results are removed. IDs without a result are ignored.
+   */
+  ids: z.ZodArray<typeof HealthCheckId>
+}> = /* @__PURE__ */ object({
+  /**
+   * Health check IDs whose results are removed. IDs without a result are ignored.
+   */
+  ids: z.array(HealthCheckId).meta({
+    description:
+      'Health check IDs whose results are removed. IDs without a result are ignored.',
+  }),
+}).meta({
+  id: 'ClearHealth',
+  description: 'Health check results to remove from the calling package.',
+})
 export const ClearServiceInterfacesParams: z.ZodObject<{
   except: z.ZodArray<typeof ServiceInterfaceId>
 }> = /* @__PURE__ */ object({ except: z.array(ServiceInterfaceId) }).meta({
@@ -3239,6 +3260,12 @@ export const Api = {
     },
     'clear-callbacks': {
       _PARAMS: /* @__PURE__ */ ClearCallbacksParams,
+      _RETURN: /* @__PURE__ */ z.null(),
+      _ITEM: /* @__PURE__ */ z.never(),
+      _FINAL: /* @__PURE__ */ z.null(),
+    },
+    'clear-health': {
+      _PARAMS: /* @__PURE__ */ ClearHealth,
       _RETURN: /* @__PURE__ */ z.null(),
       _ITEM: /* @__PURE__ */ z.never(),
       _FINAL: /* @__PURE__ */ z.null(),

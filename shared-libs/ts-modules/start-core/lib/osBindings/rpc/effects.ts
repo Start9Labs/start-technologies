@@ -249,6 +249,11 @@ export type CheckDependenciesParamInput = z.input<
   typeof schemas.CheckDependenciesParam
 >
 export type ClearActionsParamsInput = z.input<typeof schemas.ClearActionsParams>
+
+/**
+ * Health check results to remove from the calling package.
+ */
+export type ClearHealthInput = z.input<typeof schemas.ClearHealth>
 export type ClearServiceInterfacesParamsInput = z.input<
   typeof schemas.ClearServiceInterfacesParams
 >
