@@ -17,7 +17,7 @@ use uciedit::{Arena, TypedSection};
 
 use crate::prelude::*;
 use crate::utils::DeserializeStdin;
-use crate::CtrlContext;
+use crate::{init_script_status, run_init_script, CtrlContext};
 
 pub const STATE_DIR: &str = "/etc/startwrt";
 
@@ -963,23 +963,6 @@ async fn reload_services(report: &AdoptReport) -> Result<(), Error> {
     }
     if report.reload.uhttpd {
         wait_for_port_80().await?;
-    }
-    Ok(())
-}
-
-async fn init_script_status(init: &Path, arg: &str) -> Result<std::process::ExitStatus, Error> {
-    crate::run_quiet_async(tokio::process::Command::new(init).arg(arg))
-        .await
-        .with_ctx(|_| (ErrorKind::Network, format!("{} {arg}", init.display())))
-}
-
-async fn run_init_script(init: &Path, arg: &str) -> Result<(), Error> {
-    let status = init_script_status(init, arg).await?;
-    if !status.success() {
-        return Err(Error::new(
-            eyre!("{} {arg} failed: {status}", init.display()),
-            ErrorKind::Network,
-        ));
     }
     Ok(())
 }

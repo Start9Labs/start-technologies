@@ -26,7 +26,7 @@ Access your router's command line over SSH for advanced troubleshooting, package
 
 ## Connecting
 
-Once your key is added, connect from a terminal:
+Connect from a device on the Admin [Security Profile](security-profiles.md), including through an [Inbound VPN](inbound-vpn.md) on that profile:
 
 ```
 ssh root@router.lan

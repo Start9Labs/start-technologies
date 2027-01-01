@@ -117,13 +117,14 @@ async fn open_store(path: &Path, ca: CertStore) -> Result<TypedPatchDb<CertDatab
 }
 
 /// Opens the certificate store.
-pub async fn init(ctx: ServerContext) -> Result<RouterTlsHandler, Error> {
+pub async fn init(ctx: ServerContext, setup_mode: bool) -> Result<RouterTlsHandler, Error> {
     let dir = Path::new(CERT_DIR);
     tokio::fs::create_dir_all(dir).await?;
     tokio::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).await?;
     Ok(RouterTlsHandler {
         db: open_or_replace(&dir.join(CERT_DB), local_store()?).await?,
         ctx,
+        setup_mode,
         crypto_provider: Arc::new(rustls::crypto::ring::default_provider()),
     })
 }
@@ -138,6 +139,7 @@ fn http_alpn() -> Vec<Vec<u8>> {
 pub struct RouterTlsHandler {
     db: TypedPatchDb<CertDatabase>,
     ctx: ServerContext,
+    setup_mode: bool,
     crypto_provider: Arc<CryptoProvider>,
 }
 
@@ -151,6 +153,10 @@ where
         hello: &'a ClientHello<'a>,
         metadata: &'a <A as Accept>::Metadata,
     ) -> Option<TlsHandlerAction> {
+        let tcp = extract::<TcpMetadata, _>(metadata);
+        if !self.setup_mode && !crate::management_access::admits(&self.ctx, tcp).await {
+            return None;
+        }
         if captive::is_active() && !hello.server_name().is_none_or(captive::serves) {
             return None;
         }
@@ -164,7 +170,7 @@ where
             }
             _ => None,
         };
-        let dialed = extract::<TcpMetadata, _>(metadata).map(|tcp| tcp.local_addr.ip());
+        let dialed = tcp.map(|tcp| tcp.local_addr.ip());
         let name = served(hello.server_name(), ddns.as_ref(), dialed);
         let mut cfg = root_ca_config(
             &self.db,

@@ -628,4 +628,6 @@ export default {
   678: 'Al confirmar cambia la dirección LAN, por lo que esta conexión se perderá. Después, vuelva a conectarse a la red y abra la dirección de abajo.',
   679: 'El router no terminó de aplicar los cambios. Revíselos de nuevo y luego confirme.',
   680: 'No se detectó ninguna radio Wi-Fi',
+  681: 'La gestión exclusiva desde Admin todavía no está activa. Es posible que otros perfiles puedan abrir esta interfaz.',
+  682: 'Asigne un puerto Ethernet directamente a Admin o active la red Wi-Fi con una contraseña de Admin. Si solo hay Wi-Fi, el router espera a que termine el periodo de apagado.',
 } satisfies i18n

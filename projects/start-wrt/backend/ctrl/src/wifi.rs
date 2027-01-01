@@ -1295,6 +1295,7 @@ pub async fn set<C: CtrlContext>(
         )
         .await?;
         require_radio(has_radio(&cfgs))?;
+        let had_direct_admin = crate::admin_access::has_direct_admin(&cfgs)?;
         let lookup = profiles::Lookup::parse(ctx.clone(), &cfgs)?;
         let country_changed = find_relevant(&cfgs)?
             .iter()
@@ -1393,15 +1394,19 @@ pub async fn set<C: CtrlContext>(
             );
             return Err(err);
         }
-        let restart = set_config(&ctx, &mut cfgs, &wifi, &lookup).inspect_err(|err| {
-            crate::activity::log(
-                "wifi",
-                "updated",
-                false,
-                "Failed to update WiFi settings",
-                Some(&err.to_string()),
-            );
-        })?;
+        let restart = set_config(&ctx, &mut cfgs, &wifi, &lookup)
+            .and_then(|restart| {
+                crate::admin_access::check(had_direct_admin, &cfgs).map(|()| restart)
+            })
+            .inspect_err(|err| {
+                crate::activity::log(
+                    "wifi",
+                    "updated",
+                    false,
+                    "Failed to update WiFi settings",
+                    Some(&err.to_string()),
+                );
+            })?;
         if preview {
             return Ok(WifiSetResult { leaving_profile });
         }
@@ -1458,6 +1463,7 @@ pub async fn set<C: CtrlContext>(
                         }
                     }
                 }
+                crate::admin_access::settle(&ctx.uci_root(), ctx.effectful()).await;
                 match restart {
                     WifiRestart::Full => {
                         crate::activity::log(
@@ -1760,9 +1766,12 @@ pub(crate) fn windows_to_minutes(
 async fn read_blackout_windows(uci_root: impl AsRef<Path>) -> Result<Vec<String>, Error> {
     let bytes = uciedit::read_all(uci_root, &["startwrt"]).await?;
     let arena = Arena::new();
-    let cfgs = bytes.parse(&arena)?;
+    blackout_windows(&bytes.parse(&arena)?["startwrt"])
+}
+
+fn blackout_windows(config: &Config) -> Result<Vec<String>, Error> {
     let mut raw = Vec::new();
-    cfgs["startwrt"].try_each(|name, b: UciWifiBlackout| {
+    config.try_each(|name, b: UciWifiBlackout| {
         if name == Some("blackout") {
             raw = b.windows;
         }
@@ -1891,7 +1900,7 @@ pub async fn blackout_set<C: CtrlContext>(
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/cron").arg("restart"))
             .await
             .map_err(|e| Error::new(eyre!("restarting cron: {e}"), ErrorKind::Filesystem))?;
-        apply_blackout(ctx.uci_root()).await?;
+        blackout_apply(ctx).await?;
     }
 
     crate::activity::log(
@@ -1907,8 +1916,9 @@ pub async fn blackout_set<C: CtrlContext>(
 /// Cron's entry point at each window boundary.
 #[instrument(skip_all)]
 pub async fn blackout_apply<C: CtrlContext>(ctx: C) -> Result<(), Error> {
-    if ctx.effectful() {
-        apply_blackout(ctx.uci_root()).await?;
+    let uci_root = ctx.uci_root();
+    if ctx.effectful() && !apply_blackout(&uci_root).await? {
+        crate::admin_access::settle(&uci_root, true).await;
     }
     Ok(())
 }
@@ -2006,16 +2016,14 @@ pub(crate) async fn reload_wifi(
         apply_blackout_locked(uci_root.as_ref()).await?;
         return Ok(());
     }
-    run_wifi_reload(reload).await?;
+    run_wifi((reload == WifiReload::Reload).then_some("reload")).await?;
     apply_blackout_locked(uci_root.as_ref()).await?;
     Ok(())
 }
 
-async fn run_wifi_reload(reload: WifiReload) -> Result<(), Error> {
+async fn run_wifi(arg: Option<&str>) -> Result<(), Error> {
     let mut cmd = tokio::process::Command::new("wifi");
-    if reload == WifiReload::Reload {
-        cmd.arg("reload");
-    }
+    cmd.args(arg);
     let status = crate::run_quiet_async(&mut cmd)
         .await
         .map_err(|e| Error::new(eyre!("wifi: {e}"), ErrorKind::Network))?;
@@ -2031,11 +2039,11 @@ async fn run_wifi_reload(reload: WifiReload) -> Result<(), Error> {
 /// Applies config to live netifd without forcing radios up.
 pub(crate) async fn reload_wifi_if_netifd_ready() -> Result<(), Error> {
     let _lock = lock_radios().await?;
-    if query_wireless_status()
+    if query_wireless_status::<RadioStatus>()
         .await?
         .is_some_and(|radios| !radios.is_empty())
     {
-        run_wifi_reload(WifiReload::Reload).await?;
+        run_wifi(Some("reload")).await?;
     }
     Ok(())
 }
@@ -2073,8 +2081,14 @@ async fn wait_for_radio_setup() {
 }
 
 async fn inside_window(uci_root: &Path) -> Result<bool, Error> {
-    let windows = parse_windows(&read_blackout_windows(uci_root).await?);
-    let (day, minute) = crate::profiles::chrono_now().await;
+    let now = crate::profiles::chrono_now().await;
+    let bytes = uciedit::read_all(uci_root, &["startwrt"]).await?;
+    let arena = Arena::new();
+    blackout_at(&bytes.parse(&arena)?["startwrt"], now)
+}
+
+pub(crate) fn blackout_at(config: &Config, (day, minute): (usize, u32)) -> Result<bool, Error> {
+    let windows = parse_windows(&blackout_windows(config)?);
     Ok(windows_contain_now(&windows, day, minute))
 }
 
@@ -2093,14 +2107,12 @@ async fn apply_blackout_locked(uci_root: &Path) -> Result<bool, Error> {
     } else {
         read_enabled_radios(uci_root).await?
     };
-    let action = match settled_wireless_status().await {
+    let action = match settled_radios(|radio: &RadioStatus| radio.pending).await {
         Some(radios) => radio_action(&radios, inside, &enabled),
         None => inside.then_some("down"),
     };
     if let Some(action) = action {
-        crate::run_quiet_async(tokio::process::Command::new("wifi").arg(action))
-            .await
-            .map_err(|e| Error::new(eyre!("wifi {action}: {e}"), ErrorKind::Network))?;
+        run_wifi(Some(action)).await?;
     }
     Ok(inside)
 }
@@ -2138,6 +2150,31 @@ impl RadioStatus {
     }
 }
 
+#[derive(Deserialize)]
+pub(crate) struct RadioInterfaces {
+    #[serde(flatten)]
+    status: RadioStatus,
+    #[serde(default)]
+    interfaces: Vec<serde_json::Value>,
+}
+
+impl RadioInterfaces {
+    pub(crate) fn active(&self) -> impl Iterator<Item = &serde_json::Value> {
+        self.interfaces.iter().filter(|interface| {
+            self.status.enabled()
+                && self.status.up
+                && !self.status.pending
+                && interface["ifname"]
+                    .as_str()
+                    .is_some_and(|name| !name.is_empty())
+        })
+    }
+}
+
+pub(crate) async fn settled_radio_interfaces() -> Option<BTreeMap<String, RadioInterfaces>> {
+    settled_radios(|radio: &RadioInterfaces| radio.status.pending).await
+}
+
 /// A disabled radio reports `up` while broadcasting nothing.
 fn any_radio_on(radios: &BTreeMap<String, RadioStatus>) -> bool {
     radios.values().any(|r| r.enabled() && (r.up || r.pending))
@@ -2150,7 +2187,10 @@ struct RadioStatusConfig {
 }
 
 /// `None` before netifd registers its wireless object.
-async fn query_wireless_status() -> Result<Option<BTreeMap<String, RadioStatus>>, Error> {
+async fn query_wireless_status<T>() -> Result<Option<BTreeMap<String, T>>, Error>
+where
+    T: serde::de::DeserializeOwned,
+{
     const UBUS_STATUS_NOT_FOUND: i32 = 4;
 
     let out = tokio::process::Command::new("ubus")
@@ -2175,15 +2215,17 @@ async fn wireless_status() -> Option<BTreeMap<String, RadioStatus>> {
 }
 
 /// Waits up to 5 s for every radio to finish setup or teardown.
-async fn settled_wireless_status() -> Option<BTreeMap<String, RadioStatus>> {
+async fn settled_radios<T: serde::de::DeserializeOwned>(
+    is_pending: impl Fn(&T) -> bool,
+) -> Option<BTreeMap<String, T>> {
     for _ in 0..20 {
-        let radios = wireless_status().await?;
-        if !radios.values().any(|r| r.pending) {
+        let radios = query_wireless_status().await.ok().flatten()?;
+        if !radios.values().any(&is_pending) {
             return Some(radios);
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
-    wireless_status().await
+    query_wireless_status().await.ok().flatten()
 }
 
 /// Enablement comes from UCI; blackout saves can leave netifd's config stale.

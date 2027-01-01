@@ -62,7 +62,7 @@ Other brands ask for the same three things on their VLAN pages: which VLANs a po
 
 ## The Router Side
 
-1. Navigate to `Points of Entry > Ethernet` and choose **Delegate** for the port the switch will use. Read the confirmation and choose **Delegate** again. Nothing is connected to the port yet, so this changes nothing for your devices.
+1. Navigate to `Points of Entry > Ethernet` and choose **Delegate** for the port the switch will use. Read the confirmation and choose **Delegate** again. Nothing is connected to the port yet, so this changes nothing for your devices. StartWRT refuses if the port is the last way into Admin: first assign another router port to Admin or add an Admin [Wi-Fi password](wifi.md).
 
 1. StartWRT lists each profile's VLAN ID, and the port now shows **Managed switch**. Its **VLAN IDs** button shows the list again. Admin is normally VLAN 1. These numbers go into your plan in the next section.
 
@@ -183,7 +183,7 @@ Everything a profile allows applies to the device as usual: its Internet access,
 
 ## Making Changes Later
 
-- **Reaching the switch's settings page.** Plug a computer into an Admin port. From a computer on another profile, you can instead forward the page through the router over [SSH](ssh.md), with no cable to move: run `ssh -N -L 8080:192.168.0.250:80 root@<router address>` with your switch's address, and open `http://localhost:8080` while it runs. The SSH key you add for this gives full control of the router, so add one only from a computer you would trust with the router itself.
+- **Reaching the switch's settings page.** Open it from a device on the Admin profile, such as a computer plugged into an Admin port.
 
 - **Adding a profile.** Create it in StartWRT first; the router adds it to the managed-switch port by itself. Then add its VLAN on the switch: tagged on the uplink, untagged on the ports that should carry it, with their PVID changed to match. Until you do, devices on those ports keep their old profile, and the new profile has no port on the switch.
 

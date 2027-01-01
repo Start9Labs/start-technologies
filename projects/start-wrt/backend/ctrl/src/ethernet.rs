@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
 use std::time::Duration;
 
 use rpc_toolkit::{from_fn_async_local, HandlerExt, ParentHandler};
@@ -201,8 +202,12 @@ pub async fn remove_usb_port<C: CtrlContext>(
             if ctx.effectful() {
                 // netifd would give a later port of the same name this one's VLAN.
                 // A dropped request leaves the reload running.
-                if let Err(e) = tokio::spawn(reload_bridge_ports()).await {
-                    tracing::warn!("Network reload after removing {} failed: {e}", req.port);
+                match tokio::spawn(reload_bridge_ports()).await {
+                    Ok(Ok(())) => (),
+                    Ok(Err(e)) => {
+                        tracing::warn!("Network reload after removing {} failed: {e}", req.port)
+                    }
+                    Err(e) => tracing::warn!("Network reload task failed: {e}"),
                 }
             }
         }
@@ -224,7 +229,7 @@ pub async fn get<C: CtrlContext>(ctx: C) -> Result<Ethernet, Error> {
     get_config(ctx, &cfgs)
 }
 
-fn lan_bridge_vlans(cfgs: &Configs) -> Result<Vec<NetworkBridgeVlan>, Error> {
+pub(crate) fn lan_bridge_vlans(cfgs: &Configs) -> Result<Vec<NetworkBridgeVlan>, Error> {
     let bridge = find_lan_bridge(cfgs)?
         .map(|bridge| bridge.name)
         .unwrap_or_else(|| DEFAULT_LAN_BRIDGE.into());
@@ -407,8 +412,8 @@ pub async fn set<C: CtrlContext>(
     let mut retries = 4;
     loop {
         let arena = Arena::new();
-        let mut cfgs =
-            parse_all(ctx.uci_root(), &arena, &["network", "startwrt", "firewall"]).await?;
+        let mut cfgs = parse_all(ctx.uci_root(), &arena, crate::admin_access::CONFIGS).await?;
+        let had_direct_admin = crate::admin_access::has_direct_admin(&cfgs)?;
         let lookup = profiles::Lookup::parse(ctx.clone(), &cfgs)?;
         let ethernet = Ethernet::<ProfileId> {
             wan_ipv6: ethernet.wan_ipv6,
@@ -430,7 +435,9 @@ pub async fn set<C: CtrlContext>(
                 })
                 .collect::<Result<_, Error>>()?,
         };
-        if let Err(err) = set_config(&ctx, &mut cfgs, &ethernet, &lookup) {
+        if let Err(err) = set_config(&ctx, &mut cfgs, &ethernet, &lookup)
+            .and_then(|()| crate::admin_access::check(had_direct_admin, &cfgs))
+        {
             crate::activity::log(
                 "ethernet",
                 "updated",
@@ -486,10 +493,19 @@ pub async fn set<C: CtrlContext>(
                     // membership briefly disappears and packets between
                     // WiFi clients and br-lan are dropped — including
                     // this RPC's response if we blocked here.
+                    let uci_root = ctx.uci_root();
                     tokio::spawn(async move {
-                        reload_bridge_ports().await;
+                        let applied = reload_bridge_ports().await;
                         bounce_changed_ports(&old_ports, &ethernet).await;
+                        match applied {
+                            Ok(()) => crate::admin_access::settle(&uci_root, true).await,
+                            Err(e) => {
+                                tracing::error!("Applying Ethernet port assignments failed: {e}")
+                            }
+                        }
                     });
+                } else {
+                    crate::admin_access::settle(&ctx.uci_root(), false).await;
                 }
                 return Ok(EthernetSetResult::default());
             }
@@ -497,8 +513,7 @@ pub async fn set<C: CtrlContext>(
     }
 }
 
-/// Applies rewritten LAN bridge ports and VLANs.
-async fn reload_bridge_ports() {
+async fn reload_bridge_ports() -> Result<(), Error> {
     // `network reload` is sufficient and correct: netifd
     // reprograms an existing bridge member's VLAN/PVID live
     // via RTM_SETLINK/RTM_DELLINK netlink (no teardown, no
@@ -529,16 +544,10 @@ async fn reload_bridge_ports() {
     // it can't re-trigger the lockout above; WiFi clients
     // just briefly reassociate.  Run sequentially so it
     // doesn't race the network reload.
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/network").arg("reload"))
-            .await;
-    let _ =
-        crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("reload"))
-            .await;
-    if let Err(e) = crate::wifi::reload_wifi("/etc/config", crate::wifi::WifiReload::Restart).await
-    {
-        tracing::warn!("WiFi restart failed: {e}");
-    }
+    let network = crate::run_init_script(Path::new("/etc/init.d/network"), "reload").await;
+    let firewall = crate::run_init_script(Path::new("/etc/init.d/firewall"), "reload").await;
+    let wifi = crate::wifi::reload_wifi("/etc/config", crate::wifi::WifiReload::Restart).await;
+    network.and(firewall).and(wifi)
 }
 
 /// Bounce (link down/up) any ports whose VLAN assignment changed, so that
@@ -1036,6 +1045,24 @@ config bridge-vlan
         fn effectful(&self) -> bool {
             false
         }
+    }
+
+    /// Lets the Admin profile lose its last port.
+    fn add_admin_password(dir: &std::path::Path) {
+        std::fs::write(
+            dir.join("wireless"),
+            "\
+config wifi-device 'radio0'
+\toption band '2g'
+
+config wifi-iface 'default_radio0'
+\toption device 'radio0'
+\toption network 'lan'
+\toption mode 'ap'
+\toption key 'adminpass1'
+",
+        )
+        .unwrap();
     }
 
     /// Two profiles: Admin (lan, vlan 1) and Guest (guest, vlan 3).
@@ -2118,8 +2145,9 @@ config interface 'wan'
         // deleted the VLAN-1 bridge-vlan section entirely, taking down the
         // gateway (br-lan.1) and the default-network WiFi SSID.
         let dir = tempfile::tempdir().unwrap();
+        add_admin_password(dir.path());
         setup_basic(dir.path()); // startwrt: lan(vlan 1) + guest(vlan 3); firewall
-                                 // Single-port bridge, no wireless in config (mirrors real hardware).
+                                 // Single-port bridge without the AP ports (mirrors real hardware).
         std::fs::write(
             dir.path().join("network"),
             "\
@@ -2912,6 +2940,7 @@ config interface 'guest'
         // Across a trunk being set and the other port moving between profiles,
         // every membership the trunk holds is tagged and it is in every VLAN.
         let dir = tempfile::tempdir().unwrap();
+        add_admin_password(dir.path());
         setup_basic(dir.path());
         let ctx = TestContext(dir.path().to_path_buf());
 
@@ -2953,6 +2982,7 @@ config interface 'guest'
     #[tokio::test]
     async fn set_trunk_port_joins_every_vlan_tagged() {
         let dir = tempfile::tempdir().unwrap();
+        add_admin_password(dir.path());
         setup_basic(dir.path());
         let ctx = TestContext(dir.path().to_path_buf());
 
@@ -3026,6 +3056,7 @@ config interface 'guest'
     #[tokio::test]
     async fn set_trunk_lifecycle_preserves_admin_vlan() {
         let dir = tempfile::tempdir().unwrap();
+        add_admin_password(dir.path());
         std::fs::write(
             dir.path().join("startwrt"),
             "\

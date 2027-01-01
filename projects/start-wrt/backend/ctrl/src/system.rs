@@ -54,6 +54,8 @@ struct SystemInfoResponse {
     timezone: String,
     /// A StartWRT firmware image, which firmware updates and factory reset act on.
     image_install: bool,
+    /// Admin-only management is still awaiting activation.
+    awaits_admin: bool,
 }
 rpc_toolkit::reflect_ts!(SystemInfoResponse);
 
@@ -114,6 +116,7 @@ async fn info<C: CtrlContext>(ctx: C) -> Result<SystemInfoResponse, Error> {
         remote_access: prefs.remote_access,
         timezone,
         image_install: crate::adopt::is_image_install(),
+        awaits_admin: crate::admin_access::awaits_admin(&cfgs["startwrt"]),
     })
 }
 
@@ -947,7 +950,7 @@ pub(crate) async fn set_timezone<C: CtrlContext>(
     crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/cron").arg("restart"))
         .await
         .map_err(|e| Error::new(eyre!("restarting cron: {e}"), ErrorKind::Filesystem))?;
-    crate::wifi::apply_blackout(ctx.uci_root()).await?;
+    crate::wifi::blackout_apply(ctx.clone()).await?;
 
     crate::activity::log(
         "system",

@@ -86,6 +86,7 @@ After you confirm, StartWRT also:
 - **Adds its firewall rules.** DHCP servers and IPv6 router advertisements from other LAN devices are blocked; a device can be allowed to advertise on its page. Connections that arrive through a port forward are accepted before your forward rules, and their replies, like those to IPv6 connections from outside the LAN, leave through the WAN when a profile routes through a VPN. Traffic for hostnames StartWRT routes is delivered to StartWRT. DNS over TCP to the router, and DNS update requests, go through StartWRT. The router's mDNS stays off the WAN.
 - **Sets Remote Access to Never**, or to the setting a removed install left behind. Never closes SSH sessions to the router's WAN address.
 - **Serves LuCI over HTTPS only**; `http://` addresses redirect.
+- **Limits local management to Admin** once an Admin Wi-Fi password or a direct Admin Ethernet port is active. See [Security Profiles](security-profiles.md#how-profiles-work).
 - **Answers port-mapping requests** (PCP, NAT-PMP and UPnP) from LAN devices, refusing each device until you allow automatic port forwarding on its page.
 - **May change Wi-Fi channels.** A radio on a channel it may not transmit on under its country moves to automatic channel selection, and one on an automatic channel with a width only radar channels reach is narrowed to 80 MHz.
 - **Bridges USB Ethernet adapters and tethered phones** into the LAN when they are plugged in.
@@ -152,7 +153,7 @@ scp -O startwrt-<new version>-<build>_<architecture>.apk root@192.168.1.1:/tmp/s
 ssh root@192.168.1.1 'apk add --allow-untrusted /tmp/startwrt.apk'
 ```
 
-Your configuration is preserved; the adopt step recognizes an already-adopted router and only repairs anything missing. If a requirement above no longer holds, for example because a firewall rule added since admits SSH from the WAN, the repair changes nothing and `startwrt-cli adopt --dry-run` lists the conflict; StartWRT keeps managing the router.
+The package keeps your configuration and applies any pending migrations. The adoption step recognizes an already-adopted router and repairs anything missing. If a requirement above no longer holds, for example because a firewall rule added since admits SSH from the WAN, the repair changes nothing and `startwrt-cli adopt --dry-run` lists the conflict; StartWRT keeps managing the router.
 
 ## OpenWrt firmware upgrades
 

@@ -1465,6 +1465,10 @@ export const SystemInfoResponse: z.ZodObject<{
    * A StartWRT firmware image, which firmware updates and factory reset act on.
    */
   imageInstall: z.ZodBoolean
+  /**
+   * Admin-only management is still awaiting activation.
+   */
+  awaitsAdmin: z.ZodBoolean
 }> = /* @__PURE__ */ object({
   version: z.string(),
   gitHash: z.string(),
@@ -1479,6 +1483,12 @@ export const SystemInfoResponse: z.ZodObject<{
   imageInstall: z.boolean().meta({
     description:
       'A StartWRT firmware image, which firmware updates and factory reset act on.',
+  }),
+  /**
+   * Admin-only management is still awaiting activation.
+   */
+  awaitsAdmin: z.boolean().meta({
+    description: 'Admin-only management is still awaiting activation.',
   }),
 }).meta({
   id: 'SystemInfoResponse',

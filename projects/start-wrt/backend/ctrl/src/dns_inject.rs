@@ -62,7 +62,7 @@ use crate::{CliContext, CtrlContext, Error, ServerContext};
 /// The divert target, provisioned by netifd on `lo` outside profile subnets.
 pub(crate) const DNS_UPDATE_ADDR: Ipv4Addr = Ipv4Addr::new(169, 254, 53, 53);
 /// Above SmartDNS's 5300–9394 range.
-const DNS_UPDATE_PORT: u16 = 9553;
+pub(crate) const DNS_UPDATE_PORT: u16 = 9553;
 
 /// Directory rebuild and sweep cadence.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);

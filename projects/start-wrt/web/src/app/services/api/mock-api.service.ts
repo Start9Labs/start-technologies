@@ -292,6 +292,7 @@ export class MockApiService extends ApiService {
   /** `mock:wifi` set to `none` in localStorage: a router without a Wi-Fi radio. */
   private readonly noWifiRadio = localStorage.getItem('mock:wifi') === 'none'
 
+  /** `mock:admin-access` set to `awaited` in localStorage: no direct Admin assignment. */
   private mockSystemInfo: SystemInfoRes = {
     version: '1.4.0',
     // Echo the bundle's own stamp so mock mode never trips stale-UI detection.
@@ -302,6 +303,7 @@ export class MockApiService extends ApiService {
     remoteAccess: 'never',
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     imageInstall: !this.adoptScenario,
+    awaitsAdmin: localStorage.getItem('mock:admin-access') === 'awaited',
   }
 
   async systemInfo(_timeout?: number): Promise<SystemInfoRes> {
