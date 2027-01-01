@@ -355,6 +355,8 @@ export const configure = sdk.Action.withInput(
 
 The five arguments to `withInput` are: action ID, metadata (static object or async function), input spec, prefill function, and handler.
 
+The form's button reads **Submit**. To name what the button does instead, set `submitText` in the metadata, such as `submitText: i18n('Check for Updates')`. Older versions of StartOS ignore `submitText` and show **Submit**.
+
 ### File Upload
 
 Prepare the destination while building the form, then pass its ID to `Value.file`:
@@ -468,7 +470,7 @@ A create-or-update action, such as setting an admin password or token, warns onl
 
 ### Wrap User-Facing Strings in `i18n()`
 
-Every string that a user will see — action `name`, `description`, `warning`, `reason` on tasks, messages on health checks and action results — must be wrapped in `i18n()`. Raw strings bypass translation and leak English into non-English locales. The existing examples on this page illustrate the pattern: `name: i18n('Configure SMTP')`, not `name: 'Configure SMTP'`.
+Every string that a user will see — action `name`, `description`, `warning`, `submitText`, `reason` on tasks, messages on health checks and action results — must be wrapped in `i18n()`. Raw strings bypass translation and leak English into non-English locales. The existing examples on this page illustrate the pattern: `name: i18n('Configure SMTP')`, not `name: 'Configure SMTP'`.
 
 **That includes what a handler throws.** An error out of an action handler is not a log line the user never sees — StartOS catches it and renders the message as the alert that tells them the action failed, so it is the only feedback they get and it needs a dictionary entry like any other:
 

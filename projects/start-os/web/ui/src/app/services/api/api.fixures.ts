@@ -2641,6 +2641,7 @@ PersistentKeepalive = 25`
         visibility: 'enabled',
         allowedStatuses: 'any',
         hasInput: true,
+        submitText: null,
         group: null,
       },
       rpc: {
@@ -2651,6 +2652,7 @@ PersistentKeepalive = 25`
         visibility: 'enabled',
         allowedStatuses: 'any',
         hasInput: true,
+        submitText: null,
         group: null,
       },
       properties: {
@@ -2661,6 +2663,7 @@ PersistentKeepalive = 25`
         visibility: 'hidden',
         allowedStatuses: 'any',
         hasInput: false,
+        submitText: null,
         group: null,
       },
       test: {
@@ -2672,6 +2675,7 @@ PersistentKeepalive = 25`
         visibility: { disabled: 'This is temporarily disabled' },
         allowedStatuses: 'only-running',
         hasInput: false,
+        submitText: null,
         group: null,
       },
     },
@@ -2955,6 +2959,7 @@ PersistentKeepalive = 25`
         visibility: 'enabled',
         allowedStatuses: 'any',
         hasInput: true,
+        submitText: null,
         group: null,
       },
       connect: {
@@ -2965,6 +2970,7 @@ PersistentKeepalive = 25`
         visibility: 'enabled',
         allowedStatuses: 'any',
         hasInput: true,
+        submitText: null,
         group: 'Connecting',
       },
     },

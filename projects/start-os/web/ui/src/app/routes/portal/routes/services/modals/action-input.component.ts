@@ -157,7 +157,9 @@ export class ActionInputModal {
 
   buttons: ActionButton<any>[] = [
     {
-      text: 'Submit',
+      text:
+        this.context.data.actionInfo.metadata.submitText ||
+        this.i18n.transform('Submit')!,
       handler: value => this.execute(value),
     },
   ]

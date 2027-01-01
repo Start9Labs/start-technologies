@@ -830,6 +830,7 @@ export const mockPatchData: DataModel = {
           visibility: 'enabled',
           allowedStatuses: 'any',
           hasInput: true,
+          submitText: null,
           group: null,
         },
         connect: {
@@ -840,6 +841,7 @@ export const mockPatchData: DataModel = {
           visibility: 'enabled',
           allowedStatuses: 'any',
           hasInput: true,
+          submitText: null,
           group: 'Connecting',
         },
       },
@@ -968,6 +970,7 @@ export const mockPatchData: DataModel = {
           visibility: 'enabled',
           allowedStatuses: 'any',
           hasInput: true,
+          submitText: null,
           group: null,
         },
         rpc: {
@@ -978,6 +981,7 @@ export const mockPatchData: DataModel = {
           visibility: 'enabled',
           allowedStatuses: 'any',
           hasInput: true,
+          submitText: null,
           group: null,
         },
         properties: {
@@ -988,6 +992,7 @@ export const mockPatchData: DataModel = {
           visibility: 'hidden',
           allowedStatuses: 'any',
           hasInput: false,
+          submitText: null,
           group: null,
         },
         'big-qr': {
@@ -999,6 +1004,7 @@ export const mockPatchData: DataModel = {
           visibility: 'enabled',
           allowedStatuses: 'any',
           hasInput: false,
+          submitText: null,
           group: null,
         },
         'unencodable-qr': {
@@ -1010,6 +1016,7 @@ export const mockPatchData: DataModel = {
           visibility: 'enabled',
           allowedStatuses: 'any',
           hasInput: false,
+          submitText: null,
           group: null,
         },
         multiline: {
@@ -1021,6 +1028,7 @@ export const mockPatchData: DataModel = {
           visibility: 'enabled',
           allowedStatuses: 'any',
           hasInput: false,
+          submitText: null,
           group: null,
         },
         'multiline-secret': {
@@ -1032,6 +1040,7 @@ export const mockPatchData: DataModel = {
           visibility: 'enabled',
           allowedStatuses: 'any',
           hasInput: false,
+          submitText: null,
           group: null,
         },
         'file-upload': {
@@ -1042,6 +1051,7 @@ export const mockPatchData: DataModel = {
           visibility: 'enabled',
           allowedStatuses: 'any',
           hasInput: true,
+          submitText: null,
           group: null,
         },
         'file-result': {
@@ -1052,6 +1062,7 @@ export const mockPatchData: DataModel = {
           visibility: 'enabled',
           allowedStatuses: 'any',
           hasInput: false,
+          submitText: null,
           group: null,
         },
         'multiline-group': {
@@ -1063,6 +1074,7 @@ export const mockPatchData: DataModel = {
           visibility: 'enabled',
           allowedStatuses: 'any',
           hasInput: false,
+          submitText: null,
           group: null,
         },
         test: {
@@ -1074,6 +1086,7 @@ export const mockPatchData: DataModel = {
           visibility: { disabled: 'This is temporarily disabled' },
           allowedStatuses: 'only-running',
           hasInput: false,
+          submitText: null,
           group: null,
         },
       },
@@ -1542,6 +1555,7 @@ export const mockPatchData: DataModel = {
           visibility: 'enabled',
           allowedStatuses: 'only-running',
           hasInput: true,
+          submitText: null,
           group: null,
         },
         'delete-onion-service': {
@@ -1552,6 +1566,7 @@ export const mockPatchData: DataModel = {
           visibility: 'enabled',
           allowedStatuses: 'only-running',
           hasInput: false,
+          submitText: null,
           group: null,
         },
         'regenerate-key': {
@@ -1563,6 +1578,7 @@ export const mockPatchData: DataModel = {
           visibility: 'enabled',
           allowedStatuses: 'only-running',
           hasInput: false,
+          submitText: null,
           group: null,
         },
       },
