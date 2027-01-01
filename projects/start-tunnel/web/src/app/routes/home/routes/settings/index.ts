@@ -3,6 +3,7 @@ import { toSignal } from '@angular/core/rxjs-interop'
 import { FormsModule } from '@angular/forms'
 import { WA_IS_MOBILE } from '@ng-web-apis/platform'
 import {
+  DialogService,
   ErrorService,
   i18nService,
   Language,
@@ -30,7 +31,7 @@ import {
 } from '@taiga-ui/kit'
 import { TuiCardLarge, TuiHeader } from '@taiga-ui/layout'
 import { PatchDB } from 'patch-db-client'
-import { map } from 'rxjs'
+import { filter, map } from 'rxjs'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 import { ApiService } from 'src/app/services/api/api.service'
 import { AuthService } from 'src/app/services/auth.service'
@@ -202,6 +203,7 @@ import { CHANGE_PASSWORD } from './change-password'
 })
 export default class Settings {
   private readonly dialogs = inject(TuiResponsiveDialogService)
+  private readonly confirms = inject(DialogService)
   private readonly errorService = inject(ErrorService)
   private readonly api = inject(ApiService)
   private readonly auth = inject(AuthService)
@@ -294,7 +296,22 @@ export default class Settings {
     }
   }
 
-  protected async onApply() {
+  protected onApply(): void {
+    this.confirms
+      .openConfirm({
+        label: 'Update StartTunnel?',
+        data: {
+          content:
+            'The VPS reboots to finish the update. All devices disconnect until it is back, usually within 1–2 minutes.',
+          yes: 'Update',
+          no: 'Cancel',
+        },
+      })
+      .pipe(filter(Boolean))
+      .subscribe(() => this.apply())
+  }
+
+  private async apply() {
     this.applying.set(true)
 
     try {
@@ -306,7 +323,22 @@ export default class Settings {
     }
   }
 
-  protected async onRestart() {
+  protected onRestart(): void {
+    this.confirms
+      .openConfirm({
+        label: 'Reboot VPS?',
+        data: {
+          content:
+            'All devices disconnect until the VPS is back, usually within 1–2 minutes.',
+          yes: 'Reboot VPS',
+          no: 'Cancel',
+        },
+      })
+      .pipe(filter(Boolean))
+      .subscribe(() => this.restart())
+  }
+
+  private async restart() {
     this.restarting.set(true)
 
     try {

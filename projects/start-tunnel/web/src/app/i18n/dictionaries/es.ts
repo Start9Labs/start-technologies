@@ -147,6 +147,11 @@ const es: Record<number, string> = {
   142: 'Rotar claves',
   143: '¿Rotar claves?',
   144: 'Todos los pares se desconectan brevemente mientras StartTunnel aplica el cambio. Este dispositivo seguirá desconectado hasta que importe su nueva configuración. Se conservan sus puertos publicados y pinholes.',
+  154: '¿Actualizar StartTunnel?',
+  155: 'El VPS se reinicia para completar la actualización. Todos los dispositivos se desconectarán hasta que vuelva a estar disponible, normalmente en 1 o 2 minutos.',
+  156: 'Actualizar',
+  157: '¿Reiniciar el VPS?',
+  158: 'Todos los dispositivos se desconectarán hasta que el VPS vuelva a estar disponible, normalmente en 1 o 2 minutos.',
 }
 
 export default es

@@ -1,4 +1,5 @@
 import { Component, inject } from '@angular/core'
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop'
 import {
   NonNullableFormBuilder,
   ReactiveFormsModule,
@@ -25,6 +26,7 @@ import {
 } from '@taiga-ui/kit'
 import { TuiElasticContainer, TuiForm } from '@taiga-ui/layout'
 import { injectContext, PolymorpheusComponent } from '@taiga-ui/polymorpheus'
+import { distinctUntilChanged, filter, map, skip, startWith } from 'rxjs'
 import {
   matchWan,
   toWanItems,
@@ -75,7 +77,6 @@ import {
             <tui-data-list-wrapper
               *tuiDropdown
               [items]="context.data.subnets()"
-              (itemClick)="onSubnet($event)"
             />
           }
         </tui-textfield>
@@ -205,6 +206,18 @@ export class DevicesAdd {
     autoPortForward: [this.context.data.device?.allowAutoPortForward ?? true],
   })
 
+  protected readonly subnetChanges = this.form.controls.subnet.valueChanges
+    .pipe(
+      startWith(this.form.controls.subnet.value),
+      map(value => value?.range),
+      distinctUntilChanged(),
+      skip(1),
+      map(range => this.context.data.subnets().find(s => s.range === range)),
+      filter(Boolean),
+      takeUntilDestroyed(),
+    )
+    .subscribe(subnet => this.onSubnet(subnet))
+
   // Inferred from which "Add" button opened the dialog, not user-selectable.
   protected readonly kind: T.Tunnel.WgClientKind =
     this.context.data.kind ?? this.context.data.device?.kind ?? 'client'
@@ -234,21 +247,22 @@ export class DevicesAdd {
     )
   }
 
-  protected onSubnet(subnet: MappedSubnet) {
-    this.form.controls.ip.clearValidators()
-    this.form.controls.ip.addValidators([
+  private onSubnet(subnet: MappedSubnet) {
+    const { ip, subnet: control } = this.form.controls
+
+    ip.setValidators([
       Validators.required,
       ipInSubnetValidator(this.i18n, subnet.range),
     ])
-    const ip = getIp(subnet)
+    ip.setValue(getIp(subnet))
 
-    if (ip) {
-      this.form.controls.ip.setValue(ip)
+    if (ip.value) {
+      ip.enable()
     } else {
-      this.form.controls.ip.disable()
+      ip.disable()
     }
 
-    this.form.controls.subnet.markAsTouched()
+    control.markAsTouched()
   }
 
   protected async onSave() {
@@ -301,7 +315,7 @@ export class DevicesAdd {
         this.dialogs
           .open(DEVICES_CONFIG, {
             data: { subnet: data.subnet, ip },
-            closable: false,
+            closable: this.mobile,
             size: 'm',
           })
           .subscribe()

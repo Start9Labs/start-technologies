@@ -1,6 +1,7 @@
 import { Component, computed, inject, signal } from '@angular/core'
 import { toSignal } from '@angular/core/rxjs-interop'
 import { FormsModule } from '@angular/forms'
+import { WA_IS_MOBILE } from '@ng-web-apis/platform'
 import { DialogService, ErrorService, TaskService } from '@start9labs/shared'
 import { T } from '@start9labs/start-core'
 import { TuiResponsiveDialogService } from '@taiga-ui/addon-mobile'
@@ -323,6 +324,7 @@ export default class Devices {
   private readonly errorService = inject(ErrorService)
   private readonly patch = inject<PatchDB<TunnelData>>(PatchDB)
   private readonly i18n = inject(i18nPipe)
+  private readonly mobile = inject(WA_IS_MOBILE)
 
   protected readonly togglingDns = signal<string | null>(null)
   protected readonly togglingPf = signal<string | null>(null)
@@ -444,7 +446,11 @@ export default class Devices {
 
   private openConfig(data: DeviceConfigData) {
     this.configDialogs
-      .openComponent(DEVICES_CONFIG, { data, closable: false, size: 'm' })
+      .openComponent(DEVICES_CONFIG, {
+        data,
+        closable: this.mobile,
+        size: 'm',
+      })
       .subscribe()
   }
 
