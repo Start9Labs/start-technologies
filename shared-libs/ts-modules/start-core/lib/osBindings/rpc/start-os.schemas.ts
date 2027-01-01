@@ -919,6 +919,16 @@ export const PackageId: typeof literal_0 = /* @__PURE__ */ literal_0.meta({
 export const Percentage: typeof literal_4 = /* @__PURE__ */ literal_4.meta({
   id: 'Percentage',
 })
+
+/**
+ * A binding ID as earlier SDKs spell it: a number where it is a port.
+ */
+export const PortOrId: z.ZodUnion<readonly [z.ZodInt, z.ZodString]> =
+  /* @__PURE__ */ z.union([z.int(), z.string()]).meta({
+    id: 'PortOrId',
+    description:
+      'A binding ID as earlier SDKs spell it: a number where it is a port.',
+  })
 export const ProgressUnits: z.ZodEnum<{ bytes: 'bytes'; steps: 'steps' }> =
   /* @__PURE__ */ z.enum(['bytes', 'steps']).meta({
     id: 'ProgressUnits',
@@ -974,17 +984,6 @@ export const QueryDnsRes: z.ZodObject<{
   id: 'QueryDnsRes',
   description:
     "What a public domain currently resolves to, per address family. A public\ndomain is DualStack: the operator points an `A` record at the gateway's WAN\nIPv4 and an `AAAA` at the box's IPv6 GUA. Either may be absent.",
-})
-export const ReassignPortParams: z.ZodObject<{
-  internalPort: z.ZodInt
-  externalPort: z.ZodInt
-  ssl: z.ZodDefault<z.ZodBoolean>
-}> = /* @__PURE__ */ object({
-  internalPort: z.int(),
-  externalPort: z.int(),
-  ssl: z.boolean().default(() => false),
-}).meta({
-  id: 'ReassignPortParams',
 })
 export const RemoveDomainParams: z.ZodObject<{ fqdn: z.ZodString }> =
   /* @__PURE__ */ object({ fqdn: z.string() }).meta({
@@ -1798,19 +1797,6 @@ export const AddPrivateDomainParams: z.ZodObject<{
 }> = /* @__PURE__ */ object({ fqdn: z.string(), gateway: GatewayId }).meta({
   id: 'AddPrivateDomainParams',
 })
-export const AddPublicDomainParams: z.ZodObject<{
-  fqdn: z.ZodString
-  acme: z.ZodDefault<z.ZodNullable<typeof AcmeProvider>>
-  gateway: typeof GatewayId
-  internalPort: z.ZodInt
-}> = /* @__PURE__ */ object({
-  fqdn: z.string(),
-  acme: AcmeProvider.nullable().default(() => null),
-  gateway: GatewayId,
-  internalPort: z.int(),
-}).meta({
-  id: 'AddPublicDomainParams',
-})
 export const AddTrustedKeyParams: z.ZodObject<{
   /**
    * Blank names each GPG key after its identity.
@@ -1861,32 +1847,6 @@ export const AddTunnelParams: z.ZodObject<{
   setAsDefaultOutbound: z.boolean(),
 }).meta({
   id: 'AddTunnelParams',
-})
-export const AddressInfo: z.ZodObject<{
-  username: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  hostId: typeof HostId
-  internalPort: z.ZodInt
-  scheme: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  sslScheme: z.ZodDefault<z.ZodNullable<z.ZodString>>
-  suffix: z.ZodString
-}> = /* @__PURE__ */ object({
-  username: z
-    .string()
-    .nullable()
-    .default(() => null),
-  hostId: HostId,
-  internalPort: z.int(),
-  scheme: z
-    .string()
-    .nullable()
-    .default(() => null),
-  sslScheme: z
-    .string()
-    .nullable()
-    .default(() => null),
-  suffix: z.string(),
-}).meta({
-  id: 'AddressInfo',
 })
 
 /**
@@ -1948,6 +1908,17 @@ export const AuthKeys: z.ZodRecord<z.ZodString, typeof Session> =
   /* @__PURE__ */ z.record(z.string(), Session).meta({
     id: 'AuthKeys',
     description: 'Enrolled sign-ins indexed by canonical DER64 SPKI.',
+  })
+
+/**
+ * Names a binding within its host.
+ * A port range answers to its internal start port, and no enabled binding may take that name.
+ */
+export const BindingId: z.ZodCodec<typeof PortOrId, z.ZodString> =
+  /* @__PURE__ */ wire(PortOrId, z.string()).meta({
+    id: 'BindingId',
+    description:
+      'Names a binding within its host.\nA port range answers to its internal start port, and no enabled binding may take that name.',
   })
 export const CancelInstallParams: z.ZodObject<{ id: typeof PackageId }> =
   /* @__PURE__ */ object({ id: PackageId }).meta({
@@ -3749,6 +3720,51 @@ export const ActionResultV1: z.ZodObject<{
 }).meta({
   id: 'ActionResultV1',
 })
+export const AddPublicDomainParams: z.ZodCodec<
+  z.ZodIntersection<
+    z.ZodObject<{
+      fqdn: z.ZodString
+      acme: z.ZodOptional<z.ZodNullable<typeof AcmeProvider>>
+      gateway: typeof GatewayId
+      bindId: z.ZodOptional<typeof BindingId>
+      internalPort: z.ZodOptional<typeof BindingId>
+    }>,
+    z.ZodUnion<
+      readonly [
+        z.ZodObject<{ bindId: typeof BindingId }>,
+        z.ZodObject<{ internalPort: typeof BindingId }>,
+      ]
+    >
+  >,
+  z.ZodObject<{
+    fqdn: z.ZodString
+    acme: z.ZodNullable<typeof AcmeProvider>
+    gateway: typeof GatewayId
+    bindId: typeof BindingId
+  }>
+> = /* @__PURE__ */ wire(
+  z.intersection(
+    object({
+      fqdn: z.string(),
+      acme: AcmeProvider.nullable().optional(),
+      gateway: GatewayId,
+      bindId: BindingId.optional(),
+      internalPort: BindingId.optional(),
+    }),
+    z.union([
+      object({ bindId: BindingId }),
+      object({ internalPort: BindingId }),
+    ]),
+  ),
+  object({
+    fqdn: z.string(),
+    acme: AcmeProvider.nullable(),
+    gateway: GatewayId,
+    bindId: BindingId,
+  }),
+).meta({
+  id: 'AddPublicDomainParams',
+})
 export const AddPublicDomainRes: z.ZodObject<{
   dns: typeof QueryDnsRes
   port: typeof CheckPortRes
@@ -3861,6 +3877,38 @@ export const CompatibleAlpnInfo: z.ZodUnion<
 > = /* @__PURE__ */ z.union([z.array(MaybeUtf8String), LegacyAlpnInfo]).meta({
   id: 'CompatibleAlpnInfo',
 })
+
+/**
+ * A binding reference that also accepts `internalPort`, its name in earlier SDKs.
+ * `bindId` wins when a caller passes on a record carrying both.
+ */
+export const CompatibleBindId: z.ZodUnion<
+  readonly [
+    z.ZodObject<{ bindId: typeof BindingId }>,
+    z.ZodObject<{
+      /**
+       * @deprecated Use `bindId`.
+       */
+      internalPort: typeof BindingId
+    }>,
+  ]
+> = /* @__PURE__ */ z
+  .union([
+    object({ bindId: BindingId }),
+    object({
+      /**
+       * @deprecated Use `bindId`.
+       */
+      internalPort: BindingId.meta({
+        description: '@deprecated Use `bindId`.',
+      }),
+    }),
+  ])
+  .meta({
+    id: 'CompatibleBindId',
+    description:
+      'A binding reference that also accepts `internalPort`, its name in earlier SDKs.\n`bindId` wins when a caller passes on a record carrying both.',
+  })
 
 /**
  * Selects an existing server backup and its unlocking credential.
@@ -4232,43 +4280,49 @@ export const ProxyOptions: z.ZodIntersection<
   .meta({
     id: 'ProxyOptions',
   })
+export const ReassignPortParams: z.ZodCodec<
+  z.ZodIntersection<
+    z.ZodObject<{
+      bindId: z.ZodOptional<typeof BindingId>
+      internalPort: z.ZodOptional<typeof BindingId>
+      externalPort: z.ZodInt
+      ssl: z.ZodOptional<z.ZodBoolean>
+    }>,
+    z.ZodUnion<
+      readonly [
+        z.ZodObject<{ bindId: typeof BindingId }>,
+        z.ZodObject<{ internalPort: typeof BindingId }>,
+      ]
+    >
+  >,
+  z.ZodObject<{
+    bindId: typeof BindingId
+    externalPort: z.ZodInt
+    ssl: z.ZodBoolean
+  }>
+> = /* @__PURE__ */ wire(
+  z.intersection(
+    object({
+      bindId: BindingId.optional(),
+      internalPort: BindingId.optional(),
+      externalPort: z.int(),
+      ssl: z.boolean().optional(),
+    }),
+    z.union([
+      object({ bindId: BindingId }),
+      object({ internalPort: BindingId }),
+    ]),
+  ),
+  object({ bindId: BindingId, externalPort: z.int(), ssl: z.boolean() }),
+).meta({
+  id: 'ReassignPortParams',
+})
 export const ResetPasswordParams: z.ZodObject<{
   newPassword: z.ZodDefault<z.ZodNullable<typeof PasswordType>>
 }> = /* @__PURE__ */ object({
   newPassword: PasswordType.nullable().default(() => null),
 }).meta({
   id: 'ResetPasswordParams',
-})
-export const ServiceInterface: z.ZodObject<{
-  id: typeof ServiceInterfaceId
-  name: z.ZodString
-  description: z.ZodString
-  masked: z.ZodBoolean
-  addressInfo: typeof AddressInfo
-  type: typeof ServiceInterfaceType
-  /**
-   * The interface address Open UI should prefer.
-   */
-  preferredLauncherAddress: z.ZodDefault<z.ZodNullable<z.ZodString>>
-}> = /* @__PURE__ */ object({
-  id: ServiceInterfaceId,
-  name: z.string(),
-  description: z.string(),
-  masked: z.boolean(),
-  addressInfo: AddressInfo,
-  type: ServiceInterfaceType,
-  /**
-   * The interface address Open UI should prefer.
-   */
-  preferredLauncherAddress: z
-    .string()
-    .nullable()
-    .default(() => null)
-    .meta({
-      description: 'The interface address Open UI should prefer.',
-    }),
-}).meta({
-  id: 'ServiceInterface',
 })
 export const SharedVolume: z.ZodIntersection<
   z.ZodObject<{
@@ -4682,45 +4736,138 @@ export const BackupRun: z.ZodObject<{
   description:
     'A completed background backup with its original target name and final report.',
 })
-export const BindingSetAddressEnabledParams: z.ZodObject<{
-  internalPort: z.ZodInt
-  address: typeof HostnameInfo
-  enabled: z.ZodDefault<z.ZodNullable<z.ZodBoolean>>
-  /**
-   * Accepts readable and alterable plaintext traffic, including passwords.
-   */
-  allowInsecure: z.ZodDefault<z.ZodBoolean>
-}> = /* @__PURE__ */ object({
-  internalPort: z.int(),
-  address: HostnameInfo,
-  enabled: z
-    .boolean()
-    .nullable()
-    .default(() => null),
-  /**
-   * Accepts readable and alterable plaintext traffic, including passwords.
-   */
-  allowInsecure: z
-    .boolean()
-    .default(() => false)
-    .meta({
+export const BindingSetAddressEnabledParams: z.ZodCodec<
+  z.ZodIntersection<
+    z.ZodObject<{
+      bindId: z.ZodOptional<typeof BindingId>
+      internalPort: z.ZodOptional<typeof BindingId>
+      address: typeof HostnameInfo
+      enabled: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>
+      /**
+       * Accepts readable and alterable plaintext traffic, including passwords.
+       */
+      allowInsecure: z.ZodOptional<z.ZodBoolean>
+    }>,
+    z.ZodUnion<
+      readonly [
+        z.ZodObject<{ bindId: typeof BindingId }>,
+        z.ZodObject<{ internalPort: typeof BindingId }>,
+      ]
+    >
+  >,
+  z.ZodObject<{
+    bindId: typeof BindingId
+    address: typeof HostnameInfo
+    enabled: z.ZodNullable<z.ZodBoolean>
+    /**
+     * Accepts readable and alterable plaintext traffic, including passwords.
+     */
+    allowInsecure: z.ZodBoolean
+  }>
+> = /* @__PURE__ */ wire(
+  z.intersection(
+    object({
+      bindId: BindingId.optional(),
+      internalPort: BindingId.optional(),
+      address: HostnameInfo,
+      enabled: z.boolean().nullable().optional(),
+      /**
+       * Accepts readable and alterable plaintext traffic, including passwords.
+       */
+      allowInsecure: z.boolean().optional().meta({
+        description:
+          'Accepts readable and alterable plaintext traffic, including passwords.',
+      }),
+    }),
+    z.union([
+      object({ bindId: BindingId }),
+      object({ internalPort: BindingId }),
+    ]),
+  ),
+  object({
+    bindId: BindingId,
+    address: HostnameInfo,
+    enabled: z.boolean().nullable(),
+    /**
+     * Accepts readable and alterable plaintext traffic, including passwords.
+     */
+    allowInsecure: z.boolean().meta({
       description:
         'Accepts readable and alterable plaintext traffic, including passwords.',
     }),
-}).meta({
+  }),
+).meta({
   id: 'BindingSetAddressEnabledParams',
 })
-export const BindingSetGuaWanParams: z.ZodObject<{
-  internalPort: z.ZodInt
-  address: typeof HostnameInfo
-  wan: z.ZodBoolean
-}> = /* @__PURE__ */ object({
-  internalPort: z.int(),
-  address: HostnameInfo,
-  wan: z.boolean(),
-}).meta({
+export const BindingSetGuaWanParams: z.ZodCodec<
+  z.ZodIntersection<
+    z.ZodObject<{
+      bindId: z.ZodOptional<typeof BindingId>
+      internalPort: z.ZodOptional<typeof BindingId>
+      address: typeof HostnameInfo
+      wan: z.ZodBoolean
+    }>,
+    z.ZodUnion<
+      readonly [
+        z.ZodObject<{ bindId: typeof BindingId }>,
+        z.ZodObject<{ internalPort: typeof BindingId }>,
+      ]
+    >
+  >,
+  z.ZodObject<{
+    bindId: typeof BindingId
+    address: typeof HostnameInfo
+    wan: z.ZodBoolean
+  }>
+> = /* @__PURE__ */ wire(
+  z.intersection(
+    object({
+      bindId: BindingId.optional(),
+      internalPort: BindingId.optional(),
+      address: HostnameInfo,
+      wan: z.boolean(),
+    }),
+    z.union([
+      object({ bindId: BindingId }),
+      object({ internalPort: BindingId }),
+    ]),
+  ),
+  object({ bindId: BindingId, address: HostnameInfo, wan: z.boolean() }),
+).meta({
   id: 'BindingSetGuaWanParams',
 })
+export const CompatibleAddressInfo: z.ZodIntersection<
+  z.ZodObject<{
+    username: z.ZodDefault<z.ZodNullable<z.ZodString>>
+    hostId: typeof HostId
+    scheme: z.ZodDefault<z.ZodNullable<z.ZodString>>
+    sslScheme: z.ZodDefault<z.ZodNullable<z.ZodString>>
+    suffix: z.ZodString
+  }>,
+  typeof CompatibleBindId
+> = /* @__PURE__ */ z
+  .intersection(
+    object({
+      username: z
+        .string()
+        .nullable()
+        .default(() => null),
+      hostId: HostId,
+      scheme: z
+        .string()
+        .nullable()
+        .default(() => null),
+      sslScheme: z
+        .string()
+        .nullable()
+        .default(() => null),
+      suffix: z.string(),
+    }),
+    CompatibleBindId,
+  )
+  .meta({
+    id: 'CompatibleAddressInfo',
+  })
 export const DerivedAddressInfo: z.ZodObject<{
   /**
    * User override: enable these addresses (only for public IP & port)
@@ -4895,6 +5042,40 @@ export const SetNutParams: z.ZodObject<{ config: typeof NutConfig }> =
     id: 'SetNutParams',
     description: 'Parameters for replacing the stored NUT configuration.',
   })
+export const AddressInfo: z.ZodCodec<
+  typeof CompatibleAddressInfo,
+  z.ZodObject<{
+    username: z.ZodNullable<z.ZodString>
+    hostId: typeof HostId
+    bindId: typeof BindingId
+    /**
+     * Deprecated name of `bindId`, present only in what services read.
+     */
+    internalPort: z.ZodOptional<z.ZodNullable<typeof PortOrId>>
+    scheme: z.ZodNullable<z.ZodString>
+    sslScheme: z.ZodNullable<z.ZodString>
+    suffix: z.ZodString
+  }>
+> = /* @__PURE__ */ wire(
+  CompatibleAddressInfo,
+  object({
+    username: z.string().nullable(),
+    hostId: HostId,
+    bindId: BindingId,
+    /**
+     * Deprecated name of `bindId`, present only in what services read.
+     */
+    internalPort: PortOrId.nullable().optional().meta({
+      description:
+        'Deprecated name of `bindId`, present only in what services read.',
+    }),
+    scheme: z.string().nullable(),
+    sslScheme: z.string().nullable(),
+    suffix: z.string(),
+  }),
+).meta({
+  id: 'AddressInfo',
+})
 export const BackupHistory: z.ZodObject<{
   runs: z.ZodArray<typeof BackupRun>
   total: z.ZodInt
@@ -5007,6 +5188,37 @@ export const CompatibleBindOptions: z.ZodObject<{
 }).meta({
   id: 'CompatibleBindOptions',
 })
+export const ServiceInterface: z.ZodObject<{
+  id: typeof ServiceInterfaceId
+  name: z.ZodString
+  description: z.ZodString
+  masked: z.ZodBoolean
+  addressInfo: typeof AddressInfo
+  type: typeof ServiceInterfaceType
+  /**
+   * The interface address Open UI should prefer.
+   */
+  preferredLauncherAddress: z.ZodDefault<z.ZodNullable<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  id: ServiceInterfaceId,
+  name: z.string(),
+  description: z.string(),
+  masked: z.boolean(),
+  addressInfo: AddressInfo,
+  type: ServiceInterfaceType,
+  /**
+   * The interface address Open UI should prefer.
+   */
+  preferredLauncherAddress: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description: 'The interface address Open UI should prefer.',
+    }),
+}).meta({
+  id: 'ServiceInterface',
+})
 
 /**
  * A dump when `revisions` is null; otherwise the revisions since the cursor, current as of `id`.
@@ -5095,31 +5307,40 @@ export const SubscribeStartResult: z.ZodUnion<
 })
 export const BindInfo: z.ZodObject<{
   enabled: z.ZodBoolean
+  /**
+   * The container port external traffic is forwarded to. Independent of the binding's ID.
+   */
+  internalPort: z.ZodInt
   options: typeof BindOptions
   net: typeof NetInfo
   addresses: typeof DerivedAddressInfo
   /**
-   * Service interfaces exported from this binding (`Origin.export`). A single
-   * binding (host + internal port) may back several interfaces (e.g. a `ui`
-   * and an `api` on the same port), so this is keyed by interface id.
+   * Service interfaces exported from this binding (`Origin.export`).
+   * One binding may back several, such as a `ui` and an `api` on one port.
    */
   interfaces: z.ZodDefault<z.ZodRecord<z.ZodString, typeof ServiceInterface>>
 }> = /* @__PURE__ */ object({
   enabled: z.boolean(),
+  /**
+   * The container port external traffic is forwarded to. Independent of the binding's ID.
+   */
+  internalPort: z.int().meta({
+    description:
+      "The container port external traffic is forwarded to. Independent of the binding's ID.",
+  }),
   options: BindOptions,
   net: NetInfo,
   addresses: DerivedAddressInfo,
   /**
-   * Service interfaces exported from this binding (`Origin.export`). A single
-   * binding (host + internal port) may back several interfaces (e.g. a `ui`
-   * and an `api` on the same port), so this is keyed by interface id.
+   * Service interfaces exported from this binding (`Origin.export`).
+   * One binding may back several, such as a `ui` and an `api` on one port.
    */
   interfaces: z
     .record(z.string(), ServiceInterface)
     .default(() => ({}))
     .meta({
       description:
-        'Service interfaces exported from this binding (`Origin.export`). A single\nbinding (host + internal port) may back several interfaces (e.g. a `ui`\nand an `api` on the same port), so this is keyed by interface id.',
+        'Service interfaces exported from this binding (`Origin.export`).\nOne binding may back several, such as a `ui` and an `api` on one port.',
     }),
 }).meta({
   id: 'BindInfo',

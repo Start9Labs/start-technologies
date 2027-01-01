@@ -2957,11 +2957,11 @@ net.host.binding.address-kind-public-domain:
   pl_PL: "domena publiczna"
 
 net.host.binding.address-not-found:
-  en_US: "%{address} is not an address of binding %{port}. Its addresses are:"
-  de_DE: "%{address} ist keine Adresse der Bindung %{port}. Ihre Adressen sind:"
-  es_ES: "%{address} no es una dirección del vínculo %{port}. Sus direcciones son:"
-  fr_FR: "%{address} n'est pas une adresse de la liaison %{port}. Ses adresses sont :"
-  pl_PL: "%{address} nie jest adresem powiązania %{port}. Jego adresy to:"
+  en_US: "%{address} is not an address of binding %{binding}. Its addresses are:"
+  de_DE: "%{address} ist keine Adresse der Bindung %{binding}. Ihre Adressen sind:"
+  es_ES: "%{address} no es una dirección del vínculo %{binding}. Sus direcciones son:"
+  fr_FR: "%{address} n'est pas une adresse de la liaison %{binding}. Ses adresses sont :"
+  pl_PL: "%{address} nie jest adresem powiązania %{binding}. Jego adresy to:"
 
 net.host.binding.address-private:
   en_US: "private"
@@ -2999,11 +2999,11 @@ net.host.binding.address-via:
   pl_PL: "przez %{gateways}"
 
 net.host.binding.choose-address:
-  en_US: "%{address} matches several addresses of binding %{port}; choose one:"
-  de_DE: "%{address} passt auf mehrere Adressen der Bindung %{port}; wählen Sie eine aus:"
-  es_ES: "%{address} coincide con varias direcciones del vínculo %{port}; elija una:"
-  fr_FR: "%{address} correspond à plusieurs adresses de la liaison %{port} ; choisissez-en une :"
-  pl_PL: "%{address} pasuje do kilku adresów powiązania %{port}; wybierz jeden:"
+  en_US: "%{address} matches several addresses of binding %{binding}; choose one:"
+  de_DE: "%{address} passt auf mehrere Adressen der Bindung %{binding}; wählen Sie eine aus:"
+  es_ES: "%{address} coincide con varias direcciones del vínculo %{binding}; elija una:"
+  fr_FR: "%{address} correspond à plusieurs adresses de la liaison %{binding} ; choisissez-en une :"
+  pl_PL: "%{address} pasuje do kilku adresów powiązania %{binding}; wybierz jeden:"
 
 net.host.binding.insecure-consent-required:
   en_US: "Enabling this address requires --allow-insecure. Devices on this network, or private networks routed to it over IPv4, can read and alter the traffic, including passwords."
@@ -5699,6 +5699,13 @@ help.arg.assets-path:
   fr_FR: "Chemin vers le répertoire des ressources"
   pl_PL: "Ścieżka do katalogu zasobów"
 
+help.arg.bind-id:
+  en_US: "Binding ID: the internal port unless the service chose a name, or a port range's first internal port"
+  de_DE: "Bindungs-ID: der interne Port, sofern der Dienst keinen Namen gewählt hat, oder der erste interne Port eines Portbereichs"
+  es_ES: "ID del vínculo: el puerto interno salvo que el servicio haya elegido un nombre, o el primer puerto interno de un rango de puertos"
+  fr_FR: "ID de la liaison : le port interne sauf si le service a choisi un nom, ou le premier port interne d'une plage de ports"
+  pl_PL: "ID powiązania: port wewnętrzny, chyba że usługa wybrała nazwę, albo pierwszy port wewnętrzny zakresu portów"
+
 help.arg.binding-enabled:
   en_US: "Enable or disable this binding"
   de_DE: "Diese Bindung aktivieren oder deaktivieren"
@@ -7211,14 +7218,6 @@ help.arg.input-path:
   es_ES: "Ruta al archivo o directorio de entrada"
   fr_FR: "Chemin vers le fichier ou répertoire d'entrée"
   pl_PL: "Ścieżka do pliku lub katalogu wejściowego"
-
-help.arg.internal-port:
-  en_US: "Internal port number"
-  de_DE: "Interne Portnummer"
-  es_ES: "Número de puerto interno"
-  fr_FR: "Numéro de port interne"
-  pl_PL: "Numer portu wewnętrznego"
-
 
 help.arg.is-secure:
   en_US: "Whether the network reached through this gateway is trusted with unencrypted traffic"

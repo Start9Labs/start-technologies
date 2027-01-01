@@ -58,7 +58,7 @@ const host = (fingerprint: string): Host =>
             addressInfo: {
               username: fingerprint,
               hostId: 'main',
-              internalPort: 5223,
+              bindId: '5223',
               scheme: 'smp',
               sslScheme: 'smp',
               suffix: '',
@@ -98,7 +98,7 @@ describe('fillHost', () => {
     expect(Object.keys(addressOf(host('AAAA=')))).toEqual([
       'username',
       'hostId',
-      'internalPort',
+      'bindId',
       'scheme',
       'sslScheme',
       'suffix',

@@ -40,7 +40,7 @@ use crate::service::effects::callbacks::ServiceCallbacks;
 use crate::util::Invoke;
 use crate::util::future::NonDetachingJoinHandle;
 use crate::util::sync::{SyncMutex, Watch};
-use crate::{GatewayId, HOST_IP, HostId, Id, OptionExt, PackageId, ServiceInterfaceId};
+use crate::{BindingId, GatewayId, HOST_IP, HostId, Id, OptionExt, PackageId, ServiceInterfaceId};
 
 #[cfg(test)]
 #[path = "net_controller/http_proxy_tests.rs"]
@@ -246,7 +246,7 @@ impl NetController {
         })?;
         service.clear_bindings(Default::default()).await?;
         service
-            .bind(HostId::admin(), 80, BindOptions::server_ui())
+            .bind(HostId::admin(), None, 80, BindOptions::server_ui())
             .await?;
 
         // Sync the OS's own UI as a service interface (idempotent — the OS's
@@ -268,7 +268,8 @@ impl NetController {
                     address_info: AddressInfo {
                         username: None,
                         host_id: HostId::admin(),
-                        internal_port: 80,
+                        bind_id: BindingId::from(80),
+                        internal_port: None,
                         scheme: Some(InternedString::intern("http")),
                         ssl_scheme: Some(InternedString::intern("https")),
                         suffix: String::new(),
@@ -281,7 +282,7 @@ impl NetController {
                     .as_network_mut()
                     .as_host_mut()
                     .as_bindings_mut()
-                    .as_idx_mut(&80)
+                    .as_idx_mut(&BindingId::from(80))
                     .or_not_found(80)?
                     .as_interfaces_mut()
                     .ser(&[(iface_id, iface)].into_iter().collect::<BTreeMap<_, _>>())
@@ -561,7 +562,7 @@ impl NetServiceData {
         let host_addresses: Vec<_> = host.addresses().collect();
 
         // ── Build controller entries from enabled addresses ──
-        for (port, bind) in host.bindings.iter() {
+        for bind in host.bindings.values() {
             if !bind.enabled {
                 continue;
             }
@@ -571,9 +572,10 @@ impl NetServiceData {
             // A binding with no exported interface is internal-only: it forwards
             // to lo / lxcbr0 but never to a gateway (see `enabled_addresses`).
             let enabled_addresses = bind.enabled_addresses();
-            let addr: SocketAddr = (self.ip, *port).into();
+            let port = bind.internal_port;
+            let addr: SocketAddr = (self.ip, port).into();
             // The container's bridge v6, for the source-preserving leg of a v6 client.
-            let addr_v6 = self.ipv6.map(|ip| SocketAddrV6::new(ip, *port, 0, 0));
+            let addr_v6 = self.ipv6.map(|ip| SocketAddrV6::new(ip, port, 0, 0));
 
             // Key private DNS by its live gateways so the resolver only answers
             // locally over those gateways — works even when also public (split DNS).
@@ -743,7 +745,7 @@ impl NetServiceData {
                 if !self.ip.is_loopback() {
                     forwards.insert(
                         external,
-                        (SocketAddrV4::new(self.ip, *port), 1, requirements.clone()),
+                        (SocketAddrV4::new(self.ip, port), 1, requirements.clone()),
                     );
                 }
 
@@ -787,7 +789,7 @@ impl NetServiceData {
                             (*gua.ip(), gua.port()),
                             (
                                 container_v6,
-                                *port,
+                                port,
                                 src_filter,
                                 bind.options.transport.clone(),
                             ),
@@ -1403,9 +1405,11 @@ impl NetService {
     pub async fn bind(
         &self,
         id: HostId,
+        bind_id: Option<BindingId>,
         internal_port: u16,
         options: BindOptions,
     ) -> Result<(), Error> {
+        let bind_id = bind_id.unwrap_or_else(|| internal_port.into());
         let (ctrl, pkg_id) = {
             let data = self.data.lock().await;
             (
@@ -1426,13 +1430,19 @@ impl NetService {
                 let hostname = ServerHostname::load(db.as_public().as_server_info())?;
                 let mut ports = db.as_private().as_available_ports().de()?;
                 let host = host_for(db, &pkg_id, &id)?;
-                let is_new = !host.as_bindings().contains_key(&internal_port)?;
-                host.add_binding(&mut ports, internal_port, options, privileged)?;
+                let is_new = !host.as_bindings().contains_key(&bind_id)?;
+                host.add_binding(
+                    &mut ports,
+                    bind_id.clone(),
+                    internal_port,
+                    options,
+                    privileged,
+                )?;
                 host.update_addresses(&hostname, &gateways, &ports)?;
                 // Isolate a newly-bound binding from any pre-existing public
                 // domain on this host, then re-derive so port forwards match.
                 if is_new {
-                    host.reconcile_public_domains_on_new_binding(internal_port)?;
+                    host.reconcile_public_domains_on_new_binding(&bind_id)?;
                     host.update_addresses(&hostname, &gateways, &ports)?;
                 }
                 db.as_private_mut().as_available_ports_mut().ser(&ports)?;
@@ -1521,10 +1531,10 @@ impl NetService {
                     };
                     for (host_id, host) in pde.as_hosts_mut().as_entries_mut()? {
                         host.as_bindings_mut().mutate(|b| {
-                            for (internal_port, info) in b.iter_mut() {
+                            for (bind_id, info) in b.iter_mut() {
                                 if !except.contains(&BindId {
                                     id: host_id.clone(),
-                                    internal_port: *internal_port,
+                                    bind_id: bind_id.clone(),
                                 }) {
                                     info.disable();
                                 }
@@ -1532,10 +1542,10 @@ impl NetService {
                             Ok(())
                         })?;
                         host.as_binding_ranges_mut().mutate(|r| {
-                            for (internal_port, info) in r.iter_mut() {
+                            for (start, info) in r.iter_mut() {
                                 if !except.contains(&BindId {
                                     id: host_id.clone(),
-                                    internal_port: *internal_port,
+                                    bind_id: BindingId::from(*start),
                                 }) {
                                     info.disable();
                                 }
@@ -1551,10 +1561,10 @@ impl NetService {
                         .as_network_mut()
                         .as_host_mut();
                     host.as_bindings_mut().mutate(|b| {
-                        for (internal_port, info) in b.iter_mut() {
+                        for (bind_id, info) in b.iter_mut() {
                             if !except.contains(&BindId {
                                 id: HostId::admin(),
-                                internal_port: *internal_port,
+                                bind_id: bind_id.clone(),
                             }) {
                                 info.disable();
                             }
@@ -1562,10 +1572,10 @@ impl NetService {
                         Ok(())
                     })?;
                     host.as_binding_ranges_mut().mutate(|r| {
-                        for (internal_port, info) in r.iter_mut() {
+                        for (start, info) in r.iter_mut() {
                             if !except.contains(&BindId {
                                 id: HostId::admin(),
-                                internal_port: *internal_port,
+                                bind_id: BindingId::from(*start),
                             }) {
                                 info.disable();
                             }
@@ -1621,13 +1631,13 @@ impl NetService {
             .result
     }
 
-    /// Permanently remove one binding — or the port range at the same key,
-    /// which `bindings` and `binding_ranges` share — and its exported service
+    /// Permanently remove one binding — or the port range starting at the port
+    /// the ID spells — and its exported service
     /// interfaces, returning its external ports to the pool. `false` if nothing
-    /// was bound at `internal_port`.
+    /// was bound as `bind_id`.
     ///
     /// The host survives, so the ordinary reconcile tears the datapath down.
-    pub async fn retire_binding(&self, id: HostId, internal_port: u16) -> Result<bool, Error> {
+    pub async fn retire_binding(&self, id: HostId, bind_id: BindingId) -> Result<bool, Error> {
         let (ctrl, pkg_id) = {
             let data = self.data.lock().await;
             (data.net_controller()?, data.id.clone())
@@ -1653,13 +1663,15 @@ impl NetService {
                     return Ok(false);
                 };
                 let mut retired = false;
-                if let Some(bind) = host.as_bindings_mut().remove(&internal_port)? {
+                if let Some(bind) = host.as_bindings_mut().remove(&bind_id)? {
                     bind.de()?.release(&mut ports);
                     retired = true;
                 }
-                if let Some(range) = host.as_binding_ranges_mut().remove(&internal_port)? {
-                    range.de()?.release(&mut ports);
-                    retired = true;
+                if let Some(start) = bind_id.as_port() {
+                    if let Some(range) = host.as_binding_ranges_mut().remove(&start)? {
+                        range.de()?.release(&mut ports);
+                        retired = true;
+                    }
                 }
                 if !retired {
                     return Ok(false);

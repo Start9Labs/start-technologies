@@ -137,6 +137,7 @@ mod tests {
 
         let mut binding = BindInfo::new(
             &mut AvailablePorts::new(),
+            80,
             BindOptions {
                 transport: Default::default(),
                 preferred_external_port: 8080,
@@ -161,13 +162,13 @@ mod tests {
             .insecure
             .insert(("192.0.2.10".into(), 8080, "eth0".parse().unwrap()));
         let mut host = Host::default();
-        host.bindings.insert(80, binding);
+        host.bindings.insert(80.into(), binding);
         let callbacks = ServiceCallbacks::default();
         let arguments = callbacks.get_host_info.arguments;
         let values = arguments(imbl_value::to_value(&host).unwrap()).unwrap();
         assert_eq!(values.len(), 1);
         let projected: Host = imbl_value::from_value(values[0].clone()).unwrap();
-        assert!(projected.bindings[&80].addresses.available.is_empty());
+        assert!(projected.bindings["80"].addresses.available.is_empty());
         assert_eq!(arguments(Value::Null).unwrap(), vector![Value::Null]);
     }
 

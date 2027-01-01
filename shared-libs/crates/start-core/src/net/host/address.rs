@@ -5,7 +5,6 @@ use imbl_value::InternedString;
 use rpc_toolkit::{Context, Empty, HandlerArgs, HandlerExt, ParentHandler, from_fn_async};
 use serde::{Deserialize, Serialize};
 
-use crate::GatewayId;
 use crate::context::{CliContext, RpcContext};
 use crate::db::model::DatabaseModel;
 use crate::hostname::ServerHostname;
@@ -22,6 +21,7 @@ use crate::net::service_interface::HostnameMetadata;
 use crate::net::vhost::ACME_CHALLENGE_PORT;
 use crate::prelude::*;
 use crate::util::serde::{HandlerExtSerde, display_serializable};
+use crate::{BindingId, GatewayId};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -230,8 +230,9 @@ pub struct AddPublicDomainParams {
     pub acme: Option<AcmeProvider>,
     #[arg(help = "help.arg.gateway-id")]
     pub gateway: GatewayId,
-    #[arg(help = "help.arg.internal-port")]
-    pub internal_port: u16,
+    #[arg(help = "help.arg.bind-id")]
+    #[serde(alias = "internalPort")]
+    pub bind_id: BindingId,
 }
 
 rpc_toolkit::reflect_ts!(AddPublicDomainParams);
@@ -326,34 +327,36 @@ fn reconcile_private_domain_on_sibling(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum PublicDomainTarget {
-    Binding(u16),
+    Binding(BindingId),
     Range(u16),
 }
 
 impl Host {
     fn public_domain_target(
         &self,
-        internal_port: u16,
+        bind_id: &BindingId,
         fqdn: &InternedString,
     ) -> Result<(PublicDomainTarget, u16), Error> {
-        let binding = self.bindings.get(&internal_port);
-        let range = self.binding_ranges.get(&internal_port);
+        let binding = self.bindings.get(bind_id);
+        let range = bind_id
+            .as_port()
+            .and_then(|start| self.binding_ranges.get_key_value(&start));
         // A dormant binding may share the active range's start port.
         let (target, addresses) = match (binding, range) {
             (Some(binding), range)
-                if binding.enabled || range.is_none_or(|range| !range.enabled) =>
+                if binding.enabled || range.is_none_or(|(_, range)| !range.enabled) =>
             {
                 (
-                    PublicDomainTarget::Binding(internal_port),
+                    PublicDomainTarget::Binding(bind_id.clone()),
                     &binding.addresses,
                 )
             }
-            (_, Some(range)) => (PublicDomainTarget::Range(internal_port), &range.addresses),
+            (_, Some((start, range))) => (PublicDomainTarget::Range(*start), &range.addresses),
             _ => {
                 return Err(Error::new(
-                    eyre!("binding not found for internal port {internal_port}"),
+                    eyre!("binding {bind_id} not found"),
                     ErrorKind::NotFound,
                 ));
             }
@@ -366,7 +369,7 @@ impl Host {
             .and_then(|address| address.port)
             .ok_or_else(|| {
                 Error::new(
-                    eyre!("no public address found for {fqdn} on port {internal_port}"),
+                    eyre!("no public address found for {fqdn} on binding {bind_id}"),
                     ErrorKind::NotFound,
                 )
             })?;
@@ -379,10 +382,12 @@ impl Host {
         fqdn: &InternedString,
         gateway: &GatewayId,
     ) {
-        let bindings = self
-            .bindings
-            .iter_mut()
-            .map(|(&port, binding)| (PublicDomainTarget::Binding(port), &mut binding.addresses));
+        let bindings = self.bindings.iter_mut().map(|(id, binding)| {
+            (
+                PublicDomainTarget::Binding(id.clone()),
+                &mut binding.addresses,
+            )
+        });
         let ranges = self
             .binding_ranges
             .iter_mut()
@@ -422,14 +427,14 @@ impl Model<Host> {
     /// Call between `update_addresses` passes, only for newly-created bindings.
     pub fn reconcile_public_domains_on_new_binding(
         &mut self,
-        internal_port: u16,
+        bind_id: &BindingId,
     ) -> Result<(), Error> {
         let public_domains = self.public_domain_gateways()?;
         if public_domains.is_empty() {
             return Ok(());
         }
         self.as_bindings_mut().mutate(|b| {
-            if let Some(bind) = b.get_mut(&internal_port) {
+            if let Some(bind) = b.get_mut(bind_id) {
                 for (fqdn, gateway) in &public_domains {
                     reconcile_public_domain_on_sibling(&mut bind.addresses, fqdn, gateway);
                 }
@@ -467,7 +472,7 @@ fn configure_public_domain<Kind: HostApiKind>(
         fqdn,
         acme,
         gateway,
-        internal_port,
+        bind_id,
     } = params;
     if let Some(acme) = acme {
         if !db
@@ -515,7 +520,7 @@ fn configure_public_domain<Kind: HostApiKind>(
     host.derive_addresses(&hostname, &gateways, &available_ports)?;
 
     let ext_port = host.mutate(|host| {
-        let (target, port) = host.public_domain_target(*internal_port, fqdn)?;
+        let (target, port) = host.public_domain_target(bind_id, fqdn)?;
         // Re-adding a domain preserves the operator's address choices.
         if is_new {
             host.enable_new_public_domain(target, fqdn, gateway);
@@ -775,6 +780,7 @@ mod test {
     fn single(port: u16, ssl_port: Option<u16>) -> BindInfo {
         BindInfo::new(
             &mut AvailablePorts::new(),
+            port,
             BindOptions {
                 transport: Default::default(),
                 preferred_external_port: port,
@@ -836,14 +842,14 @@ mod test {
         )
     }
 
-    fn add_domain(db: &mut DatabaseModel, internal_port: u16) -> Result<u16, Error> {
+    fn add_domain(db: &mut DatabaseModel, bind_id: u16) -> Result<u16, Error> {
         configure_public_domain::<ForPackage>(
             db,
             &AddPublicDomainParams {
                 fqdn: InternedString::intern(FQDN),
                 acme: None,
                 gateway: gw("wg1"),
-                internal_port,
+                bind_id: bind_id.into(),
             },
             &inheritance(),
         )
@@ -892,7 +898,7 @@ mod test {
             .enabled
             .insert("64.23.194.12:44000".parse().unwrap());
         host.binding_ranges.insert(21121, exposed);
-        host.bindings.insert(8080, single(8080, Some(8443)));
+        host.bindings.insert(8080.into(), single(8080, Some(8443)));
         let mut db = database(host);
 
         add_domain(&mut db, 21115).unwrap();
@@ -910,8 +916,8 @@ mod test {
             &host.binding_ranges[&21121].addresses,
             44000
         ));
-        assert!(domain_disabled(&host.bindings[&8080].addresses, 8080));
-        assert!(domain_disabled(&host.bindings[&8080].addresses, 8443));
+        assert!(domain_disabled(&host.bindings["8080"].addresses, 8080));
+        assert!(domain_disabled(&host.bindings["8080"].addresses, 8443));
     }
 
     #[test]
@@ -957,13 +963,13 @@ mod test {
         for selected in ["64.23.194.12:9090", "[2001:db8::1]:9090"] {
             let selected: std::net::SocketAddr = selected.parse().unwrap();
             let mut host = Host::default();
-            host.bindings.insert(8080, single(8080, Some(8443)));
+            host.bindings.insert(8080.into(), single(8080, Some(8443)));
             let mut sibling = single(9090, None);
             sibling.addresses.enabled.insert(selected);
             if let std::net::SocketAddr::V6(gua) = selected {
                 sibling.addresses.gua_wan.insert(gua);
             }
-            host.bindings.insert(9090, sibling);
+            host.bindings.insert(9090.into(), sibling);
             let mut db = database(host);
             let hostname = ServerHostname::load(db.as_public().as_server_info()).unwrap();
             let mut gateways = db
@@ -991,11 +997,11 @@ mod test {
             add_domain(&mut db, 8080).unwrap();
 
             let host = package_host(&mut db).de().unwrap();
-            let sibling = &host.bindings[&9090].addresses;
+            let sibling = &host.bindings["9090"].addresses;
             assert!(sibling.enabled.contains(&selected));
             assert!(sibling.enabled().contains(&domain(false, 9090, "wg1")));
             assert!(
-                host.bindings[&8080]
+                host.bindings["8080"]
                     .addresses
                     .enabled()
                     .contains(&domain(true, 8443, "wg1"))
@@ -1006,14 +1012,14 @@ mod test {
     #[test]
     fn adding_a_domain_flips_a_mixed_sibling_on_and_leaves_an_all_off_sibling_off() {
         let mut host = Host::default();
-        host.bindings.insert(8080, single(8080, None));
+        host.bindings.insert(8080.into(), single(8080, None));
         let mut mixed = single(9090, None);
         mixed
             .addresses
             .enabled
             .insert("64.23.194.12:9090".parse().unwrap());
-        host.bindings.insert(9090, mixed);
-        host.bindings.insert(7070, single(7070, None));
+        host.bindings.insert(9090.into(), mixed);
+        host.bindings.insert(7070.into(), single(7070, None));
         let mut db = database(host);
         let hostname = ServerHostname::load(db.as_public().as_server_info()).unwrap();
         let gateways = db
@@ -1031,7 +1037,7 @@ mod test {
         add_domain(&mut db, 8080).unwrap();
 
         let host = package_host(&mut db).de().unwrap();
-        let mixed = &host.bindings[&9090].addresses;
+        let mixed = &host.bindings["9090"].addresses;
         assert!(
             mixed
                 .enabled
@@ -1043,7 +1049,7 @@ mod test {
                 .contains(&"[2001:db8::1]:9090".parse().unwrap())
         );
         assert!(mixed.enabled().contains(&domain(false, 9090, "wg1")));
-        let off = &host.bindings[&7070].addresses;
+        let off = &host.bindings["7070"].addresses;
         assert!(off.gua_wan.is_empty());
         assert!(!off.enabled().contains(&domain(false, 7070, "wg1")));
     }
@@ -1051,14 +1057,14 @@ mod test {
     #[test]
     fn single_port_target_prefers_tls_probe_and_enables_dual_stack_plaintext() {
         let mut host = Host::default();
-        host.bindings.insert(8080, single(8080, Some(8443)));
+        host.bindings.insert(8080.into(), single(8080, Some(8443)));
         host.binding_ranges.insert(21115, range(42000));
         let mut db = database(host);
 
         assert_eq!(add_domain(&mut db, 8080).unwrap(), 8443);
 
         let host = package_host(&mut db).de().unwrap();
-        let addresses = &host.bindings[&8080].addresses;
+        let addresses = &host.bindings["8080"].addresses;
         assert!(
             addresses
                 .enabled
@@ -1086,7 +1092,7 @@ mod test {
             add_domain(&mut db, 21116)
                 .unwrap_err()
                 .to_string()
-                .contains("binding not found")
+                .contains("binding 21116 not found")
         );
     }
 
@@ -1095,7 +1101,7 @@ mod test {
         let mut host = Host::default();
         let mut dormant = single(21115, None);
         dormant.enabled = false;
-        host.bindings.insert(21115, dormant);
+        host.bindings.insert(21115.into(), dormant);
         host.binding_ranges.insert(21115, range(42000));
         let mut db = database(host);
 
@@ -1106,13 +1112,13 @@ mod test {
             &host.binding_ranges[&21115].addresses,
             42000
         ));
-        assert!(domain_disabled(&host.bindings[&21115].addresses, 21115));
+        assert!(domain_disabled(&host.bindings["21115"].addresses, 21115));
     }
 
     #[test]
     fn active_single_port_binding_takes_precedence_over_a_dormant_range() {
         let mut host = Host::default();
-        host.bindings.insert(21115, single(21115, None));
+        host.bindings.insert(21115.into(), single(21115, None));
         let mut dormant = range(42000);
         dormant.enabled = false;
         host.binding_ranges.insert(21115, dormant);
@@ -1121,7 +1127,7 @@ mod test {
         assert_eq!(add_domain(&mut db, 21115).unwrap(), 21115);
 
         let host = package_host(&mut db).de().unwrap();
-        assert!(!domain_disabled(&host.bindings[&21115].addresses, 21115));
+        assert!(!domain_disabled(&host.bindings["21115"].addresses, 21115));
         assert!(domain_disabled(
             &host.binding_ranges[&21115].addresses,
             42000
@@ -1135,7 +1141,7 @@ mod test {
         let mut db = database(host);
         add_domain(&mut db, 21115).unwrap();
         let mut server_host = Host::default();
-        server_host.bindings.insert(80, single(80, None));
+        server_host.bindings.insert(80.into(), single(80, None));
         server_host.public_domains.insert(
             InternedString::intern(FQDN),
             PublicDomainConfig {

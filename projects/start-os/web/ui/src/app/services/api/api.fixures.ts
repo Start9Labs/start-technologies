@@ -1992,7 +1992,7 @@ PersistentKeepalive = 25`
           packageId: string
           interfaceId: string
           hostId: string
-          internalPort: number
+          bindId: string
         }>(),
       }),
     )
@@ -2681,6 +2681,7 @@ PersistentKeepalive = 25`
         bindings: {
           443: {
             enabled: true,
+            internalPort: 443,
             net: {
               assignedPort: null,
               assignedSslPort: 443,
@@ -2757,7 +2758,7 @@ PersistentKeepalive = 25`
                 addressInfo: {
                   username: null,
                   hostId: 'abcdefg',
-                  internalPort: 443,
+                  bindId: '443',
                   scheme: 'http',
                   sslScheme: 'https',
                   suffix: '',
@@ -2775,6 +2776,7 @@ PersistentKeepalive = 25`
         bindings: {
           8332: {
             enabled: true,
+            internalPort: 8332,
             net: {
               assignedPort: 8332,
               assignedSslPort: null,
@@ -2805,7 +2807,7 @@ PersistentKeepalive = 25`
                 addressInfo: {
                   username: null,
                   hostId: 'bcdefgh',
-                  internalPort: 8332,
+                  bindId: '8332',
                   scheme: 'http',
                   sslScheme: 'https',
                   suffix: '',
@@ -2823,6 +2825,7 @@ PersistentKeepalive = 25`
         bindings: {
           8333: {
             enabled: true,
+            internalPort: 8333,
             net: {
               assignedPort: 8333,
               assignedSslPort: null,
@@ -2853,7 +2856,7 @@ PersistentKeepalive = 25`
                 addressInfo: {
                   username: null,
                   hostId: 'cdefghi',
-                  internalPort: 8333,
+                  bindId: '8333',
                   scheme: 'bitcoin',
                   sslScheme: null,
                   suffix: '',

@@ -112,7 +112,44 @@ describe('host', () => {
     void _typecheck
   })
 
-  describe('MultiHost.retire / retirePort', () => {
+  describe('MultiHost.bindPort', () => {
+    test('a named binding keeps its ID apart from the port it forwards to', async () => {
+      const bind = jest.fn(async (_: unknown) => null)
+      const host = sdk.MultiHost.of({ bind } as unknown as Effects, 'peer')
+      const origin = await host.bindPort('peer', {
+        protocol: null,
+        internalPort: 49152,
+        preferredExternalPort: 8333,
+        addSsl: null,
+        secure: { ssl: false },
+      })
+      expect(bind.mock.calls[0][0]).toMatchObject({
+        id: 'peer',
+        bindId: 'peer',
+        internalPort: 49152,
+      })
+      expect(
+        origin.build({
+          username: null,
+          path: '',
+          query: {},
+          schemeOverride: null,
+        }).bindId,
+      ).toBe('peer')
+    })
+
+    test('a name does not stand in for a port', async () => {
+      const bind = jest.fn(async () => null)
+      const host = sdk.MultiHost.of({ bind } as unknown as Effects, 'peer')
+      await expect(
+        // @ts-expect-error a named binding requires internalPort
+        host.bindPort('peer', { protocol: 'http' }),
+      ).rejects.toThrow('requires an internalPort')
+      expect(bind).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('MultiHost.retire / retireBinding', () => {
     test('retire forwards the host id', async () => {
       const retireHost = jest.fn(async () => true)
       const host = sdk.MultiHost.of({ retireHost } as unknown as Effects, 'ui')
@@ -120,17 +157,16 @@ describe('host', () => {
       expect(retireHost).toHaveBeenCalledWith({ id: 'ui' })
     })
 
-    // The positional port becomes a named field — the shape most likely to rot.
-    test('retirePort forwards the host id and the port', async () => {
+    test('retireBinding forwards the host id and the binding id', async () => {
       const retireBinding = jest.fn(async () => false)
       const host = sdk.MultiHost.of(
         { retireBinding } as unknown as Effects,
         'api',
       )
-      await expect(host.retirePort(9090)).resolves.toBe(false)
+      await expect(host.retireBinding('metrics')).resolves.toBe(false)
       expect(retireBinding).toHaveBeenCalledWith({
         id: 'api',
-        internalPort: 9090,
+        bindId: 'metrics',
       })
     })
   })

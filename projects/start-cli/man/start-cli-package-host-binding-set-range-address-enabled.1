@@ -4,7 +4,7 @@
 .SH NAME
 start\-cli\-package\-host\-binding\-set\-range\-address\-enabled \- Set a gateway address enabled for a port\-range binding
 .SH SYNOPSIS
-\fBstart\-cli package host binding set\-range\-address\-enabled\fR <\fB\-\-address\fR> [\fB\-\-enabled\fR] [\fB\-\-allow\-insecure\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIINTERNAL_PORT\fR>
+\fBstart\-cli package host binding set\-range\-address\-enabled\fR <\fB\-\-address\fR> [\fB\-\-enabled\fR] [\fB\-\-allow\-insecure\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIBIND_ID\fR>
 .SH DESCRIPTION
 Set a gateway address enabled for a port\-range binding
 .SH OPTIONS
@@ -31,5 +31,5 @@ Accept plaintext traffic that devices on this network, or private networks route
 \fB\-h\fR, \fB\-\-help\fR
 Print help
 .TP
-<\fIINTERNAL_PORT\fR>
-Internal port number
+<\fIBIND_ID\fR>
+Binding ID: the internal port unless the service chose a name, or a port range\*(Aqs first internal port

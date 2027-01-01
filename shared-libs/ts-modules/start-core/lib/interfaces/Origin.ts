@@ -6,7 +6,7 @@ import { ServiceInterfaceBuilder } from './ServiceInterfaceBuilder'
 export class Origin {
   constructor(
     readonly host: MultiHost,
-    readonly internalPort: number,
+    readonly bindId: string | number,
     readonly scheme: string | null,
     readonly sslScheme: string | null,
   ) {}
@@ -27,7 +27,7 @@ export class Origin {
 
     return {
       hostId: this.host.options.id,
-      internalPort: this.internalPort,
+      bindId: `${this.bindId}`,
       scheme: schemeOverride ? schemeOverride.noSsl : this.scheme,
       sslScheme: schemeOverride ? schemeOverride.ssl : this.sslScheme,
       suffix: `${path}${qp}`,

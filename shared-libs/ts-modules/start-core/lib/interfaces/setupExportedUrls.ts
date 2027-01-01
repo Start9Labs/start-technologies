@@ -1,4 +1,5 @@
-import { Effects, PluginHostnameInfo } from '../types'
+import { ExportedHostname } from '../Effects'
+import { Effects } from '../types'
 
 export type SetExportedUrls = (opts: { effects: Effects }) => Promise<void>
 export type UpdateExportedUrls = (effects: Effects) => Promise<null>
@@ -6,7 +7,7 @@ export type SetupExportedUrls = (fn: SetExportedUrls) => UpdateExportedUrls
 
 export const setupExportedUrls: SetupExportedUrls = (fn: SetExportedUrls) => {
   return (async (effects: Effects) => {
-    const urls: PluginHostnameInfo[] = []
+    const urls: ExportedHostname[] = []
     await fn({
       effects: {
         ...effects,

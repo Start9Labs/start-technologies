@@ -4,7 +4,7 @@
 .SH NAME
 start\-cli\-package\-host\-address\-domain\-public\-add \- Add a public domain to this host
 .SH SYNOPSIS
-\fBstart\-cli package host address domain public add\fR [\fB\-\-acme\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIFQDN\fR> <\fIGATEWAY\fR> <\fIINTERNAL_PORT\fR>
+\fBstart\-cli package host address domain public add\fR [\fB\-\-acme\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIFQDN\fR> <\fIGATEWAY\fR> <\fIBIND_ID\fR>
 .SH DESCRIPTION
 Add a public domain to this host
 .SH OPTIONS
@@ -21,5 +21,5 @@ Fully qualified domain name
 <\fIGATEWAY\fR>
 Gateway identifier
 .TP
-<\fIINTERNAL_PORT\fR>
-Internal port number
+<\fIBIND_ID\fR>
+Binding ID: the internal port unless the service chose a name, or a port range\*(Aqs first internal port

@@ -2,6 +2,7 @@ use clap::Parser;
 use serde::{Deserialize, Serialize};
 
 use super::{BindInfo, HostnameMetadata};
+use crate::BindingId;
 use crate::context::RpcContext;
 use crate::db::model::DatabaseModel;
 use crate::hostname::ServerHostname;
@@ -16,8 +17,9 @@ mod tests;
 #[group(skip)]
 #[serde(rename_all = "camelCase")]
 pub struct ReassignPortParams {
-    #[arg(help = "help.arg.internal-port")]
-    internal_port: u16,
+    #[arg(help = "help.arg.bind-id")]
+    #[serde(alias = "internalPort")]
+    bind_id: BindingId,
     #[arg(help = "help.arg.port", value_parser = clap::value_parser!(u16).range(1..))]
     external_port: u16,
     #[arg(long, help = "help.arg.binding-ssl-port")]
@@ -60,8 +62,8 @@ fn reassign<Kind: HostApiKind>(
         .as_bindings_mut()
         .mutate(|bindings| {
             let binding = bindings
-                .get_mut(&params.internal_port)
-                .or_not_found(params.internal_port)?;
+                .get_mut(&params.bind_id)
+                .or_not_found(&params.bind_id)?;
             move_assigned_port(
                 binding,
                 &mut ports,
@@ -85,8 +87,8 @@ fn reassign<Kind: HostApiKind>(
         let previous = host.as_bindings().de()?;
         host.update_addresses(&hostname, &gateways, &ports)?;
         host.as_bindings_mut().mutate(|bindings| {
-            for (port, binding) in bindings.iter_mut() {
-                let Some(previous) = previous.get(port) else {
+            for (id, binding) in bindings.iter_mut() {
+                let Some(previous) = previous.get(id) else {
                     continue;
                 };
                 for old in previous.addresses.available.iter().filter(|address| {

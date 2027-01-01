@@ -8,6 +8,7 @@ import { TableComponent } from 'src/app/routes/portal/components/table.component
 import { ActionService } from 'src/app/services/action.service'
 import {
   MappedServiceInterface,
+  pluginBindId,
   PluginAddressGroup,
 } from '../../interface.service'
 import { PluginItemComponent } from './item.component'
@@ -106,7 +107,7 @@ export class PluginAddressesComponent {
           packageId: this.packageId(),
           hostId: addressInfo.hostId,
           interfaceId: iface.id,
-          internalPort: addressInfo.internalPort,
+          ...pluginBindId(addressInfo),
         },
       },
     })

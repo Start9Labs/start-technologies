@@ -282,7 +282,7 @@ export class GatewayComponent {
       fqdn,
       gateway: gatewayId,
       acme: !authority || authority === 'local' ? null : authority,
-      internalPort: iface?.addressInfo.internalPort || 80,
+      bindId: iface?.addressInfo.bindId || 80,
     }
 
     return this.tasks.run(async () => {

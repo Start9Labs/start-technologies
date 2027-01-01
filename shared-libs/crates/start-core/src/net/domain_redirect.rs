@@ -212,7 +212,8 @@ mod test {
             address_info: AddressInfo {
                 username: None,
                 host_id: HostId::from(Id::try_from("ui".to_owned()).unwrap()),
-                internal_port: 80,
+                bind_id: 80.into(),
+                internal_port: None,
                 scheme: plain_scheme(ssl_scheme).map(InternedString::intern),
                 ssl_scheme: ssl_scheme.map(InternedString::intern),
                 suffix: String::new(),
@@ -230,6 +231,7 @@ mod test {
         let iface = interface(ssl_scheme, kind);
         BindInfo {
             enabled: true,
+            internal_port: 80,
             options: BindOptions {
                 transport: Default::default(),
                 preferred_external_port: 80,

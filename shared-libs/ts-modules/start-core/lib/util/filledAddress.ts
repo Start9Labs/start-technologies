@@ -3,6 +3,7 @@ import { knownProtocols } from '../interfaces/Host'
 import {
   AddressInfo,
   BindInfo,
+  CompatibleBindIdInput,
   DerivedAddressInfo,
   Host,
   Hostname,
@@ -228,7 +229,7 @@ export type FilledBindInfo = Omit<BindInfo, 'interfaces'> & {
 
 /** A {@link Host} whose single-port bindings expose {@link Filled} interface addresses. Returned by `sdk.host.get`/`getOwn`. */
 export type FilledHost = Omit<Host, 'bindings'> & {
-  bindings: { [internalPort: number]: FilledBindInfo }
+  bindings: { [bindId: string]: FilledBindInfo }
 }
 const either =
   <A>(...args: ((a: A) => boolean)[]) =>
@@ -439,6 +440,9 @@ export function filterNonLocal(hostnames: HostnameInfo[]): HostnameInfo[] {
   return filterRec(hostnames, nonLocalFilter, false)
 }
 
+/** Names a binding by ID. `internalPort` is the legacy name for the ID. */
+export type BindIdRef = CompatibleBindIdInput
+
 const HELPER_KEYS = [
   'toUrl',
   'format',
@@ -451,11 +455,14 @@ const HELPER_KEYS = [
 
 export const filledAddress = (
   host: Host,
-  addressInfo: AddressInfo,
+  address: Omit<AddressInfo, 'bindId' | 'internalPort'> & BindIdRef,
 ): FilledAddressInfo => {
+  const bindId = `${'bindId' in address ? address.bindId : address.internalPort}`
+  const addressInfo = { ...address, bindId }
   const toUrl = addressHostToUrl.bind(null, addressInfo)
-  const binding = host.bindings[addressInfo.internalPort]
-  const hostnames = binding ? getEnabledAddresses(binding.addresses) : []
+  const hostnames = Object.prototype.hasOwnProperty.call(host.bindings, bindId)
+    ? getEnabledAddresses(host.bindings[bindId].addresses)
+    : []
 
   function filledAddressFromHostnames<F extends Filter>(
     hostnames: HostnameInfo[],
@@ -536,8 +543,8 @@ export const filledAddress = (
  */
 export function fillHost(host: Host): FilledHost {
   const bindings = Object.fromEntries(
-    Object.entries(host.bindings).map(([internalPort, bind]) => [
-      internalPort,
+    Object.entries(host.bindings).map(([bindId, bind]) => [
+      bindId,
       {
         ...bind,
         interfaces: Object.fromEntries(

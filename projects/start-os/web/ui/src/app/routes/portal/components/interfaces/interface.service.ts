@@ -96,6 +96,16 @@ function getAddressType(h: T.HostnameInfo): string {
   }
 }
 
+/** Earlier URL plugins read `internalPort`. */
+export function pluginBindId({ bindId }: T.AddressInfo) {
+  const port = Number.parseInt(bindId, 10)
+  return {
+    bindId,
+    internalPort:
+      port >= 0 && port <= 65535 && `${port}` === bindId ? port : bindId,
+  }
+}
+
 @Injectable({
   providedIn: 'root',
 })
@@ -142,8 +152,7 @@ export class InterfaceService {
           ),
           // This interface's own binding: gates whether port/firewall tests are
           // meaningful while the service is stopped (see MappedServiceInterface).
-          addSsl:
-            !!host?.bindings[iFace.addressInfo.internalPort]?.options.addSsl,
+          addSsl: !!host?.bindings[iFace.addressInfo.bindId]?.options.addSsl,
           sharedHostNames,
         }
       })
@@ -154,15 +163,12 @@ export class InterfaceService {
           .filter(([, range]) => range.interface)
           .map<MappedServiceInterface>(([key, range]) => {
             const iface = range.interface!
-            const internalStartPort = Number(key)
             const end = range.externalStartPort + range.numberOfPorts - 1
-            // Representative addressInfo: `internalPort` is the range's internal
-            // start port (its key in bindingRanges) so the per-address toggle
-            // and add-domain effects target the range; `scheme` prefixes URLs.
+            // The address toggle and add-domain requests reach a range by its key.
             const addressInfo: T.AddressInfo = {
               username: null,
               hostId,
-              internalPort: internalStartPort,
+              bindId: key,
               scheme: iface.scheme,
               sslScheme: null,
               suffix: '',
@@ -196,7 +202,7 @@ export class InterfaceService {
             }
           }),
       )
-      .sort((a, b) => a.addressInfo.internalPort - b.addressInfo.internalPort)
+      .sort((a, b) => +a.addressInfo.bindId - +b.addressInfo.bindId)
 
     return [...single, ...ranges]
   }
@@ -206,7 +212,7 @@ export class InterfaceService {
     host: T.Host,
     gateways: GatewayPlus[],
   ): GatewayAddressGroup[] {
-    const binding = host.bindings[serviceInterface.addressInfo.internalPort]
+    const binding = host.bindings[serviceInterface.addressInfo.bindId]
     if (!binding) return []
 
     return this.buildGatewayGroups(
@@ -329,7 +335,7 @@ export class InterfaceService {
     host: T.Host,
     allPackageData?: Record<string, T.PackageDataEntry>,
   ): PluginAddressGroup[] {
-    const binding = host.bindings[serviceInterface.addressInfo.internalPort]
+    const binding = host.bindings[serviceInterface.addressInfo.bindId]
     if (!binding) return []
 
     const addr = binding.addresses

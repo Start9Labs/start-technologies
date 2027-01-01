@@ -290,7 +290,7 @@ Add a private domain to the server host.
 
 Remove a private domain from the server host.
 
-### `start-cli server host address domain public add <FQDN> <GATEWAY> <INTERNAL_PORT>`
+### `start-cli server host address domain public add <FQDN> <GATEWAY> <BIND_ID>`
 
 Add a public domain to the server host.
 
@@ -302,11 +302,11 @@ Remove a public domain from the server host.
 
 ### `start-cli server host binding list`
 
-List network bindings for the server host.
+List single-port bindings for the server host, with the ID that other commands take as `<BIND_ID>`. For commands that target a port range, use the range's first internal port.
 
 - `--format` — Output format
 
-### `start-cli server host binding reassign-port <INTERNAL_PORT> <EXTERNAL_PORT>`
+### `start-cli server host binding reassign-port <BIND_ID> <EXTERNAL_PORT>`
 
 Change the server binding's assigned external port, preserving its address enable/disable settings. The chosen port must be available and not reserved for a host daemon. The server UI's SSL port is fixed at 443; `--ssl` accepts 443 to retain or restore that assignment.
 
@@ -314,7 +314,7 @@ Change the server binding's assigned external port, preserving its address enabl
 
 Preferred ports stay unchanged. TLS domains continue to use the preferred port when a shared TLS listener serves it; otherwise they use the assigned SSL port. Update any router forwarding rules for addresses whose port changes.
 
-### `start-cli server host binding set-address-enabled <INTERNAL_PORT>`
+### `start-cli server host binding set-address-enabled <BIND_ID>`
 
 Enable or disable a specific address binding.
 
@@ -450,7 +450,7 @@ Add a private domain to a service host.
 
 Remove a private domain from a service host.
 
-### `start-cli package host address domain public add <FQDN> <GATEWAY> <INTERNAL_PORT>`
+### `start-cli package host address domain public add <FQDN> <GATEWAY> <BIND_ID>`
 
 Add a public domain to a service host.
 
@@ -462,19 +462,19 @@ Remove a public domain from a service host.
 
 ### `start-cli package host binding list`
 
-List network bindings for a service host.
+List single-port bindings for a service host, with the ID that other commands take as `<BIND_ID>`. For commands that target a port range, use the range's first internal port.
 
 - `--format` — Output format
 
-### `start-cli package host <PACKAGE> binding <HOST> reassign-port <INTERNAL_PORT> <EXTERNAL_PORT>`
+### `start-cli package host <PACKAGE> binding <HOST> reassign-port <BIND_ID> <EXTERNAL_PORT>`
 
 Change a service binding's assigned external port, preserving its address enable/disable settings. The chosen port must be available, above 1024, and not reserved for a host daemon. The assignment survives service restarts.
 
 - `--ssl` — Change the assigned SSL port instead of the non-SSL port
 
-Preferred ports stay unchanged, with the same shared-TLS behavior as [server bindings](#start-cli-server-host-binding-reassign-port-internal_port-external_port).
+Preferred ports stay unchanged, with the same shared-TLS behavior as [server bindings](#start-cli-server-host-binding-reassign-port-bind_id-external_port).
 
-### `start-cli package host binding set-address-enabled <INTERNAL_PORT>`
+### `start-cli package host binding set-address-enabled <BIND_ID>`
 
 Enable or disable a specific address binding for a service.
 

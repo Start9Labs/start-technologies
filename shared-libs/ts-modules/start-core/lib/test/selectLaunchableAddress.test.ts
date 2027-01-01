@@ -7,7 +7,7 @@ import {
 const addressInfo: AddressInfo = {
   username: null,
   hostId: 'ui',
-  internalPort: 80,
+  bindId: '80',
   scheme: 'http',
   sslScheme: 'https',
   suffix: '/app?from=startos',

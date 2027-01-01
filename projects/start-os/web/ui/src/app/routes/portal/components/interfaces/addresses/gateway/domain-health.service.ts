@@ -96,7 +96,7 @@ export class DomainHealthService {
     gatewayId: string,
   ): Promise<void> {
     const params = {
-      internalPort: iface.addressInfo.internalPort,
+      bindId: iface.addressInfo.bindId,
       address: addr.hostnameInfo,
       enabled,
       package: packageId,
@@ -118,7 +118,7 @@ export class DomainHealthService {
           }
         } else {
           await this.api.rpc.server.host.binding.setAddressEnabled({
-            internalPort: 80,
+            bindId: 80,
             address: addr.hostnameInfo,
             enabled,
           })

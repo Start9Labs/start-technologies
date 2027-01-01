@@ -101,7 +101,7 @@ By default, subcontainers share `/dev` and `/sys` with the host. Setting `shared
 
 ### Volume Layers
 
-Volume layers require StartOS 0.4.3 or later. Keep the SDK's default OS version or declare at least `0.4.3` in the manifest.
+Volume layers require StartOS 0.4.3 or later, which the SDK's minimum already covers.
 
 A `VolumePath` names a path in one of the package's volumes: `{ volume: sdk.volumes.main, subpath: 'drivers' }`. Use `subpath: null` for the whole volume.
 

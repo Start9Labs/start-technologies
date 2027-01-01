@@ -4318,25 +4318,58 @@
         },
         "HostId": { "type": "string" },
         "AddPublicDomainParams": {
-          "type": "object",
-          "properties": {
-            "fqdn": { "type": "string" },
-            "acme": {
-              "default": null,
-              "anyOf": [{ "$ref": "#/$defs/AcmeProvider" }, { "type": "null" }]
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "fqdn": { "type": "string" },
+                "acme": {
+                  "anyOf": [
+                    { "$ref": "#/$defs/AcmeProvider" },
+                    { "type": "null" }
+                  ]
+                },
+                "gateway": { "$ref": "#/$defs/GatewayId" },
+                "bindId": { "$ref": "#/$defs/BindingId" },
+                "internalPort": { "$ref": "#/$defs/BindingId" }
+              },
+              "required": ["fqdn", "gateway", "bindId"]
             },
-            "gateway": { "$ref": "#/$defs/GatewayId" },
-            "internalPort": {
+            {
+              "type": "object",
+              "properties": {
+                "fqdn": { "type": "string" },
+                "acme": {
+                  "anyOf": [
+                    { "$ref": "#/$defs/AcmeProvider" },
+                    { "type": "null" }
+                  ]
+                },
+                "gateway": { "$ref": "#/$defs/GatewayId" },
+                "bindId": { "$ref": "#/$defs/BindingId" },
+                "internalPort": { "$ref": "#/$defs/BindingId" }
+              },
+              "required": ["fqdn", "gateway", "internalPort"]
+            }
+          ]
+        },
+        "AcmeProvider": { "type": "string" },
+        "GatewayId": { "type": "string" },
+        "BindingId": {
+          "description": "Names a binding within its host.\nA port range answers to its internal start port, and no enabled binding may take that name.",
+          "$ref": "#/$defs/PortOrId"
+        },
+        "PortOrId": {
+          "anyOf": [
+            {
               "type": "integer",
               "minimum": -9007199254740991,
               "maximum": 9007199254740991
-            }
-          },
-          "required": ["fqdn", "gateway", "internalPort"],
-          "additionalProperties": true
-        },
-        "AcmeProvider": { "type": "string" },
-        "GatewayId": { "type": "string" }
+            },
+            { "type": "string" }
+          ],
+          "description": "A binding ID as earlier SDKs spell it: a number where it is a port."
+        }
       },
       "type": "object"
     },
@@ -4579,18 +4612,31 @@
           "type": "object",
           "properties": {
             "enabled": { "type": "boolean" },
+            "internalPort": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991,
+              "description": "The container port external traffic is forwarded to. Independent of the binding's ID."
+            },
             "options": { "$ref": "#/$defs/BindOptions" },
             "net": { "$ref": "#/$defs/NetInfo" },
             "addresses": { "$ref": "#/$defs/DerivedAddressInfo" },
             "interfaces": {
               "default": {},
-              "description": "Service interfaces exported from this binding (`Origin.export`). A single\nbinding (host + internal port) may back several interfaces (e.g. a `ui`\nand an `api` on the same port), so this is keyed by interface id.",
+              "description": "Service interfaces exported from this binding (`Origin.export`).\nOne binding may back several, such as a `ui` and an `api` on one port.",
               "type": "object",
               "propertyNames": { "type": "string" },
               "additionalProperties": { "$ref": "#/$defs/ServiceInterface" }
             }
           },
-          "required": ["enabled", "options", "net", "addresses", "interfaces"],
+          "required": [
+            "enabled",
+            "internalPort",
+            "options",
+            "net",
+            "addresses",
+            "interfaces"
+          ],
           "additionalProperties": true
         },
         "BindOptions": {
@@ -5026,21 +5072,21 @@
         "AddressInfo": {
           "type": "object",
           "properties": {
-            "username": { "default": null, "type": ["string", "null"] },
+            "username": { "type": ["string", "null"] },
             "hostId": { "$ref": "#/$defs/HostId" },
+            "bindId": { "$ref": "#/$defs/BindingId" },
             "internalPort": {
-              "type": "integer",
-              "minimum": -9007199254740991,
-              "maximum": 9007199254740991
+              "description": "Deprecated name of `bindId`, present only in what services read.",
+              "anyOf": [{ "$ref": "#/$defs/PortOrId" }, { "type": "null" }]
             },
-            "scheme": { "default": null, "type": ["string", "null"] },
-            "sslScheme": { "default": null, "type": ["string", "null"] },
+            "scheme": { "type": ["string", "null"] },
+            "sslScheme": { "type": ["string", "null"] },
             "suffix": { "type": "string" }
           },
           "required": [
             "username",
             "hostId",
-            "internalPort",
+            "bindId",
             "scheme",
             "sslScheme",
             "suffix"
@@ -5048,6 +5094,21 @@
           "additionalProperties": true
         },
         "HostId": { "type": "string" },
+        "BindingId": {
+          "description": "Names a binding within its host.\nA port range answers to its internal start port, and no enabled binding may take that name.",
+          "type": "string"
+        },
+        "PortOrId": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            { "type": "string" }
+          ],
+          "description": "A binding ID as earlier SDKs spell it: a number where it is a port."
+        },
         "ServiceInterfaceType": {
           "type": "string",
           "enum": ["ui", "p2p", "api"]
@@ -5083,22 +5144,51 @@
         },
         "HostId": { "type": "string" },
         "ReassignPortParams": {
-          "type": "object",
-          "properties": {
-            "internalPort": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "bindId": { "$ref": "#/$defs/BindingId" },
+                "internalPort": { "$ref": "#/$defs/BindingId" },
+                "externalPort": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "ssl": { "type": "boolean" }
+              },
+              "required": ["externalPort", "bindId"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "bindId": { "$ref": "#/$defs/BindingId" },
+                "internalPort": { "$ref": "#/$defs/BindingId" },
+                "externalPort": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "ssl": { "type": "boolean" }
+              },
+              "required": ["externalPort", "internalPort"]
+            }
+          ]
+        },
+        "BindingId": {
+          "description": "Names a binding within its host.\nA port range answers to its internal start port, and no enabled binding may take that name.",
+          "$ref": "#/$defs/PortOrId"
+        },
+        "PortOrId": {
+          "anyOf": [
+            {
               "type": "integer",
               "minimum": -9007199254740991,
               "maximum": 9007199254740991
             },
-            "externalPort": {
-              "type": "integer",
-              "minimum": -9007199254740991,
-              "maximum": 9007199254740991
-            },
-            "ssl": { "default": false, "type": "boolean" }
-          },
-          "required": ["internalPort", "externalPort"],
-          "additionalProperties": true
+            { "type": "string" }
+          ],
+          "description": "A binding ID as earlier SDKs spell it: a number where it is a port."
         }
       },
       "type": "object"
@@ -5129,23 +5219,51 @@
         },
         "HostId": { "type": "string" },
         "BindingSetAddressEnabledParams": {
-          "type": "object",
-          "properties": {
-            "internalPort": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "bindId": { "$ref": "#/$defs/BindingId" },
+                "internalPort": { "$ref": "#/$defs/BindingId" },
+                "address": { "$ref": "#/$defs/HostnameInfo" },
+                "enabled": { "type": ["boolean", "null"] },
+                "allowInsecure": {
+                  "description": "Accepts readable and alterable plaintext traffic, including passwords.",
+                  "type": "boolean"
+                }
+              },
+              "required": ["address", "bindId"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "bindId": { "$ref": "#/$defs/BindingId" },
+                "internalPort": { "$ref": "#/$defs/BindingId" },
+                "address": { "$ref": "#/$defs/HostnameInfo" },
+                "enabled": { "type": ["boolean", "null"] },
+                "allowInsecure": {
+                  "description": "Accepts readable and alterable plaintext traffic, including passwords.",
+                  "type": "boolean"
+                }
+              },
+              "required": ["address", "internalPort"]
+            }
+          ]
+        },
+        "BindingId": {
+          "description": "Names a binding within its host.\nA port range answers to its internal start port, and no enabled binding may take that name.",
+          "$ref": "#/$defs/PortOrId"
+        },
+        "PortOrId": {
+          "anyOf": [
+            {
               "type": "integer",
               "minimum": -9007199254740991,
               "maximum": 9007199254740991
             },
-            "address": { "$ref": "#/$defs/HostnameInfo" },
-            "enabled": { "default": null, "type": ["boolean", "null"] },
-            "allowInsecure": {
-              "default": false,
-              "description": "Accepts readable and alterable plaintext traffic, including passwords.",
-              "type": "boolean"
-            }
-          },
-          "required": ["internalPort", "address"],
-          "additionalProperties": true
+            { "type": "string" }
+          ],
+          "description": "A binding ID as earlier SDKs spell it: a number where it is a port."
         },
         "HostnameInfo": {
           "type": "object",
@@ -5272,18 +5390,43 @@
         },
         "HostId": { "type": "string" },
         "BindingSetGuaWanParams": {
-          "type": "object",
-          "properties": {
-            "internalPort": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "bindId": { "$ref": "#/$defs/BindingId" },
+                "internalPort": { "$ref": "#/$defs/BindingId" },
+                "address": { "$ref": "#/$defs/HostnameInfo" },
+                "wan": { "type": "boolean" }
+              },
+              "required": ["address", "wan", "bindId"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "bindId": { "$ref": "#/$defs/BindingId" },
+                "internalPort": { "$ref": "#/$defs/BindingId" },
+                "address": { "$ref": "#/$defs/HostnameInfo" },
+                "wan": { "type": "boolean" }
+              },
+              "required": ["address", "wan", "internalPort"]
+            }
+          ]
+        },
+        "BindingId": {
+          "description": "Names a binding within its host.\nA port range answers to its internal start port, and no enabled binding may take that name.",
+          "$ref": "#/$defs/PortOrId"
+        },
+        "PortOrId": {
+          "anyOf": [
+            {
               "type": "integer",
               "minimum": -9007199254740991,
               "maximum": 9007199254740991
             },
-            "address": { "$ref": "#/$defs/HostnameInfo" },
-            "wan": { "type": "boolean" }
-          },
-          "required": ["internalPort", "address", "wan"],
-          "additionalProperties": true
+            { "type": "string" }
+          ],
+          "description": "A binding ID as earlier SDKs spell it: a number where it is a port."
         },
         "HostnameInfo": {
           "type": "object",
@@ -5410,23 +5553,51 @@
         },
         "HostId": { "type": "string" },
         "BindingSetAddressEnabledParams": {
-          "type": "object",
-          "properties": {
-            "internalPort": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "bindId": { "$ref": "#/$defs/BindingId" },
+                "internalPort": { "$ref": "#/$defs/BindingId" },
+                "address": { "$ref": "#/$defs/HostnameInfo" },
+                "enabled": { "type": ["boolean", "null"] },
+                "allowInsecure": {
+                  "description": "Accepts readable and alterable plaintext traffic, including passwords.",
+                  "type": "boolean"
+                }
+              },
+              "required": ["address", "bindId"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "bindId": { "$ref": "#/$defs/BindingId" },
+                "internalPort": { "$ref": "#/$defs/BindingId" },
+                "address": { "$ref": "#/$defs/HostnameInfo" },
+                "enabled": { "type": ["boolean", "null"] },
+                "allowInsecure": {
+                  "description": "Accepts readable and alterable plaintext traffic, including passwords.",
+                  "type": "boolean"
+                }
+              },
+              "required": ["address", "internalPort"]
+            }
+          ]
+        },
+        "BindingId": {
+          "description": "Names a binding within its host.\nA port range answers to its internal start port, and no enabled binding may take that name.",
+          "$ref": "#/$defs/PortOrId"
+        },
+        "PortOrId": {
+          "anyOf": [
+            {
               "type": "integer",
               "minimum": -9007199254740991,
               "maximum": 9007199254740991
             },
-            "address": { "$ref": "#/$defs/HostnameInfo" },
-            "enabled": { "default": null, "type": ["boolean", "null"] },
-            "allowInsecure": {
-              "default": false,
-              "description": "Accepts readable and alterable plaintext traffic, including passwords.",
-              "type": "boolean"
-            }
-          },
-          "required": ["internalPort", "address"],
-          "additionalProperties": true
+            { "type": "string" }
+          ],
+          "description": "A binding ID as earlier SDKs spell it: a number where it is a port."
         },
         "HostnameInfo": {
           "type": "object",
@@ -6540,42 +6711,88 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$defs": {
         "AddPublicDomainParams": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "fqdn": { "type": "string" },
+                "acme": {
+                  "anyOf": [
+                    { "$ref": "#/$defs/AcmeProvider" },
+                    { "type": "null" }
+                  ]
+                },
+                "gateway": { "$ref": "#/$defs/GatewayId" },
+                "bindId": { "$ref": "#/$defs/BindingId" },
+                "internalPort": { "$ref": "#/$defs/BindingId" }
+              },
+              "required": ["fqdn", "gateway", "bindId"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "fqdn": { "type": "string" },
+                "acme": {
+                  "anyOf": [
+                    { "$ref": "#/$defs/AcmeProvider" },
+                    { "type": "null" }
+                  ]
+                },
+                "gateway": { "$ref": "#/$defs/GatewayId" },
+                "bindId": { "$ref": "#/$defs/BindingId" },
+                "internalPort": { "$ref": "#/$defs/BindingId" }
+              },
+              "required": ["fqdn", "gateway", "internalPort"]
+            }
+          ]
+        },
+        "AcmeProvider": { "type": "string" },
+        "GatewayId": { "type": "string" },
+        "BindingId": {
+          "description": "Names a binding within its host.\nA port range answers to its internal start port, and no enabled binding may take that name.",
+          "$ref": "#/$defs/PortOrId"
+        },
+        "PortOrId": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            { "type": "string" }
+          ],
+          "description": "A binding ID as earlier SDKs spell it: a number where it is a port."
+        }
+      },
+      "anyOf": [
+        {
           "type": "object",
           "properties": {
             "fqdn": { "type": "string" },
             "acme": {
-              "default": null,
               "anyOf": [{ "$ref": "#/$defs/AcmeProvider" }, { "type": "null" }]
             },
             "gateway": { "$ref": "#/$defs/GatewayId" },
-            "internalPort": {
-              "type": "integer",
-              "minimum": -9007199254740991,
-              "maximum": 9007199254740991
-            }
+            "bindId": { "$ref": "#/$defs/BindingId" },
+            "internalPort": { "$ref": "#/$defs/BindingId" }
           },
-          "required": ["fqdn", "gateway", "internalPort"],
-          "additionalProperties": true
+          "required": ["fqdn", "gateway", "bindId"]
         },
-        "AcmeProvider": { "type": "string" },
-        "GatewayId": { "type": "string" }
-      },
-      "type": "object",
-      "properties": {
-        "fqdn": { "type": "string" },
-        "acme": {
-          "default": null,
-          "anyOf": [{ "$ref": "#/$defs/AcmeProvider" }, { "type": "null" }]
-        },
-        "gateway": { "$ref": "#/$defs/GatewayId" },
-        "internalPort": {
-          "type": "integer",
-          "minimum": -9007199254740991,
-          "maximum": 9007199254740991
+        {
+          "type": "object",
+          "properties": {
+            "fqdn": { "type": "string" },
+            "acme": {
+              "anyOf": [{ "$ref": "#/$defs/AcmeProvider" }, { "type": "null" }]
+            },
+            "gateway": { "$ref": "#/$defs/GatewayId" },
+            "bindId": { "$ref": "#/$defs/BindingId" },
+            "internalPort": { "$ref": "#/$defs/BindingId" }
+          },
+          "required": ["fqdn", "gateway", "internalPort"]
         }
-      },
-      "required": ["fqdn", "gateway", "internalPort"],
-      "additionalProperties": true
+      ],
+      "type": "object"
     },
     "outputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -6752,18 +6969,31 @@
           "type": "object",
           "properties": {
             "enabled": { "type": "boolean" },
+            "internalPort": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991,
+              "description": "The container port external traffic is forwarded to. Independent of the binding's ID."
+            },
             "options": { "$ref": "#/$defs/BindOptions" },
             "net": { "$ref": "#/$defs/NetInfo" },
             "addresses": { "$ref": "#/$defs/DerivedAddressInfo" },
             "interfaces": {
               "default": {},
-              "description": "Service interfaces exported from this binding (`Origin.export`). A single\nbinding (host + internal port) may back several interfaces (e.g. a `ui`\nand an `api` on the same port), so this is keyed by interface id.",
+              "description": "Service interfaces exported from this binding (`Origin.export`).\nOne binding may back several, such as a `ui` and an `api` on one port.",
               "type": "object",
               "propertyNames": { "type": "string" },
               "additionalProperties": { "$ref": "#/$defs/ServiceInterface" }
             }
           },
-          "required": ["enabled", "options", "net", "addresses", "interfaces"],
+          "required": [
+            "enabled",
+            "internalPort",
+            "options",
+            "net",
+            "addresses",
+            "interfaces"
+          ],
           "additionalProperties": true
         },
         "BindOptions": {
@@ -7199,21 +7429,21 @@
         "AddressInfo": {
           "type": "object",
           "properties": {
-            "username": { "default": null, "type": ["string", "null"] },
+            "username": { "type": ["string", "null"] },
             "hostId": { "$ref": "#/$defs/HostId" },
+            "bindId": { "$ref": "#/$defs/BindingId" },
             "internalPort": {
-              "type": "integer",
-              "minimum": -9007199254740991,
-              "maximum": 9007199254740991
+              "description": "Deprecated name of `bindId`, present only in what services read.",
+              "anyOf": [{ "$ref": "#/$defs/PortOrId" }, { "type": "null" }]
             },
-            "scheme": { "default": null, "type": ["string", "null"] },
-            "sslScheme": { "default": null, "type": ["string", "null"] },
+            "scheme": { "type": ["string", "null"] },
+            "sslScheme": { "type": ["string", "null"] },
             "suffix": { "type": "string" }
           },
           "required": [
             "username",
             "hostId",
-            "internalPort",
+            "bindId",
             "scheme",
             "sslScheme",
             "suffix"
@@ -7221,6 +7451,21 @@
           "additionalProperties": true
         },
         "HostId": { "type": "string" },
+        "BindingId": {
+          "description": "Names a binding within its host.\nA port range answers to its internal start port, and no enabled binding may take that name.",
+          "type": "string"
+        },
+        "PortOrId": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            { "type": "string" }
+          ],
+          "description": "A binding ID as earlier SDKs spell it: a number where it is a port."
+        },
         "ServiceInterfaceType": {
           "type": "string",
           "enum": ["ui", "p2p", "api"]
@@ -7237,40 +7482,84 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$defs": {
         "ReassignPortParams": {
-          "type": "object",
-          "properties": {
-            "internalPort": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "bindId": { "$ref": "#/$defs/BindingId" },
+                "internalPort": { "$ref": "#/$defs/BindingId" },
+                "externalPort": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "ssl": { "type": "boolean" }
+              },
+              "required": ["externalPort", "bindId"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "bindId": { "$ref": "#/$defs/BindingId" },
+                "internalPort": { "$ref": "#/$defs/BindingId" },
+                "externalPort": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "ssl": { "type": "boolean" }
+              },
+              "required": ["externalPort", "internalPort"]
+            }
+          ]
+        },
+        "BindingId": {
+          "description": "Names a binding within its host.\nA port range answers to its internal start port, and no enabled binding may take that name.",
+          "$ref": "#/$defs/PortOrId"
+        },
+        "PortOrId": {
+          "anyOf": [
+            {
               "type": "integer",
               "minimum": -9007199254740991,
               "maximum": 9007199254740991
             },
+            { "type": "string" }
+          ],
+          "description": "A binding ID as earlier SDKs spell it: a number where it is a port."
+        }
+      },
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "bindId": { "$ref": "#/$defs/BindingId" },
+            "internalPort": { "$ref": "#/$defs/BindingId" },
             "externalPort": {
               "type": "integer",
               "minimum": -9007199254740991,
               "maximum": 9007199254740991
             },
-            "ssl": { "default": false, "type": "boolean" }
+            "ssl": { "type": "boolean" }
           },
-          "required": ["internalPort", "externalPort"],
-          "additionalProperties": true
+          "required": ["externalPort", "bindId"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "bindId": { "$ref": "#/$defs/BindingId" },
+            "internalPort": { "$ref": "#/$defs/BindingId" },
+            "externalPort": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "ssl": { "type": "boolean" }
+          },
+          "required": ["externalPort", "internalPort"]
         }
-      },
-      "type": "object",
-      "properties": {
-        "internalPort": {
-          "type": "integer",
-          "minimum": -9007199254740991,
-          "maximum": 9007199254740991
-        },
-        "externalPort": {
-          "type": "integer",
-          "minimum": -9007199254740991,
-          "maximum": 9007199254740991
-        },
-        "ssl": { "default": false, "type": "boolean" }
-      },
-      "required": ["internalPort", "externalPort"],
-      "additionalProperties": true
+      ],
+      "type": "object"
     }
   },
   {
@@ -7279,23 +7568,51 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$defs": {
         "BindingSetAddressEnabledParams": {
-          "type": "object",
-          "properties": {
-            "internalPort": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "bindId": { "$ref": "#/$defs/BindingId" },
+                "internalPort": { "$ref": "#/$defs/BindingId" },
+                "address": { "$ref": "#/$defs/HostnameInfo" },
+                "enabled": { "type": ["boolean", "null"] },
+                "allowInsecure": {
+                  "description": "Accepts readable and alterable plaintext traffic, including passwords.",
+                  "type": "boolean"
+                }
+              },
+              "required": ["address", "bindId"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "bindId": { "$ref": "#/$defs/BindingId" },
+                "internalPort": { "$ref": "#/$defs/BindingId" },
+                "address": { "$ref": "#/$defs/HostnameInfo" },
+                "enabled": { "type": ["boolean", "null"] },
+                "allowInsecure": {
+                  "description": "Accepts readable and alterable plaintext traffic, including passwords.",
+                  "type": "boolean"
+                }
+              },
+              "required": ["address", "internalPort"]
+            }
+          ]
+        },
+        "BindingId": {
+          "description": "Names a binding within its host.\nA port range answers to its internal start port, and no enabled binding may take that name.",
+          "$ref": "#/$defs/PortOrId"
+        },
+        "PortOrId": {
+          "anyOf": [
+            {
               "type": "integer",
               "minimum": -9007199254740991,
               "maximum": 9007199254740991
             },
-            "address": { "$ref": "#/$defs/HostnameInfo" },
-            "enabled": { "default": null, "type": ["boolean", "null"] },
-            "allowInsecure": {
-              "default": false,
-              "description": "Accepts readable and alterable plaintext traffic, including passwords.",
-              "type": "boolean"
-            }
-          },
-          "required": ["internalPort", "address"],
-          "additionalProperties": true
+            { "type": "string" }
+          ],
+          "description": "A binding ID as earlier SDKs spell it: a number where it is a port."
         },
         "HostnameInfo": {
           "type": "object",
@@ -7395,23 +7712,37 @@
         "PackageId": { "type": "string" },
         "ActionId": { "type": "string" }
       },
-      "type": "object",
-      "properties": {
-        "internalPort": {
-          "type": "integer",
-          "minimum": -9007199254740991,
-          "maximum": 9007199254740991
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "bindId": { "$ref": "#/$defs/BindingId" },
+            "internalPort": { "$ref": "#/$defs/BindingId" },
+            "address": { "$ref": "#/$defs/HostnameInfo" },
+            "enabled": { "type": ["boolean", "null"] },
+            "allowInsecure": {
+              "description": "Accepts readable and alterable plaintext traffic, including passwords.",
+              "type": "boolean"
+            }
+          },
+          "required": ["address", "bindId"]
         },
-        "address": { "$ref": "#/$defs/HostnameInfo" },
-        "enabled": { "default": null, "type": ["boolean", "null"] },
-        "allowInsecure": {
-          "default": false,
-          "description": "Accepts readable and alterable plaintext traffic, including passwords.",
-          "type": "boolean"
+        {
+          "type": "object",
+          "properties": {
+            "bindId": { "$ref": "#/$defs/BindingId" },
+            "internalPort": { "$ref": "#/$defs/BindingId" },
+            "address": { "$ref": "#/$defs/HostnameInfo" },
+            "enabled": { "type": ["boolean", "null"] },
+            "allowInsecure": {
+              "description": "Accepts readable and alterable plaintext traffic, including passwords.",
+              "type": "boolean"
+            }
+          },
+          "required": ["address", "internalPort"]
         }
-      },
-      "required": ["internalPort", "address"],
-      "additionalProperties": true
+      ],
+      "type": "object"
     }
   },
   {
@@ -7420,18 +7751,43 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$defs": {
         "BindingSetGuaWanParams": {
-          "type": "object",
-          "properties": {
-            "internalPort": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "bindId": { "$ref": "#/$defs/BindingId" },
+                "internalPort": { "$ref": "#/$defs/BindingId" },
+                "address": { "$ref": "#/$defs/HostnameInfo" },
+                "wan": { "type": "boolean" }
+              },
+              "required": ["address", "wan", "bindId"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "bindId": { "$ref": "#/$defs/BindingId" },
+                "internalPort": { "$ref": "#/$defs/BindingId" },
+                "address": { "$ref": "#/$defs/HostnameInfo" },
+                "wan": { "type": "boolean" }
+              },
+              "required": ["address", "wan", "internalPort"]
+            }
+          ]
+        },
+        "BindingId": {
+          "description": "Names a binding within its host.\nA port range answers to its internal start port, and no enabled binding may take that name.",
+          "$ref": "#/$defs/PortOrId"
+        },
+        "PortOrId": {
+          "anyOf": [
+            {
               "type": "integer",
               "minimum": -9007199254740991,
               "maximum": 9007199254740991
             },
-            "address": { "$ref": "#/$defs/HostnameInfo" },
-            "wan": { "type": "boolean" }
-          },
-          "required": ["internalPort", "address", "wan"],
-          "additionalProperties": true
+            { "type": "string" }
+          ],
+          "description": "A binding ID as earlier SDKs spell it: a number where it is a port."
         },
         "HostnameInfo": {
           "type": "object",
@@ -7531,18 +7887,29 @@
         "PackageId": { "type": "string" },
         "ActionId": { "type": "string" }
       },
-      "type": "object",
-      "properties": {
-        "internalPort": {
-          "type": "integer",
-          "minimum": -9007199254740991,
-          "maximum": 9007199254740991
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "bindId": { "$ref": "#/$defs/BindingId" },
+            "internalPort": { "$ref": "#/$defs/BindingId" },
+            "address": { "$ref": "#/$defs/HostnameInfo" },
+            "wan": { "type": "boolean" }
+          },
+          "required": ["address", "wan", "bindId"]
         },
-        "address": { "$ref": "#/$defs/HostnameInfo" },
-        "wan": { "type": "boolean" }
-      },
-      "required": ["internalPort", "address", "wan"],
-      "additionalProperties": true
+        {
+          "type": "object",
+          "properties": {
+            "bindId": { "$ref": "#/$defs/BindingId" },
+            "internalPort": { "$ref": "#/$defs/BindingId" },
+            "address": { "$ref": "#/$defs/HostnameInfo" },
+            "wan": { "type": "boolean" }
+          },
+          "required": ["address", "wan", "internalPort"]
+        }
+      ],
+      "type": "object"
     }
   },
   {
@@ -7551,23 +7918,51 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$defs": {
         "BindingSetAddressEnabledParams": {
-          "type": "object",
-          "properties": {
-            "internalPort": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "bindId": { "$ref": "#/$defs/BindingId" },
+                "internalPort": { "$ref": "#/$defs/BindingId" },
+                "address": { "$ref": "#/$defs/HostnameInfo" },
+                "enabled": { "type": ["boolean", "null"] },
+                "allowInsecure": {
+                  "description": "Accepts readable and alterable plaintext traffic, including passwords.",
+                  "type": "boolean"
+                }
+              },
+              "required": ["address", "bindId"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "bindId": { "$ref": "#/$defs/BindingId" },
+                "internalPort": { "$ref": "#/$defs/BindingId" },
+                "address": { "$ref": "#/$defs/HostnameInfo" },
+                "enabled": { "type": ["boolean", "null"] },
+                "allowInsecure": {
+                  "description": "Accepts readable and alterable plaintext traffic, including passwords.",
+                  "type": "boolean"
+                }
+              },
+              "required": ["address", "internalPort"]
+            }
+          ]
+        },
+        "BindingId": {
+          "description": "Names a binding within its host.\nA port range answers to its internal start port, and no enabled binding may take that name.",
+          "$ref": "#/$defs/PortOrId"
+        },
+        "PortOrId": {
+          "anyOf": [
+            {
               "type": "integer",
               "minimum": -9007199254740991,
               "maximum": 9007199254740991
             },
-            "address": { "$ref": "#/$defs/HostnameInfo" },
-            "enabled": { "default": null, "type": ["boolean", "null"] },
-            "allowInsecure": {
-              "default": false,
-              "description": "Accepts readable and alterable plaintext traffic, including passwords.",
-              "type": "boolean"
-            }
-          },
-          "required": ["internalPort", "address"],
-          "additionalProperties": true
+            { "type": "string" }
+          ],
+          "description": "A binding ID as earlier SDKs spell it: a number where it is a port."
         },
         "HostnameInfo": {
           "type": "object",
@@ -7667,23 +8062,37 @@
         "PackageId": { "type": "string" },
         "ActionId": { "type": "string" }
       },
-      "type": "object",
-      "properties": {
-        "internalPort": {
-          "type": "integer",
-          "minimum": -9007199254740991,
-          "maximum": 9007199254740991
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "bindId": { "$ref": "#/$defs/BindingId" },
+            "internalPort": { "$ref": "#/$defs/BindingId" },
+            "address": { "$ref": "#/$defs/HostnameInfo" },
+            "enabled": { "type": ["boolean", "null"] },
+            "allowInsecure": {
+              "description": "Accepts readable and alterable plaintext traffic, including passwords.",
+              "type": "boolean"
+            }
+          },
+          "required": ["address", "bindId"]
         },
-        "address": { "$ref": "#/$defs/HostnameInfo" },
-        "enabled": { "default": null, "type": ["boolean", "null"] },
-        "allowInsecure": {
-          "default": false,
-          "description": "Accepts readable and alterable plaintext traffic, including passwords.",
-          "type": "boolean"
+        {
+          "type": "object",
+          "properties": {
+            "bindId": { "$ref": "#/$defs/BindingId" },
+            "internalPort": { "$ref": "#/$defs/BindingId" },
+            "address": { "$ref": "#/$defs/HostnameInfo" },
+            "enabled": { "type": ["boolean", "null"] },
+            "allowInsecure": {
+              "description": "Accepts readable and alterable plaintext traffic, including passwords.",
+              "type": "boolean"
+            }
+          },
+          "required": ["address", "internalPort"]
         }
-      },
-      "required": ["internalPort", "address"],
-      "additionalProperties": true
+      ],
+      "type": "object"
     }
   },
   {

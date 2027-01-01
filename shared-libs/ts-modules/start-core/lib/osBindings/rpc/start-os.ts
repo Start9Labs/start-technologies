@@ -286,6 +286,16 @@ export type PackageBackupReport = z.output<typeof schemas.PackageBackupReport>
 export type PackageId = z.output<typeof schemas.PackageId>
 export type PackageIdInput = z.input<typeof schemas.PackageId>
 export type Percentage = z.output<typeof schemas.Percentage>
+
+/**
+ * A binding ID as earlier SDKs spell it: a number where it is a port.
+ */
+export type PortOrId = z.output<typeof schemas.PortOrId>
+
+/**
+ * A binding ID as earlier SDKs spell it: a number where it is a port.
+ */
+export type PortOrIdInput = z.input<typeof schemas.PortOrId>
 export type ProgressUnits = z.output<typeof schemas.ProgressUnits>
 export type PushKeys = z.output<typeof schemas.PushKeys>
 export type PushKeysInput = z.input<typeof schemas.PushKeys>
@@ -297,7 +307,6 @@ export type QueryDnsParamsInput = z.input<typeof schemas.QueryDnsParams>
  * IPv4 and an `AAAA` at the box's IPv6 GUA. Either may be absent.
  */
 export type QueryDnsRes = z.output<typeof schemas.QueryDnsRes>
-export type ReassignPortParamsInput = z.input<typeof schemas.ReassignPortParams>
 export type RemoveDomainParamsInput = z.input<typeof schemas.RemoveDomainParams>
 
 /**
@@ -425,14 +434,10 @@ export type AddPassthroughParamsInput = z.input<
 export type AddPrivateDomainParamsInput = z.input<
   typeof schemas.AddPrivateDomainParams
 >
-export type AddPublicDomainParamsInput = z.input<
-  typeof schemas.AddPublicDomainParams
->
 export type AddTrustedKeyParamsInput = z.input<
   typeof schemas.AddTrustedKeyParams
 >
 export type AddTunnelParamsInput = z.input<typeof schemas.AddTunnelParams>
-export type AddressInfo = z.output<typeof schemas.AddressInfo>
 
 /**
  * The protocols a binding answers with, carried on the wire as the list itself.
@@ -444,6 +449,18 @@ export type AttachParamsInput = z.input<typeof schemas.AttachParams>
  * Enrolled sign-ins indexed by canonical DER64 SPKI.
  */
 export type AuthKeys = z.output<typeof schemas.AuthKeys>
+
+/**
+ * Names a binding within its host.
+ * A port range answers to its internal start port, and no enabled binding may take that name.
+ */
+export type BindingId = z.output<typeof schemas.BindingId>
+
+/**
+ * Names a binding within its host.
+ * A port range answers to its internal start port, and no enabled binding may take that name.
+ */
+export type BindingIdInput = z.input<typeof schemas.BindingId>
 export type CancelInstallParamsInput = z.input<
   typeof schemas.CancelInstallParams
 >
@@ -637,6 +654,9 @@ export type VolumeBackupReport = z.output<typeof schemas.VolumeBackupReport>
 export type WifiListOut = z.output<typeof schemas.WifiListOut>
 export type ActionResultMember = z.output<typeof schemas.ActionResultMember>
 export type ActionResultV1 = z.output<typeof schemas.ActionResultV1>
+export type AddPublicDomainParamsInput = z.input<
+  typeof schemas.AddPublicDomainParams
+>
 export type AddPublicDomainRes = z.output<typeof schemas.AddPublicDomainRes>
 export type BackupInfo = z.output<typeof schemas.BackupInfo>
 export type BackupParamsInput = z.input<typeof schemas.BackupParams>
@@ -647,6 +667,12 @@ export type BackupReport = z.output<typeof schemas.BackupReport>
  */
 export type BackupTarget = z.output<typeof schemas.BackupTarget>
 export type CompatibleAlpnInfo = z.output<typeof schemas.CompatibleAlpnInfo>
+
+/**
+ * A binding reference that also accepts `internalPort`, its name in earlier SDKs.
+ * `bindId` wins when a caller passes on a record carrying both.
+ */
+export type CompatibleBindId = z.output<typeof schemas.CompatibleBindId>
 
 /**
  * Selects an existing server backup and its unlocking credential.
@@ -681,10 +707,10 @@ export type NutConfigInput = z.input<typeof schemas.NutConfig>
 export type Patch = z.output<typeof schemas.Patch>
 export type Progress = z.output<typeof schemas.Progress>
 export type ProxyOptions = z.output<typeof schemas.ProxyOptions>
+export type ReassignPortParamsInput = z.input<typeof schemas.ReassignPortParams>
 export type ResetPasswordParamsInput = z.input<
   typeof schemas.ResetPasswordParams
 >
-export type ServiceInterface = z.output<typeof schemas.ServiceInterface>
 export type SharedVolume = z.output<typeof schemas.SharedVolume>
 export type SideloadParamsInput = z.input<typeof schemas.SideloadParams>
 export type SubscribeParamsInput = z.input<typeof schemas.SubscribeParams>
@@ -717,6 +743,9 @@ export type BindingSetAddressEnabledParamsInput = z.input<
 export type BindingSetGuaWanParamsInput = z.input<
   typeof schemas.BindingSetGuaWanParams
 >
+export type CompatibleAddressInfo = z.output<
+  typeof schemas.CompatibleAddressInfo
+>
 export type DerivedAddressInfo = z.output<typeof schemas.DerivedAddressInfo>
 export type DeviceInfo = z.output<typeof schemas.DeviceInfo>
 
@@ -731,6 +760,7 @@ export type NetworkGatewayInfo = z.output<typeof schemas.NetworkGatewayInfo>
  * Parameters for replacing the stored NUT configuration.
  */
 export type SetNutParamsInput = z.input<typeof schemas.SetNutParams>
+export type AddressInfo = z.output<typeof schemas.AddressInfo>
 export type BackupHistory = z.output<typeof schemas.BackupHistory>
 
 /**
@@ -753,6 +783,7 @@ export type SubscriptionUpdate = z.output<typeof schemas.SubscriptionUpdate>
 export type CompatibleBindOptions = z.output<
   typeof schemas.CompatibleBindOptions
 >
+export type ServiceInterface = z.output<typeof schemas.ServiceInterface>
 
 /**
  * A dump when `revisions` is null; otherwise the revisions since the cursor, current as of `id`.

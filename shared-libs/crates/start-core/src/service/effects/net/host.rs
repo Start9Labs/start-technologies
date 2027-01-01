@@ -84,6 +84,7 @@ mod tests {
         let mut ports = AvailablePorts::new();
         let mut bind = BindInfo::new(
             &mut ports,
+            80,
             BindOptions {
                 transport: Default::default(),
                 preferred_external_port: 8080,
@@ -125,23 +126,25 @@ mod tests {
         bind.addresses
             .disabled
             .insert((trusted_name.hostname.clone(), 8080));
-        host.bindings.insert(80, bind);
+        host.bindings.insert(80.into(), bind);
         let snapshot = imbl_value::to_value(&host).unwrap();
         let mut legacy: Host = imbl_value::from_value(snapshot.clone()).unwrap();
         legacy
             .bindings
-            .get_mut(&80)
+            .get_mut("80")
             .unwrap()
             .addresses
             .disabled
             .clear();
         assert_eq!(
-            legacy.into_service_view().bindings[&80].addresses.effective,
+            legacy.into_service_view().bindings["80"]
+                .addresses
+                .effective,
             BTreeSet::from([trusted_name.clone()])
         );
         let hidden = host.into_service_view();
         assert_eq!(
-            hidden.bindings[&80].addresses.available,
+            hidden.bindings["80"].addresses.available,
             BTreeSet::from([trusted_name])
         );
         assert_eq!(
@@ -150,7 +153,7 @@ mod tests {
         );
 
         let mut host = hidden;
-        let addresses = &mut host.bindings.get_mut(&80).unwrap().addresses;
+        let addresses = &mut host.bindings.get_mut("80").unwrap().addresses;
         addresses
             .available
             .extend([insecure_name.clone(), lan.clone()]);
@@ -159,7 +162,7 @@ mod tests {
         addresses.effective = addresses.enabled().into_iter().cloned().collect();
         let snapshot = imbl_value::to_value(&host).unwrap();
         let enabled = host.into_service_view();
-        let addresses = &enabled.bindings[&80].addresses;
+        let addresses = &enabled.bindings["80"].addresses;
         assert_eq!(addresses.available, BTreeSet::from([insecure_name, lan]));
         assert!(addresses.disabled.is_empty());
         assert_eq!(

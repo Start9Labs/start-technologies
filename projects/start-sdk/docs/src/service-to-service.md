@@ -23,14 +23,14 @@ The converse does not hold: not binding a port does not hide it. Every service's
 
 ## Reaching a dependency
 
-Resolve a dependency's bridge address from its binding's own derived address list, keyed by the dependency's internal port:
+Resolve a dependency's bridge address from its binding's own derived address list, keyed by the binding's ID, which is the dependency's internal port unless it [named the binding](interfaces.md#listening-on-the-port-you-advertise):
 
 ```typescript
 const rpcAddr = await sdk.host
   .getBridgeAddress(effects, {
     packageId: 'bitcoind',
     hostId: rpcHostId,
-    internalPort: rpcInternalPort,
+    bindId: rpcInternalPort,
     ssl: false, // for a binding that publishes a plaintext *and* a TLS address
   })
   .const()
@@ -38,7 +38,7 @@ const rpcAddr = await sdk.host
 
 Three things make this correct, and each matters:
 
-1. **Read the binding's bridge address, keyed by the dependency's internal port — never `net.assignedPort` or `net.assignedSslPort`.** Those two fields are raw metadata, and _which_ of them is populated depends on how the dependency bound the port. `assignedSslPort` carries a port that speaks TLS — whether StartOS terminates it or the container serves its own certificate — and `assignedPort` a plaintext one, so a binding with `addSsl` and `secure.ssl` carries only `assignedSslPort` while an `http`/`ws` binding carries both. So a caller reading either field directly is asserting whether its dependency's port speaks TLS — and silently resolves `null` the day that changes. A dependency that moves a port behind the OS proxy changes it without touching anything else.
+1. **Read the binding's bridge address, keyed by its ID — never `net.assignedPort` or `net.assignedSslPort`.** Those two fields are raw metadata, and _which_ of them is populated depends on how the dependency bound the port. `assignedSslPort` carries a port that speaks TLS — whether StartOS terminates it or the container serves its own certificate — and `assignedPort` a plaintext one, so a binding with `addSsl` and `secure.ssl` carries only `assignedSslPort` while an `http`/`ws` binding carries both. So a caller reading either field directly is asserting whether its dependency's port speaks TLS — and silently resolves `null` the day that changes. A dependency that moves a port behind the OS proxy changes it without touching anything else.
 
    `getBridgeAddress` keys off the binding rather than an exported interface, so it also resolves **bridge-only bindings**, and it narrows reactivity to that one address, so `.const()` is unaffected by the box's LAN IP changing or a Tor/clearnet address being added. Don't hand-roll it by matching `metadata.gateway === 'lxcbr0'`.
 
@@ -78,7 +78,7 @@ const addr = await sdk.host
   .getBridgeAddress(effects, {
     packageId: 'my-dependency',
     hostId: apiKeyHostId,
-    internalPort: apiPort,
+    bindId: apiPort,
     ssl: false,
   })
   .const()
@@ -133,7 +133,7 @@ const torSocks = await sdk.host
   .getBridgeAddress(effects, {
     packageId: 'tor',
     hostId: socksHostId,
-    internalPort: socksPort, // 9050
+    bindId: socksPort, // 9050
     fallbackPort: socksPort, // keeps the value at `${osIp}:9050` when Tor is absent
   })
   .const()

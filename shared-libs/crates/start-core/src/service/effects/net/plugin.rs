@@ -100,14 +100,12 @@ pub async fn export_url(
         .mutate(|db| {
             let host = host_for(db, &hostname_info.package_id, &hostname_info.host_id)?;
             host.as_bindings_mut()
-                .as_idx_mut(&hostname_info.internal_port)
+                .as_idx_mut(&hostname_info.bind_id)
                 .or_not_found(t!(
                     "net.plugin.binding-not-found",
                     binding = format!(
                         "{}:{}:{}",
-                        hostname_info.package_id,
-                        hostname_info.host_id,
-                        hostname_info.internal_port
+                        hostname_info.package_id, hostname_info.host_id, hostname_info.bind_id
                     )
                 ))?
                 .as_addresses_mut()

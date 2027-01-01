@@ -21,23 +21,23 @@ export const setupServiceInterfaces: SetupServiceInterfaces = <
   fn: SetServiceInterfaces<Output>,
 ) => {
   return (async (effects: T.Effects) => {
-    const bindings: T.BindId[] = []
+    const bindings: T.BindIdInput[] = []
     const interfaces: T.ServiceInterfaceId[] = []
     await fn({
       effects: {
         ...effects,
         bind: (params: T.BindParamsInput) => {
-          bindings.push({ id: params.id, internalPort: params.internalPort })
+          bindings.push({
+            id: params.id,
+            bindId: params.bindId ?? params.internalPort,
+          })
           return effects.bind(params)
         },
         bindRange: (params: T.BindRangeParamsInput) => {
-          // Record the range under its internal start port — the same key Rust
-          // uses for binding_ranges and the BindId clearBindings matches against.
-          // Without this the trailing clearBindings would disable the range the
-          // package just requested on this very setup pass.
+          // clearBindings matches a range by its internal start port.
           bindings.push({
             id: params.id,
-            internalPort: params.internalStartPort,
+            bindId: params.internalStartPort,
           })
           return effects.bindRange(params)
         },
@@ -60,7 +60,7 @@ export const setupServiceInterfaces: SetupServiceInterfaces = <
         },
         retireBinding: () => {
           throw new Error(
-            'MultiHost.retirePort() cannot be called from setupInterfaces: this pass ends by disabling everything it did not declare, so the outcome would depend on statement order. Retire from a migration up().',
+            'MultiHost.retireBinding() cannot be called from setupInterfaces: this pass ends by disabling everything it did not declare, so the outcome would depend on statement order. Retire from a migration up().',
           )
         },
       },

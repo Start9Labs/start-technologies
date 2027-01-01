@@ -4,6 +4,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::Command;
 
+use crate::BindingId;
 use crate::prelude::*;
 
 const CHILD_ARGS: &str = "START_CLI_OUTPUT_ARGS";
@@ -29,7 +30,7 @@ fn binding_reassign_port_accepts_server_and_package_targets() {
             while let Some((_, child)) = matches.subcommand() {
                 matches = child;
             }
-            assert_eq!(matches.get_one::<u16>("internal_port"), Some(&8000));
+            assert_eq!(matches.get_one::<BindingId>("bind_id"), Some(&8000.into()));
             assert_eq!(matches.get_one::<u16>("external_port"), Some(&9000));
             assert_eq!(matches.get_flag("ssl"), ssl);
         }

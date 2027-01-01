@@ -19,14 +19,14 @@ use crate::mcp::{EFFECT, Effect};
 use crate::net::forward::{AvailablePorts, START9_BRIDGE_HOSTNAME, START9_BRIDGE_IFACE};
 use crate::net::host::address::{HostAddress, PublicDomainConfig, address_api};
 use crate::net::host::binding::{
-    BindInfo, BindOptions, BindingRanges, Bindings, RangeBindInfo, binding, internal_span,
-    overlap_error,
+    BindInfo, BindOptions, BindingRanges, Bindings, RangeBindInfo, bind_id_error, binding,
+    internal_span, overlap_error,
 };
 use crate::net::service_interface::{HostnameInfo, HostnameMetadata};
 use crate::net::vhost::ACME_CHALLENGE_PORT;
 use crate::prelude::*;
 use crate::util::serde::const_true;
-use crate::{GatewayId, HostId, PackageId};
+use crate::{BindingId, GatewayId, HostId, PackageId};
 
 pub mod address;
 pub mod binding;
@@ -86,10 +86,13 @@ impl Host {
         Self::default()
     }
 
-    /// Hides disabled insecure candidates from legacy service SDK address readers.
+    /// Keeps service SDKs built for earlier StartOS versions reading this host correctly.
     pub fn into_service_view(mut self) -> Self {
         for binding in self.bindings.values_mut() {
             binding.addresses.project_service_selections();
+            for interface in binding.interfaces.values_mut() {
+                interface.project_legacy_bind_id();
+            }
         }
         self
     }
@@ -164,9 +167,9 @@ impl Model<Host> {
         let previous_ranges = self.as_binding_ranges().de()?;
         self.derive_addresses(mdns, gateways, available_ports)?;
         self.as_bindings_mut().mutate(|bindings| {
-            for (port, binding) in bindings.iter_mut() {
+            for (id, binding) in bindings.iter_mut() {
                 let addresses = previous
-                    .get(port)
+                    .get(id)
                     .map_or_else(Default::default, |info| info.addresses.clone());
                 binding.addresses.resolve_address_groups(&addresses);
             }
@@ -745,25 +748,37 @@ impl Model<Host> {
     pub fn add_binding(
         &mut self,
         available_ports: &mut AvailablePorts,
+        bind_id: BindingId,
         internal_port: u16,
         options: BindOptions,
         privileged: bool,
     ) -> Result<(), Error> {
         let claim = internal_port..=internal_port;
+        let ranges = self.as_binding_ranges().de()?;
+        if let Some(existing) = ranges.enabled_overlap(&claim, None)? {
+            return Err(overlap_error(&claim, &existing));
+        }
         if let Some(existing) = self
-            .as_binding_ranges()
+            .as_bindings()
             .de()?
-            .enabled_overlap(&claim, None)?
+            .enabled_overlap(&claim, Some(&bind_id))
         {
             return Err(overlap_error(&claim, &existing));
         }
+        if bind_id
+            .as_port()
+            .and_then(|start| ranges.get(&start))
+            .is_some_and(|range| range.enabled)
+        {
+            return Err(bind_id_error(&bind_id));
+        }
         self.as_bindings_mut().mutate(|b| {
-            let info = if let Some(info) = b.remove(&internal_port) {
-                info.update(available_ports, options, privileged)?
+            let info = if let Some(info) = b.remove(&bind_id) {
+                info.update(available_ports, internal_port, options, privileged)?
             } else {
-                BindInfo::new(available_ports, options, privileged)?
+                BindInfo::new(available_ports, internal_port, options, privileged)?
             };
-            b.insert(internal_port, info);
+            b.insert(bind_id, info);
             Ok(())
         })
     }
@@ -789,8 +804,13 @@ impl Model<Host> {
             ));
         }
         let claim = internal_span(internal_start_port, number_of_ports)?;
-        if let Some(existing) = self.as_bindings().de()?.enabled_overlap(&claim) {
+        let bindings = self.as_bindings().de()?;
+        if let Some(existing) = bindings.enabled_overlap(&claim, None) {
             return Err(overlap_error(&claim, &existing));
+        }
+        let bind_id = BindingId::from(internal_start_port);
+        if bindings.get(&bind_id).is_some_and(|info| info.enabled) {
+            return Err(bind_id_error(&bind_id));
         }
         if let Some(existing) = self
             .as_binding_ranges()
@@ -1029,7 +1049,7 @@ mod tests {
     use imbl_value::InternedString;
     use ipnet::IpNet;
 
-    use super::{Host, Model, PublicDomainConfig, mdns_gateways};
+    use super::{BindingId, Host, Model, PublicDomainConfig, mdns_gateways};
     use crate::GatewayId;
     use crate::db::model::public::{
         CapabilityVerdict, GatewayType, IpInfo, NetworkInterfaceInfo, NetworkInterfaceType,
@@ -1137,6 +1157,7 @@ mod tests {
         let mut host = host();
         host.add_binding(
             &mut ports,
+            10009.into(),
             10009,
             BindOptions {
                 transport: Default::default(),
@@ -1148,7 +1169,7 @@ mod tests {
             false,
         )
         .unwrap();
-        host.add_binding(&mut ports, 8332, plain(8332), false)
+        host.add_binding(&mut ports, 8332.into(), 8332, plain(8332), false)
             .unwrap();
         host.as_private_domains_mut()
             .insert(
@@ -1161,7 +1182,7 @@ mod tests {
         assert!(host.private_domains.is_empty());
 
         for (port, ssl) in [(10009, true), (8332, false)] {
-            let binding = &host.bindings[&port];
+            let binding = &host.bindings[&BindingId::from(port)];
             let named: Vec<_> = binding
                 .enabled_addresses()
                 .into_iter()
@@ -1231,7 +1252,7 @@ mod tests {
         .collect();
         let mut ports = AvailablePorts::new();
         let mut host = host();
-        host.add_binding(&mut ports, 9735, plain(9735), false)
+        host.add_binding(&mut ports, 9735.into(), 9735, plain(9735), false)
             .unwrap();
 
         host.update_addresses(
@@ -1242,7 +1263,7 @@ mod tests {
         .unwrap();
 
         let host = host.de().unwrap();
-        let available = &host.bindings[&9735].addresses.available;
+        let available = &host.bindings["9735"].addresses.available;
         assert_eq!(
             available
                 .iter()
@@ -1260,7 +1281,7 @@ mod tests {
     }
 
     fn mdns_rows(host: &Model<Host>, port: u16) -> Vec<BTreeSet<GatewayId>> {
-        host.de().unwrap().bindings[&port]
+        host.de().unwrap().bindings[&BindingId::from(port)]
             .addresses
             .available
             .iter()
@@ -1283,7 +1304,7 @@ mod tests {
             [(gw("eth0"), eth0)].into_iter().collect();
         let mut ports = AvailablePorts::new();
         let mut host = host();
-        host.add_binding(&mut ports, 9735, plain(9735), false)
+        host.add_binding(&mut ports, 9735.into(), 9735, plain(9735), false)
             .unwrap();
         host.update_addresses(&server, &gateways, &ports).unwrap();
         assert_eq!(mdns_rows(&host, 9735), [[gw("eth0")].into_iter().collect()]);
@@ -1291,7 +1312,7 @@ mod tests {
         gateways[&gw("eth0")].ip_info = None;
         host.update_addresses(&server, &gateways, &ports).unwrap();
         assert_eq!(mdns_rows(&host, 9735), [[gw("eth0")].into_iter().collect()]);
-        let bind = &host.de().unwrap().bindings[&9735];
+        let bind = &host.de().unwrap().bindings["9735"];
         assert!(!bind.addresses.available.iter().any(|a| a.metadata.is_ip()));
         assert!(
             bind.addresses
@@ -1323,7 +1344,8 @@ mod tests {
             secure: Some(crate::net::host::binding::Security { ssl: true }),
             ..plain(5223)
         };
-        host.add_binding(&mut ports, 5223, own_tls, false).unwrap();
+        host.add_binding(&mut ports, 5223.into(), 5223, own_tls, false)
+            .unwrap();
         host.as_public_domains_mut()
             .insert(
                 &InternedString::intern("smp.example.com"),
@@ -1336,16 +1358,16 @@ mod tests {
         host.update_addresses(&server, &gateways, &ports).unwrap();
         host.as_bindings_mut()
             .mutate(|bindings| {
-                bindings.get_mut(&5223).unwrap().addresses.disabled.clear();
+                bindings.get_mut("5223").unwrap().addresses.disabled.clear();
                 Ok(())
             })
             .unwrap();
 
-        host.add_binding(&mut ports, 5223, plain(5223), false)
+        host.add_binding(&mut ports, 5223.into(), 5223, plain(5223), false)
             .unwrap();
         host.update_addresses(&server, &gateways, &ports).unwrap();
 
-        let addresses = host.de().unwrap().bindings[&5223].addresses.clone();
+        let addresses = host.de().unwrap().bindings["5223"].addresses.clone();
         assert!(addresses.gua_wan.is_empty());
         assert!(addresses.enabled().iter().all(|a| !a.public));
     }
@@ -1354,7 +1376,7 @@ mod tests {
     fn a_range_may_not_cover_a_port_the_host_binds() {
         let mut ports = AvailablePorts::new();
         let mut host = host();
-        host.add_binding(&mut ports, 28332, plain(28332), false)
+        host.add_binding(&mut ports, 28332.into(), 28332, plain(28332), false)
             .unwrap();
 
         let err = host
@@ -1369,9 +1391,9 @@ mod tests {
     fn a_dormant_binding_does_not_block_the_range_that_supersedes_it() {
         let mut ports = AvailablePorts::new();
         let mut host = host();
-        host.add_binding(&mut ports, 28332, plain(28332), false)
+        host.add_binding(&mut ports, 28332.into(), 28332, plain(28332), false)
             .unwrap();
-        host.add_binding(&mut ports, 28333, plain(28333), false)
+        host.add_binding(&mut ports, 28333.into(), 28333, plain(28333), false)
             .unwrap();
         host.as_bindings_mut()
             .mutate(|b| Ok(b.values_mut().for_each(|i| i.disable())))
@@ -1390,18 +1412,86 @@ mod tests {
             .unwrap();
 
         let err = host
-            .add_binding(&mut ports, 42499, plain(9000), false)
+            .add_binding(&mut ports, 42499.into(), 42499, plain(9000), false)
             .unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidRequest);
-        host.add_binding(&mut ports, 42500, plain(9000), false)
+        host.add_binding(&mut ports, 42500.into(), 42500, plain(9000), false)
             .unwrap();
+    }
+
+    #[test]
+    fn rebinding_an_id_to_another_port_keeps_its_external_port_and_choices() {
+        let mut ports = AvailablePorts::new();
+        ports.try_alloc(8333, false, false).unwrap();
+        let mut host = host();
+        let peer: BindingId = "peer".parse().unwrap();
+        host.add_binding(&mut ports, peer.clone(), 8333, plain(8333), false)
+            .unwrap();
+        let assigned = host.de().unwrap().bindings[&peer]
+            .net
+            .assigned_port
+            .unwrap();
+        assert_ne!(assigned, 8333);
+        let choice = (InternedString::intern("192.0.2.10"), assigned);
+        host.as_bindings_mut()
+            .mutate(|b| {
+                let addresses = &mut b.get_mut(&peer).unwrap().addresses;
+                Ok(addresses.disabled.insert(choice.clone()))
+            })
+            .unwrap();
+
+        host.add_binding(&mut ports, peer.clone(), assigned, plain(8333), false)
+            .unwrap();
+        let bindings = host.de().unwrap().bindings;
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[&peer].internal_port, assigned);
+        assert_eq!(bindings[&peer].net.assigned_port, Some(assigned));
+        assert!(bindings[&peer].addresses.disabled.contains(&choice));
+    }
+
+    #[test]
+    fn enabled_bindings_on_one_host_cannot_share_an_internal_port() {
+        let mut ports = AvailablePorts::new();
+        let mut host = host();
+        let [a, b]: [BindingId; 2] = ["a", "b"].map(|id| id.parse().unwrap());
+        host.add_binding(&mut ports, a, 9000, plain(9000), false)
+            .unwrap();
+        assert_eq!(
+            host.add_binding(&mut ports, b.clone(), 9000, plain(9001), false)
+                .unwrap_err()
+                .kind,
+            ErrorKind::InvalidRequest
+        );
+        host.as_bindings_mut()
+            .mutate(|b| Ok(b.values_mut().for_each(|i| i.disable())))
+            .unwrap();
+        host.add_binding(&mut ports, b, 9000, plain(9001), false)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_binding_and_a_range_cannot_answer_to_one_id() {
+        let mut ports = AvailablePorts::new();
+        let mut host = host();
+        host.add_binding(&mut ports, 42000.into(), 9000, plain(9000), false)
+            .unwrap();
+        assert!(
+            host.add_binding_range(&mut ports, 42000, 42000, 2, false, Default::default())
+                .is_err()
+        );
+        host.add_binding_range(&mut ports, 43000, 43000, 2, false, Default::default())
+            .unwrap();
+        assert!(
+            host.add_binding(&mut ports, 43000.into(), 9001, plain(9001), false)
+                .is_err()
+        );
     }
 
     #[test]
     fn reaffirming_a_range_and_binding_a_disjoint_port_both_succeed() {
         let mut ports = AvailablePorts::new();
         let mut host = host();
-        host.add_binding(&mut ports, 3478, plain(3478), false)
+        host.add_binding(&mut ports, 3478.into(), 3478, plain(3478), false)
             .unwrap();
         host.add_binding_range(&mut ports, 42000, 42000, 500, false, Default::default())
             .unwrap();
@@ -1486,7 +1576,8 @@ mod tests {
             alpn: None,
             upstream_cert_validation: None,
         });
-        host.add_binding(&mut ports, 8096, options, false).unwrap();
+        host.add_binding(&mut ports, 8096.into(), 8096, options, false)
+            .unwrap();
         host.as_private_domains_mut()
             .insert(
                 &InternedString::intern("media.lan"),
@@ -1504,7 +1595,7 @@ mod tests {
             .unwrap();
         host.update_addresses(&server, &gateways, &ports).unwrap();
         let initial = host.de().unwrap();
-        let addresses = &initial.bindings[&8096].addresses;
+        let addresses = &initial.bindings["8096"].addresses;
         assert_eq!(addresses.available.iter().filter(|a| !a.ssl).count(), 4);
         assert!(
             addresses
@@ -1519,7 +1610,7 @@ mod tests {
         gateways[&gw("wg0")].secure = Some(true);
         host.update_addresses(&server, &gateways, &ports).unwrap();
         let secure = host.de().unwrap();
-        let addresses = &secure.bindings[&8096].addresses;
+        let addresses = &secure.bindings["8096"].addresses;
         assert!(addresses.insecure.is_empty());
         assert!(
             addresses
@@ -1532,7 +1623,7 @@ mod tests {
         gateways[&gw("wg0")].secure = Some(false);
         host.update_addresses(&server, &gateways, &ports).unwrap();
         assert!(
-            host.de().unwrap().bindings[&8096]
+            host.de().unwrap().bindings["8096"]
                 .addresses
                 .enabled()
                 .iter()
@@ -1558,7 +1649,7 @@ mod tests {
             .unwrap();
         host.update_addresses(&server, &gateways, &ports).unwrap();
         let snapshot = host.de().unwrap();
-        let addresses = &snapshot.bindings[&8096].addresses;
+        let addresses = &snapshot.bindings["8096"].addresses;
         let insecure_domain = addresses.available.iter().find(|a| !a.ssl && matches!(&a.metadata, HostnameMetadata::PrivateDomain { gateways } if gateways == &BTreeSet::from([gw("wg0")]))).unwrap().clone();
         let trusted_names: BTreeSet<_> = addresses.available.iter().filter(|a| !a.ssl && matches!(&a.metadata, HostnameMetadata::PrivateDomain { gateways } | HostnameMetadata::Mdns { gateways } if gateways.contains(&gw("wg-trusted")))).cloned().collect();
         assert_eq!(trusted_names.len(), 2);
@@ -1572,7 +1663,7 @@ mod tests {
             host.as_bindings_mut()
                 .mutate(|bindings| {
                     super::binding::set_address_enabled_with_consent(
-                        &mut bindings.get_mut(&8096).unwrap().addresses,
+                        &mut bindings.get_mut("8096").unwrap().addresses,
                         &insecure_domain,
                         on,
                         on,
@@ -1581,7 +1672,7 @@ mod tests {
                 .unwrap();
             host.update_addresses(&server, &gateways, &ports).unwrap();
             let snapshot = host.de().unwrap();
-            let addresses = &snapshot.bindings[&8096].addresses;
+            let addresses = &snapshot.bindings["8096"].addresses;
             assert_eq!(addresses.enabled().contains(&insecure_domain), on);
             assert!(
                 trusted_names
@@ -1601,29 +1692,34 @@ mod tests {
         use crate::net::service_interface::{AddressInfo, ServiceInterface, ServiceInterfaceType};
 
         let mut host = host();
-        host.add_binding(ports, port, plain(port), false).unwrap();
+        host.add_binding(ports, port.into(), port, plain(port), false)
+            .unwrap();
         host.as_bindings_mut()
             .mutate(|b| {
                 let id: crate::ServiceInterfaceId = "ui".parse().unwrap();
-                b.get_mut(&port).unwrap().interfaces.insert(
-                    id.clone(),
-                    ServiceInterface {
-                        id,
-                        name: "ui".into(),
-                        description: String::new(),
-                        masked: false,
-                        address_info: AddressInfo {
-                            username: None,
-                            host_id: "host".parse().unwrap(),
-                            internal_port: port,
-                            scheme: Some(InternedString::intern("http")),
-                            ssl_scheme: None,
-                            suffix: String::new(),
+                b.get_mut(&BindingId::from(port))
+                    .unwrap()
+                    .interfaces
+                    .insert(
+                        id.clone(),
+                        ServiceInterface {
+                            id,
+                            name: "ui".into(),
+                            description: String::new(),
+                            masked: false,
+                            address_info: AddressInfo {
+                                username: None,
+                                host_id: "host".parse().unwrap(),
+                                bind_id: port.into(),
+                                internal_port: None,
+                                scheme: Some(InternedString::intern("http")),
+                                ssl_scheme: None,
+                                suffix: String::new(),
+                            },
+                            interface_type: ServiceInterfaceType::Ui,
+                            preferred_launcher_address: None,
                         },
-                        interface_type: ServiceInterfaceType::Ui,
-                        preferred_launcher_address: None,
-                    },
-                );
+                    );
                 Ok(())
             })
             .unwrap();
@@ -1684,7 +1780,7 @@ mod tests {
     }
 
     fn binding_on(host: &Model<Host>, port: u16) -> Vec<String> {
-        on(&host.de().unwrap().bindings[&port].addresses)
+        on(&host.de().unwrap().bindings[&BindingId::from(port)].addresses)
     }
 
     fn forward_srcs(host: &Model<Host>) -> Vec<String> {
@@ -1713,7 +1809,11 @@ mod tests {
     fn switch_binding_domain(host: &mut Model<Host>, port: u16, enabled: bool) {
         host.as_bindings_mut()
             .mutate(|b| {
-                switch_domain(&mut b.get_mut(&port).unwrap().addresses, port, enabled);
+                switch_domain(
+                    &mut b.get_mut(&BindingId::from(port)).unwrap().addresses,
+                    port,
+                    enabled,
+                );
                 Ok(())
             })
             .unwrap();
@@ -1797,7 +1897,7 @@ mod tests {
         converge(&mut host, &gateways, &ports);
         host.as_bindings_mut()
             .mutate(|b| {
-                let addresses = &mut b.get_mut(&9735).unwrap().addresses;
+                let addresses = &mut b.get_mut("9735").unwrap().addresses;
                 addresses
                     .enabled
                     .insert("198.51.100.2:9735".parse().unwrap());

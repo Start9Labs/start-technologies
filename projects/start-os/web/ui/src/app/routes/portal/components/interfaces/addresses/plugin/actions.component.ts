@@ -15,6 +15,7 @@ import { ActionService } from 'src/app/services/action.service'
 import {
   MappedServiceInterface,
   PluginAddress,
+  pluginBindId,
   PluginAddressGroup,
 } from '../../interface.service'
 
@@ -241,7 +242,7 @@ export class PluginActionsComponent {
           packageId: this.packageId(),
           hostId: addressInfo.hostId,
           interfaceId: iface.id,
-          internalPort: addressInfo.internalPort,
+          ...pluginBindId(addressInfo),
           hostname: hostnameInfo.hostname,
           port: hostnameInfo.port,
           ssl: hostnameInfo.ssl,

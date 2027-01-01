@@ -12,10 +12,7 @@ describe('setupServiceInterfaces', () => {
 
   test.each([
     ['retireHost', (e: any) => e.retireHost({ id: 'old-ui' })],
-    [
-      'retireBinding',
-      (e: any) => e.retireBinding({ id: 'ui', internalPort: 80 }),
-    ],
+    ['retireBinding', (e: any) => e.retireBinding({ id: 'ui', bindId: 80 })],
   ])('%s throws inside a setupInterfaces pass', async (_name, call) => {
     const effects = fakeEffects()
     // The pass ends by disabling everything it did not declare, so a retire
@@ -46,7 +43,7 @@ describe('setupServiceInterfaces', () => {
     // just requested on this same setup pass.
     expect(effects.bindRange).toHaveBeenCalledTimes(1)
     expect(effects.clearBindings).toHaveBeenCalledWith({
-      except: [{ id: 'turn', internalPort: 49152 }],
+      except: [{ id: 'turn', bindId: 49152 }],
     })
   })
 
@@ -54,6 +51,11 @@ describe('setupServiceInterfaces', () => {
     const effects = fakeEffects()
     await setupServiceInterfaces(async ({ effects }) => {
       await effects.bind({ id: 'web', internalPort: 80 } as any)
+      await effects.bind({
+        id: 'web',
+        bindId: 'peer',
+        internalPort: 8333,
+      } as any)
       await effects.bindRange({
         id: 'turn',
         internalStartPort: 49152,
@@ -65,8 +67,9 @@ describe('setupServiceInterfaces', () => {
 
     expect(effects.clearBindings).toHaveBeenCalledWith({
       except: [
-        { id: 'web', internalPort: 80 },
-        { id: 'turn', internalPort: 49152 },
+        { id: 'web', bindId: 80 },
+        { id: 'web', bindId: 'peer' },
+        { id: 'turn', bindId: 49152 },
       ],
     })
   })

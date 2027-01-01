@@ -1852,7 +1852,7 @@ export class MockApiService extends ApiService implements StartupApiService {
     'server.host.binding.set-address-enabled': async params => {
       await pauseFor(2000)
 
-      const basePath = `/serverInfo/network/host/bindings/${params.internalPort}/addresses`
+      const basePath = `/serverInfo/network/host/bindings/${params.bindId}/addresses`
       this.mockSetAddressEnabled(basePath, params.address, params.enabled)
 
       return null
@@ -1949,7 +1949,7 @@ export class MockApiService extends ApiService implements StartupApiService {
     'package.host.binding.set-address-enabled': async params => {
       await pauseFor(2000)
 
-      const basePath = `${this.mockHostPath(params.package, params.host)}/bindings/${params.internalPort}/addresses`
+      const basePath = `${this.mockHostPath(params.package, params.host)}/bindings/${params.bindId}/addresses`
       this.mockSetAddressEnabled(basePath, params.address, params.enabled)
 
       return null
@@ -1957,7 +1957,7 @@ export class MockApiService extends ApiService implements StartupApiService {
     'package.host.binding.set-range-address-enabled': async params => {
       await pauseFor(2000)
 
-      const basePath = `${this.mockHostPath(params.package, params.host)}/bindingRanges/${params.internalPort}/addresses`
+      const basePath = `${this.mockHostPath(params.package, params.host)}/bindingRanges/${params.bindId}/addresses`
       this.mockSetAddressEnabled(basePath, params.address, params.enabled)
 
       return null
@@ -1965,7 +1965,7 @@ export class MockApiService extends ApiService implements StartupApiService {
     'server.host.binding.set-gua-wan': async params => {
       await pauseFor(2000)
 
-      const basePath = `/serverInfo/network/host/bindings/${params.internalPort}/addresses`
+      const basePath = `/serverInfo/network/host/bindings/${params.bindId}/addresses`
       this.mockSetGuaWan(basePath, params.address, params.wan)
 
       return null
@@ -1973,7 +1973,7 @@ export class MockApiService extends ApiService implements StartupApiService {
     'package.host.binding.set-gua-wan': async params => {
       await pauseFor(2000)
 
-      const basePath = `${this.mockHostPath(params.package, params.host)}/bindings/${params.internalPort}/addresses`
+      const basePath = `${this.mockHostPath(params.package, params.host)}/bindings/${params.bindId}/addresses`
       this.mockSetGuaWan(basePath, params.address, params.wan)
 
       return null
