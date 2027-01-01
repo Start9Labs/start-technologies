@@ -327,6 +327,32 @@ impl<S> Squashfs<S> {
         set(&mut self.root, timestamp);
     }
 
+    /// Visits every inode's attributes with its absolute archive path, root first. Skips hardlinks.
+    pub fn try_for_each_metadata<E>(
+        &self,
+        mut f: impl FnMut(&Path, &Metadata) -> Result<(), E>,
+    ) -> Result<(), E> {
+        fn visit<S, E>(
+            path: &mut PathBuf,
+            node: &Node<S>,
+            f: &mut impl FnMut(&Path, &Metadata) -> Result<(), E>,
+        ) -> Result<(), E> {
+            f(path, &node.metadata)?;
+            if let NodeContents::Directory(directory) = &node.contents {
+                for (name, entry) in directory.iter() {
+                    if let Entry::Node(node) = entry {
+                        path.push(name);
+                        let result = visit(path, node, f);
+                        path.pop();
+                        result?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        visit(&mut PathBuf::from("/"), &self.root, &mut f)
+    }
+
     pub(super) fn root(&self) -> &Node<S> {
         &self.root
     }

@@ -231,6 +231,10 @@ images: {
 COPY upstream-project/ .
 ```
 
+### File Ownership
+
+Service containers map user and group IDs 0–65535. `s9pk pack` fails if an image contains a file owned by a higher ID. Change those owners in the Dockerfile, along with any `/etc/passwd` or `/etc/group` entries that use the ID.
+
 ### Architecture Support
 
 The `arch` field accepts these values:

@@ -469,6 +469,7 @@ fn dependency_configuration_images_are_collected_for_conversion() {
 
 #[tokio::test]
 async fn legacy_system_images_resolve_outside_the_package_archive() {
+    const LEGACY_UID: u32 = 65536;
     const CHILD: &str = "STARTOS_LEGACY_SYSTEM_IMAGE_TEST";
     const TEST: &str =
         "s9pk::v2::compat::tests::legacy_system_images_resolve_outside_the_package_archive";
@@ -518,14 +519,16 @@ async fn legacy_system_images_resolve_outside_the_package_archive() {
             .unwrap();
         for name in ["compat", "utils"] {
             let mut layer = tar::Builder::new(Vec::new());
-            append(
-                &mut layer,
-                b"system-image",
-                tar::EntryType::Regular,
-                0o644,
-                format!("{name}/{arch}").as_bytes(),
-                None,
-            );
+            let contents = format!("{name}/{arch}");
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_mode(0o644);
+            header.set_uid(LEGACY_UID.into());
+            header.set_gid(0);
+            header.set_size(contents.len() as u64);
+            layer
+                .append_data(&mut header, "system-image", contents.as_bytes())
+                .unwrap();
             tokio::fs::write(
                 system_images
                     .join(arch)
@@ -595,14 +598,14 @@ async fn legacy_system_images_resolve_outside_the_package_archive() {
                     assert!(image.contents().get_path("private").is_some());
                     assert!(image.contents().get_path("system-image").is_none());
                 } else {
-                    let source = &image
+                    let node = image
                         .contents()
                         .get_path("system-image")
                         .unwrap()
                         .as_node()
-                        .unwrap()
-                        .contents;
-                    let NodeContents::File(source) = source else {
+                        .unwrap();
+                    assert_eq!(node.metadata.uid, LEGACY_UID);
+                    let NodeContents::File(source) = &node.contents else {
                         panic!()
                     };
                     assert_eq!(

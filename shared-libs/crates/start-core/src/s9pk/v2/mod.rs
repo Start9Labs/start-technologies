@@ -303,7 +303,7 @@ impl<S: From<TmpSource<PackSource>> + FileSource + Clone> S9pk<S> {
             for arch in &image_config.arch {
                 image_config
                     .source
-                    .load(tmp_dir.clone(), image_id, arch, self.archive.contents_mut())
+                    .pack_into(tmp_dir.clone(), image_id, arch, self.archive.contents_mut())
                     .await?;
             }
             image_config.source = ImageSource::Packed;
