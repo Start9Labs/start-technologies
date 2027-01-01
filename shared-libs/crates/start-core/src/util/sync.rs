@@ -1,5 +1,6 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Deref;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Weak};
@@ -134,6 +135,24 @@ impl<T> SyncMutex<T> {
             self.id,
             true,
         )
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct PathRwLocks(SyncMutex<BTreeMap<PathBuf, Weak<tokio::sync::RwLock<()>>>>);
+
+impl PathRwLocks {
+    /// Callers must use the same path for aliases of one resource.
+    pub(crate) fn for_path(&self, path: &Path) -> Arc<tokio::sync::RwLock<()>> {
+        self.0.mutate(|locks| {
+            locks.retain(|_, lock| lock.strong_count() > 0);
+            if let Some(lock) = locks.get(path).and_then(Weak::upgrade) {
+                return lock;
+            }
+            let lock = Arc::new(tokio::sync::RwLock::new(()));
+            locks.insert(path.to_owned(), Arc::downgrade(&lock));
+            lock
+        })
     }
 }
 

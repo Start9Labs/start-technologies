@@ -24,7 +24,7 @@ use crate::service::effects::prelude::*;
 use crate::service::rpc::CallbackId;
 use crate::status::health_check::NamedHealthCheckResult;
 use crate::util::{FromStrParser, VersionString};
-use crate::volume::data_dir;
+use crate::volume::{InstallBackup, data_dir};
 use crate::{DATA_DIR, HealthCheckId, PackageId, ReplayId, VolumeId};
 
 #[derive(Debug, Clone, Serialize, Deserialize, visit_rs::VisitFields)]
@@ -195,7 +195,17 @@ pub async fn mount(
     }: MountParams,
 ) -> Result<(), Error> {
     let context = context.deref()?;
+    let rootfs = context
+        .seed
+        .persistent_container
+        .lxc_container
+        .get()
+        .or_not_found("lxc container")?
+        .rootfs_dir()
+        .to_owned();
+    let userns = userns_fd_from_idmap(&service_idmap(&idmap)).await?;
     let volume = data_dir(DATA_DIR, &package_id, &volume_id);
+    let source_guard = InstallBackup::of(&package_id).lock_for_bind().await;
     if tokio::fs::metadata(&volume).await.is_err() {
         return Err(Error::new(
             eyre!(
@@ -209,17 +219,9 @@ pub async fn mount(
             ErrorKind::NotFound,
         ));
     }
-    let rootfs = context
-        .seed
-        .persistent_container
-        .lxc_container
-        .get()
-        .or_not_found("lxc container")?
-        .rootfs_dir()
-        .to_owned();
-    let userns = userns_fd_from_idmap(&service_idmap(&idmap)).await?;
     let subpath = subpath.unwrap_or_default();
     tokio::task::spawn_blocking(move || {
+        let _source_guard = source_guard;
         #[cfg(target_os = "linux")]
         return bind_beneath(
             &volume,

@@ -6,7 +6,8 @@ use std::time::Duration;
 use color_eyre::eyre::eyre;
 use exver::VersionRange;
 use futures::future::{BoxFuture, Fuse};
-use futures::{Future, FutureExt, StreamExt, TryFutureExt, stream};
+use futures::stream::{self, FuturesUnordered};
+use futures::{Future, FutureExt, StreamExt, TryFutureExt};
 use imbl::OrdMap;
 use tokio::io::AsyncSeekExt;
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, oneshot};
@@ -35,6 +36,7 @@ use crate::status::StatusInfo;
 use crate::util::future::NonDetachingJoinHandle;
 use crate::util::serde::{Base32, Der64};
 use crate::util::sync::SyncMutex;
+use crate::volume::InstallBackup;
 
 const SERVICE_INIT_CONCURRENCY: usize = 4;
 
@@ -151,41 +153,130 @@ impl ServiceMap {
         id: &PackageId,
         disposition: LoadDisposition,
     ) -> Result<(), Error> {
-        let mut shutdown_err = Ok(());
         let mut service = self.get_mut(id).await;
-        if let Some(service) = service.take() {
-            shutdown_err = service.shutdown(None).await;
+        Self::load_locked(ctx, id, disposition, &mut service).await
+    }
+
+    fn load_locked<'a>(
+        ctx: &'a RpcContext,
+        id: &'a PackageId,
+        disposition: LoadDisposition,
+        service: &'a mut Option<ServiceRef>,
+    ) -> BoxFuture<'a, Result<(), Error>> {
+        async move {
+            let shutdown = match service.take() {
+                Some(service) => service.shutdown(None).await,
+                None => Ok(()),
+            };
+            let (loaded, error) = match Service::load(ctx, id, disposition).await {
+                Ok(loaded) => (loaded, None),
+                Err(e) => {
+                    tracing::error!("Error loading service: {e}");
+                    tracing::debug!("{e:?}");
+                    (None, Some(ErrorData::from(e)))
+                }
+            };
+            ctx.db
+                .mutate(|db| {
+                    if let Some(pde) = db.as_public_mut().as_package_data_mut().as_idx_mut(id) {
+                        pde.as_status_info_mut().as_error_mut().ser(&error)?;
+                    }
+                    Ok(())
+                })
+                .await
+                .result?;
+            *service = loaded;
+            shutdown
         }
-        match Service::load(ctx, id, disposition).await {
-            Ok(s) => {
-                ctx.db
-                    .mutate(|db| {
-                        if let Some(pde) = db.as_public_mut().as_package_data_mut().as_idx_mut(id) {
-                            pde.as_status_info_mut().as_error_mut().ser(&None)?;
-                        }
-                        Ok(())
-                    })
-                    .await
-                    .result?;
-                *service = s.into();
-            }
+        .boxed()
+    }
+
+    /// Replaces stranded runtimes without changing their start intent.
+    pub(super) fn reload_stranded(&self, ctx: &RpcContext, id: &PackageId) {
+        let backup = InstallBackup::of(id);
+        let mounts = match backup.superseded_mounts() {
+            Ok(mounts) if !mounts.is_empty() => mounts,
+            Ok(_) => return,
             Err(e) => {
-                tracing::error!("Error loading service: {e}");
+                tracing::error!("Error finding mounts of the replaced volumes of {id}: {e}");
                 tracing::debug!("{e:?}");
-                let e = ErrorData::from(e);
-                ctx.db
-                    .mutate(|db| {
-                        if let Some(pde) = db.as_public_mut().as_package_data_mut().as_idx_mut(id) {
-                            pde.as_status_info_mut().as_error_mut().ser(&Some(e))?;
-                        }
-                        Ok(())
-                    })
-                    .await
-                    .result?;
+                return;
             }
+        };
+        let slots = self.0.peek(Clone::clone);
+        let provider = self.entry(id);
+        let ctx = ctx.clone();
+        let id = id.clone();
+        tokio::spawn(async move {
+            // Consumers can query the provider during init.
+            drop(provider.read_owned().await);
+            let mut candidates = slots
+                .into_iter()
+                .filter(|(dependent, _)| dependent != &id)
+                .map(|(dependent, slot)| {
+                    let mounts = &mounts;
+                    async move {
+                        let affected = slot
+                            .read()
+                            .await
+                            .as_ref()
+                            .is_some_and(|service| Self::mounts_any(service, mounts));
+                        affected.then_some((dependent, slot))
+                    }
+                })
+                .collect::<FuturesUnordered<_>>();
+            while let Some(candidate) = candidates.next().await {
+                if let Some((dependent, slot)) = candidate {
+                    Self::reload_if_stranded(&ctx, &id, &dependent, slot, &backup)
+                        .await
+                        .log_err();
+                }
+            }
+        });
+    }
+
+    fn mounts_any(service: &ServiceRef, mountpoints: &[PathBuf]) -> bool {
+        service
+            .seed
+            .persistent_container
+            .lxc_container
+            .get()
+            .is_some_and(|container| {
+                mountpoints
+                    .iter()
+                    .any(|mount| mount.starts_with(container.rootfs_dir()))
+            })
+    }
+
+    async fn reload_if_stranded(
+        ctx: &RpcContext,
+        provider: &PackageId,
+        dependent: &PackageId,
+        slot: Arc<RwLock<Option<ServiceRef>>>,
+        backup: &InstallBackup,
+    ) -> Result<(), Error> {
+        let mut service = slot.write_owned().await;
+        let Some(current) = &*service else {
+            return Ok(());
+        };
+        if !Self::mounts_any(current, &backup.superseded_mounts()?) {
+            return Ok(());
         }
-        shutdown_err?;
-        Ok(())
+        let installed = ctx
+            .db
+            .peek()
+            .await
+            .as_public()
+            .as_package_data()
+            .as_idx(dependent)
+            .is_some_and(|entry| entry.as_state_info().expect_installed().is_ok());
+        if !installed {
+            return Ok(());
+        }
+        tracing::info!(
+            "Reloading {dependent}: it mounts volumes of {provider} from before a rollback"
+        );
+        Self::load_locked(ctx, dependent, LoadDisposition::Undo, &mut service).await
     }
 
     #[instrument(skip_all)]
@@ -261,7 +352,7 @@ impl ServiceMap {
         let mut finalization_progress = progress.add_phase(op_name.into(), Some(50));
         let restoring = recovery_source.is_some();
         if !restoring {
-            crate::volume::InstallBackup::of(&id).begin().await?;
+            InstallBackup::of(&id).begin().await?;
         }
 
         let installing_s9pk = InstallingS9pkGuard::new(&ctx, &id, s9pk.clone().into_dyn());
@@ -400,7 +491,7 @@ impl ServiceMap {
                         // Snapshot the quiesced tree: the rollback point should be the state
                         // the user had when they pressed update.
                         service.quiesce().await?;
-                        crate::volume::InstallBackup::of(&id).snapshot().await?;
+                        InstallBackup::of(&id).snapshot().await?;
                         // A `.const()` re-run can move the data version while the container comes down.
                         data_version = get_data_version(&id).await?;
                         let uninit = if let Some(ref data_ver) = data_version {
@@ -417,7 +508,7 @@ impl ServiceMap {
                         let cleanup = service.uninstall(uninit, false).await?;
                         Some(cleanup)
                     } else {
-                        crate::volume::InstallBackup::of(&id).snapshot().await?;
+                        InstallBackup::of(&id).snapshot().await?;
                         None
                     };
                     let new_service = Service::install(
@@ -446,10 +537,7 @@ impl ServiceMap {
                         cleanup.await?;
                     }
 
-                    crate::volume::InstallBackup::of(&id)
-                        .remove()
-                        .await
-                        .log_err();
+                    InstallBackup::of(&id).remove().await.log_err();
 
                     drop(service);
 

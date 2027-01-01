@@ -9,11 +9,12 @@ use imbl::Vector;
 use imbl_value::{InternedString, Value};
 use rpc_toolkit::Empty;
 use rpc_toolkit::yajrc::RpcMethod;
+use tokio::sync::watch;
 
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
 use crate::service::ProcedureName;
-use crate::service::persistent_container::PersistentContainer;
+use crate::service::persistent_container::{PersistentContainer, ServiceState};
 use crate::util::{FromStrParser, Never};
 
 macro_rules! serialize_rpc_method {
@@ -213,11 +214,12 @@ pub struct CallbackId(u64);
 rpc_toolkit::reflect_ts!(CallbackId);
 impl CallbackId {
     pub fn register(self, container: &PersistentContainer) -> CallbackHandle {
+        self.register_in(&container.state)
+    }
+    pub(super) fn register_in(self, state: &watch::Sender<ServiceState>) -> CallbackHandle {
         let this = Arc::new(self);
         let res = Arc::downgrade(&this);
-        container
-            .state
-            .send_if_modified(|s| s.callbacks.insert(this));
+        state.send_if_modified(|s| s.callbacks.insert(this));
         CallbackHandle(res)
     }
 }

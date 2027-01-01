@@ -9,6 +9,7 @@ use imbl::{OrdMap, Vector, vector};
 use imbl_value::InternedString;
 use patch_db::TypedDbWatch;
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use tracing::warn;
 
 use crate::db::model::package::PackageState;
@@ -18,11 +19,13 @@ use crate::net::ssl::FullchainCertData;
 use crate::prelude::*;
 use crate::service::effects::context::EffectContext;
 use crate::service::effects::net::ssl::Algorithm;
+use crate::service::persistent_container::ServiceState;
 use crate::service::rpc::{CallbackHandle, CallbackId};
-use crate::service::{Service, ServiceActorSeed};
+use crate::service::{Service, rpc};
 use crate::status::StatusInfo;
 use crate::util::collections::EqMap;
 use crate::util::future::NonDetachingJoinHandle;
+use crate::util::rpc_client::UnixRpcClient;
 use crate::util::sync::SyncMutex;
 use crate::{GatewayId, HostId, PackageId, ServiceInterfaceId};
 
@@ -118,7 +121,7 @@ impl<K: Ord + Clone + Send + Sync + 'static> DbWatchedCallbacks<K> {
     pub fn gc(&self) {
         self.inner.mutate(|map| {
             map.retain(|_, (_, v)| {
-                v.retain(|h| h.handle.is_active() && h.seed.strong_count() > 0);
+                v.retain(|h| h.handle.is_active());
                 !v.is_empty()
             });
         })
@@ -169,6 +172,42 @@ mod tests {
         let projected: Host = imbl_value::from_value(values[0].clone()).unwrap();
         assert!(projected.bindings[&80].addresses.available.is_empty());
         assert_eq!(arguments(Value::Null).unwrap(), vector![Value::Null]);
+    }
+
+    #[tokio::test]
+    async fn callback_in_flight_does_not_keep_the_container() -> Result<(), Error> {
+        use tokio::io::AsyncBufReadExt;
+
+        let tmp = crate::util::io::TmpDir::new().await?;
+        let path = tmp.join("service.sock");
+        let listener = tokio::net::UnixListener::bind(&path)?;
+        let state = Arc::new(watch::Sender::new(ServiceState::new()));
+        let rpc_client = Arc::new(UnixRpcClient::new(path));
+        let handler = CallbackHandler {
+            handle: "7".parse::<CallbackId>()?.register_in(&state),
+            state: Arc::downgrade(&state),
+            rpc_client: Arc::downgrade(&rpc_client),
+        };
+
+        let call = handler.call(vector![Value::from("changed")]);
+        tokio::pin!(call);
+        assert!(futures::poll!(&mut call).is_pending());
+        assert!(Arc::try_unwrap(state).is_ok());
+        call.await?;
+
+        let (stream, _) = listener.accept().await?;
+        let request = tokio::io::BufReader::new(stream)
+            .lines()
+            .next_line()
+            .await?
+            .unwrap();
+        let request: serde_json::Value = serde_json::from_str(&request).unwrap();
+        assert_eq!(request["method"], "callback");
+        assert_eq!(
+            request["params"],
+            serde_json::json!({ "id": 7, "args": ["changed"] })
+        );
+        Ok(())
     }
 
     #[test]
@@ -233,11 +272,11 @@ impl ServiceCallbacks {
     pub fn gc(&self) {
         self.mutate(|this| {
             this.get_ssl_certificate.retain(|_, (_, v)| {
-                v.retain(|h| h.handle.is_active() && h.seed.strong_count() > 0);
+                v.retain(|h| h.handle.is_active());
                 !v.is_empty()
             });
             this.get_outbound_gateway.retain(|_, (_, v)| {
-                v.retain(|h| h.handle.is_active() && h.seed.strong_count() > 0);
+                v.retain(|h| h.handle.is_active());
                 !v.is_empty()
             });
         });
@@ -290,8 +329,7 @@ impl ServiceCallbacks {
     }
 
     pub(super) fn add_get_ssl_certificate(
-        &self,
-        ctx: EffectContext,
+        self: &Arc<Self>,
         hostnames: BTreeSet<InternedString>,
         cert: FullchainCertData,
         algorithm: Algorithm,
@@ -301,6 +339,7 @@ impl ServiceCallbacks {
             this.get_ssl_certificate
                 .entry((hostnames.clone(), cert.clone(), algorithm))
                 .or_insert_with(|| {
+                    let callbacks = Arc::downgrade(self);
                     (
                         tokio::spawn(async move {
                             if let Err(e) = async {
@@ -317,15 +356,14 @@ impl ServiceCallbacks {
                                         _ => break,
                                     }
                                 }
-                                let Ok(ctx) = ctx.deref() else {
-                                    return Ok(());
-                                };
-
-                                if let Some(cbs) = ctx.seed.ctx.callbacks.mutate(|this| {
-                                    this.get_ssl_certificate
-                                        .remove(&(hostnames, cert, algorithm))
-                                        .and_then(CallbackHandlers::detach_watcher)
-                                }) {
+                                let cbs = callbacks.upgrade().and_then(|callbacks| {
+                                    callbacks.mutate(|this| {
+                                        this.get_ssl_certificate
+                                            .remove(&(hostnames, cert, algorithm))
+                                            .and_then(CallbackHandlers::detach_watcher)
+                                    })
+                                });
+                                if let Some(cbs) = cbs {
                                     cbs.call(vector![]).await?;
                                 }
                                 Ok::<_, Error>(())
@@ -458,22 +496,32 @@ impl ServiceCallbacks {
     }
 }
 
+/// Must not hold the service, whose shutdown requires sole ownership.
 pub struct CallbackHandler {
     handle: CallbackHandle,
-    seed: Weak<ServiceActorSeed>,
+    state: Weak<watch::Sender<ServiceState>>,
+    rpc_client: Weak<UnixRpcClient>,
 }
 impl CallbackHandler {
     pub fn new(service: &Service, handle: CallbackHandle) -> Self {
+        let container = &service.seed.persistent_container;
         Self {
             handle,
-            seed: Arc::downgrade(&service.seed),
+            state: Arc::downgrade(&container.state),
+            rpc_client: Arc::downgrade(&container.rpc_client),
         }
     }
     pub async fn call(mut self, args: Vector<Value>) -> Result<(), Error> {
-        if let Some(seed) = self.seed.upgrade() {
-            seed.persistent_container
-                .callback(self.handle.take(), args)
-                .await?;
+        let handle = self.handle.take();
+        let mut params = None;
+        if let Some(state) = self.state.upgrade() {
+            state.send_if_modified(|s| {
+                params = handle.params(&mut s.callbacks, args);
+                params.is_some()
+            });
+        }
+        if let Some((params, rpc_client)) = params.zip(self.rpc_client.upgrade()) {
+            rpc_client.notify(rpc::Callback, params).await?;
         }
         Ok(())
     }
