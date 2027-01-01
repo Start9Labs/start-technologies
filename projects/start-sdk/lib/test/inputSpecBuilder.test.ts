@@ -610,6 +610,24 @@ describe('values', () => {
         name: 'Testing',
       })
     })
+    test('select without options', async () => {
+      const { validator } = await Value.dynamicSelect(() => ({
+        name: 'Testing',
+        default: null,
+        values: {},
+      })).build({} as any)
+      for (const input of ['a', '', null, undefined])
+        expect(() => validator.parse(input)).toThrow('No options are available')
+    })
+    test('multiselect without options', async () => {
+      const { validator } = await Value.dynamicMultiselect(() => ({
+        name: 'Testing',
+        default: [],
+        values: {},
+      })).build({} as any)
+      expect(validator.parse([])).toEqual([])
+      expect(() => validator.parse(['a'])).toThrow('No options are available')
+    })
     test('multiselect', async () => {
       const value = await Value.dynamicMultiselect(() => ({
         name: 'Testing',
