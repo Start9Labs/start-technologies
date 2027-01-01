@@ -5,11 +5,11 @@
   "start_url": "./",
   "icons": [
     {
-      "src": "/assets/icons/startos-192x192.png",
+      "src": "assets/icons/startos-192x192.png",
       "sizes": "192x192"
     },
     {
-      "src": "/assets/icons/startos-512x512.png",
+      "src": "assets/icons/startos-512x512.png",
       "sizes": "512x512"
     }
   ]

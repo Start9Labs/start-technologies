@@ -1,0 +1,19 @@
+{
+  "mock-server": {
+    "main-ui": {
+      "cmd": "make start-os-ui-mock HOST=0.0.0.0 PORT={{ port }} BASE_PATH={{ base_path }}"
+    },
+    "setup-wizard": {
+      "cmd": "make start-os-setup-wizard-mock HOST=0.0.0.0 PORT={{ port }} BASE_PATH={{ base_path }}"
+    },
+    "start-tunnel": {
+      "cmd": "make start-tunnel-ui-mock HOST=0.0.0.0 PORT={{ port }} BASE_PATH={{ base_path }}"
+    },
+    "start-wrt": {
+      "cmd": "make start-wrt-ui-mock HOST=0.0.0.0 PORT={{ port }} BASE_PATH={{ base_path }}"
+    },
+    "brochure-marketplace": {
+      "cmd": "make brochure-marketplace-mock HOST=0.0.0.0 PORT={{ port }} BASE_PATH={{ base_path }}"
+    }
+  }
+}

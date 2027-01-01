@@ -25,7 +25,9 @@ Validation messages route through i18n with `provideTranslatedValidationErrors`.
 ## Backend
 
 Signed-DH RPC typed from its own generated bindings, not `@start9labs/start-core`, and its
-mock and error surfacing: `AGENTS.md`. For the skill's patterns:
+mock and error surfacing: `AGENTS.md`. [`config.ts`](config.ts) reads StartWRT's own
+`config.json`; the preview build replaces that module with [`config.mock.ts`](config.mock.ts).
+For the skill's patterns:
 
 - Pages read a polling `FormService<T>` (5 s), provided per page with `provideFormService(Impl)`.
 - The action wrapper is `ActionService.run(action, { loading, success, fail, restart })`, not

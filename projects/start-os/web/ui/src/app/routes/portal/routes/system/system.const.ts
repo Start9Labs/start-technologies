@@ -1,5 +1,5 @@
 export const TRUSTED_KEYS_MENU_ITEM = {
-  icon: '/assets/icons/key-chain.svg',
+  icon: 'assets/icons/key-chain.svg',
   item: 'Trusted Keys',
   link: 'trusted-keys',
 } as const

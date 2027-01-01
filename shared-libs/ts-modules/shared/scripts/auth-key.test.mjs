@@ -6,15 +6,20 @@ import { WA_WINDOW } from '@ng-web-apis/common'
 import { auth } from '@start9labs/start-core'
 import './typescript-loader.mjs'
 
-const { AuthKeyService, AUTH_SIGNING_HOST, AUTH_KEY_STORAGE_KEY } =
-  await import('../src/services/auth-key.service.ts')
+const {
+  AuthKeyService,
+  AUTH_SIGNING_HOST,
+  AUTH_KEY_STORAGE_KEY,
+  AUTH_KEY_ENROLL_ON_LOAD,
+} = await import('../src/services/auth-key.service.ts')
 
-function keys(cached = null) {
+function keys(cached = null, enrollOnLoad = false) {
   const injector = Injector.create({
     providers: [
       { provide: WA_WINDOW, useValue: {} },
       { provide: AUTH_SIGNING_HOST, useValue: 'server.test' },
       { provide: AUTH_KEY_STORAGE_KEY, useValue: 'test' },
+      { provide: AUTH_KEY_ENROLL_ON_LOAD, useValue: enrollOnLoad },
     ],
   })
   const service = runInInjectionContext(injector, () => new AuthKeyService())
@@ -244,4 +249,79 @@ test('a failed initial read cannot erase a replacement identity', async () => {
   fail(new Error('old read failed'))
   assert.equal(await loading, replacement)
   assert.equal((await service.lease()).key, replacement)
+})
+
+function store(initial) {
+  let stored = initial
+  let writes = 0
+  return {
+    get writes() {
+      return writes
+    },
+    idb: async (mode, op) =>
+      op({
+        get: () => stored,
+        put: key => {
+          writes++
+          stored = key
+        },
+        delete: () => {
+          writes++
+          stored = undefined
+        },
+      }),
+  }
+}
+
+test('a page load without a stored key enrolls exactly one when enrollment on load is set', async () => {
+  const service = keys(null, true)
+  service.cached = undefined
+  const db = store(undefined)
+  service.idb = db.idb
+  const [first, second] = await Promise.all([service.get(), service.lease()])
+  assert.ok(first)
+  assert.equal(second.key, first)
+  assert.equal(db.writes, 1)
+  assert.equal(first.privateKey.extractable, false)
+})
+
+test('a page load keeps the stored key instead of enrolling another', async () => {
+  const original = await auth.generateAuthKey()
+  const service = keys(null, true)
+  service.cached = undefined
+  const db = store(original)
+  service.idb = db.idb
+  assert.equal(await service.get(), original)
+  assert.equal(db.writes, 0)
+})
+
+test('a page load without a stored key stays logged out by default', async () => {
+  const service = keys()
+  service.cached = undefined
+  const db = store(undefined)
+  service.idb = db.idb
+  assert.equal(await service.get(), null)
+  assert.equal(db.writes, 0)
+})
+
+test('logout after enrollment on load stays logged out for the rest of the page', async () => {
+  const service = keys(null, true)
+  service.cached = undefined
+  service.idb = store(undefined).idb
+  assert.ok(await service.get())
+  await service.clear()
+  assert.equal(await service.get(), null)
+  assert.equal(await service.lease(), null)
+})
+
+test('enrollment on load cannot override a logout during the initial read', async () => {
+  const service = keys(null, true)
+  service.cached = undefined
+  const read = Promise.withResolvers()
+  service.idb = mode => (mode === 'readonly' ? read.promise : Promise.resolve())
+  const loading = service.get()
+  await service.clear()
+  read.resolve(undefined)
+  assert.equal(await loading, null)
+  assert.equal(await service.lease(), null)
 })

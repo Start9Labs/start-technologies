@@ -15,13 +15,16 @@ Angular + Taiga app in this repo. Each app's own file adds to this one:
   proxy and `config.json` setup are in
   [`shared-libs/ts-modules/AGENTS.md`](shared-libs/ts-modules/AGENTS.md). `npm ci` then
   `npm run build:deps` must run before anything type-checks.
-- Apps read the gitignored repo-root `config.json` synchronously, through
-  `require('<relative path>/config.json') as WorkspaceConfig`. Its `useMocks` drives the
-  Live/Mock swap. start-wrt and brochure-marketplace read other files; see theirs.
+- StartOS and StartTunnel read the gitignored repo-root `config.json` synchronously through
+  [`config.ts`](shared-libs/ts-modules/config.ts). Its `useMocks` drives the Live/Mock swap.
+  The `mock` build replaces that module with one that reads the committed sample. StartWRT
+  and brochure-marketplace have their own config; see their `FRONTEND.md` files.
 - Every UI but brochure-marketplace is embedded into a Rust binary at compile time, so the web
   build precedes cargo; build products through `make`.
 - A new app is a root `angular.json` project pointing into `projects/<product>/web`, with
-  `start:x`, `build:x` and `check:x` scripts in the root `package.json`. Its styles layer
+  `start:x`, `build:x` and `check:x` scripts in the root `package.json`, plus a mock recipe
+  and `helix.json` entry ([mock servers](shared-libs/ts-modules/AGENTS.md#mock-servers-under-a-sub-path)).
+  Assets are referenced relative to the base path. Its styles layer
   `@taiga-ui/styles/taiga-ui-theme.less` → `shared-libs/ts-modules/shared/styles/taiga.scss` +
   `shared.scss` (brand apps) → the app's `styles.scss`. Copy start-wrt, the newest app.
 - Icons are the asset copy (`node_modules/@taiga-ui/icons/src` → `assets/taiga-ui/icons`),
@@ -73,7 +76,8 @@ Before writing a utility or component, look in these.
 
 `@start9labs/shared`:
 
-- **Transport and auth** — `HttpService`, `RpcSocketService`, `AuthKeyService`,
+- **Transport and auth** — `HttpService`, `RpcSocketService`, `AuthKeyService`
+  (+`AUTH_KEY_ENROLL_ON_LOAD`, enabled by the dedicated preview builds),
   `ServerIdentityService`, `localRpcRequest`, `databaseSource`.
 - **Actions and errors** — `TaskService`, `ErrorService` + `getErrorMessage` /
   `isNetworkError`, `HttpError`/`RpcError`.
