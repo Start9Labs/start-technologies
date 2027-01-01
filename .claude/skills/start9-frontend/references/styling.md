@@ -51,8 +51,11 @@ ladder from SKILL.md doctrine #3, expanded:
 0,3,0, so a component's `[tuiCardLarge] { gap; align-items: center }` silently loses. A card that
 is one row carries the row primitive on itself, `<div tuiCardLarge="compact" tuiHeader="body-s">`,
 which the stack rule skips; content that must centre keeps a plain `:host` box. The stack also
-pushes its last child to the bottom (`margin-block-start: auto`) and spaces a `> footer`, so a
-card's closing row is a `<footer>` that takes both, never a `margin: 0 !important` against them.
+pushes its last child to the bottom (`margin-block-start: auto`). **Use a direct `<footer>`
+for a button-only closing row.** Keep Taiga's footer spacing: the `0.25rem` block-end margin on
+its direct `[tuiButton]` children shifts them out of alignment with fields. Put fields and the
+button that acts on them in a `<form>` or `<div>` outside the footer. Use one shared `g-*` class
+for the wrapping flex row with `align-items: center`, not styles copied per page.
 
 **Floating cards in the light theme pool their shadows.** Large cards close together
 (`appearance="floating"`, `--tui-shadow-medium`) blur into a grey wash between them. Where cards
