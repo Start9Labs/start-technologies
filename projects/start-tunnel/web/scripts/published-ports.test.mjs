@@ -81,13 +81,10 @@ test('SNI rows report TCP and UDP mappings do not reserve the HTTP redirect', ()
     kind: 'sni',
     routes: {
       'service.example.com': {
-        target: '10.59.0.2:443',
-        enabled: true,
-        auto: true,
-        label: null,
+        '10.59.0.2': { port: 443, enabled: true, auto: true, label: null },
       },
     },
-    fallback: null,
+    fallback: {},
   }
   assert.deepEqual(mapForwards({ '192.0.2.1:443': sni }, [])[0].transport, [
     'tcp',
@@ -105,4 +102,30 @@ test('SNI rows report TCP and UDP mappings do not reserve the HTTP redirect', ()
     portEightyForwarded({ 'tcp@192.0.2.2:79': dnat }, '192.0.2.1'),
     false,
   )
+})
+
+test('each backend of an SNI pool and fallback is its own row', () => {
+  const backend = (port, label) => ({ port, enabled: true, auto: false, label })
+  const sni = {
+    kind: 'sni',
+    routes: {
+      'service.example.com': {
+        '10.59.0.2': backend(443, 'a'),
+        '10.59.0.3': backend(8443, 'b'),
+      },
+    },
+    fallback: { '10.59.0.4': backend(443, 'fallback') },
+  }
+  const rows = mapForwards({ '192.0.2.1:443': sni }, []).map(row => [
+    row.hostname,
+    row.backend,
+    row.device.ip,
+    row.internalport,
+    row.label,
+  ])
+  assert.deepEqual(rows, [
+    ['service.example.com', '10.59.0.2', '10.59.0.2', '443', 'a'],
+    ['service.example.com', '10.59.0.3', '10.59.0.3', '8443', 'b'],
+    [null, '10.59.0.4', '10.59.0.4', '443', 'fallback'],
+  ])
 })

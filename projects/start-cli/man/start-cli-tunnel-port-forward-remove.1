@@ -4,13 +4,16 @@
 .SH NAME
 start\-cli\-tunnel\-port\-forward\-remove \- Remove port forward
 .SH SYNOPSIS
-\fBstart\-cli tunnel port\-forward remove\fR [\fB\-\-hostname\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fISOURCE\fR>
+\fBstart\-cli tunnel port\-forward remove\fR [\fB\-\-hostname\fR] [\fB\-\-backend\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fISOURCE\fR>
 .SH DESCRIPTION
 Remove port forward
 .SH OPTIONS
 .TP
 \fB\-\-hostname\fR \fI<HOSTNAME>\fR
 Remove a single SNI route on `source`; omit to remove the whole forward
+.TP
+\fB\-\-backend\fR \fI<BACKEND>\fR
+Remove only this device\*(Aqs SNI backend; without `hostname`, its fallback backend
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

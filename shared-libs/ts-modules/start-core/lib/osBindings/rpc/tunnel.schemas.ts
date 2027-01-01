@@ -1136,6 +1136,10 @@ export const RemovePortForwardParams: z.ZodObject<{
    * Remove a single SNI route on `source`; omit to remove the whole forward.
    */
   hostname: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * Remove only this device's SNI backend; without `hostname`, its fallback backend.
+   */
+  backend: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   source: ForwardAddress,
   /**
@@ -1148,6 +1152,17 @@ export const RemovePortForwardParams: z.ZodObject<{
     .meta({
       description:
         'Remove a single SNI route on `source`; omit to remove the whole forward.',
+    }),
+  /**
+   * Remove only this device's SNI backend; without `hostname`, its fallback backend.
+   */
+  backend: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "Remove only this device's SNI backend; without `hostname`, its fallback backend.",
     }),
 }).meta({
   id: 'RemovePortForwardParams',
@@ -1170,6 +1185,10 @@ export const SetPortForwardEnabledParams: z.ZodObject<{
    * Toggle a single SNI route on `source`; omit for a DNAT forward.
    */
   hostname: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * Toggle only this device's SNI backend; without `hostname`, its fallback backend.
+   */
+  backend: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   source: ForwardAddress,
   enabled: z.boolean(),
@@ -1183,6 +1202,17 @@ export const SetPortForwardEnabledParams: z.ZodObject<{
     .meta({
       description:
         'Toggle a single SNI route on `source`; omit for a DNAT forward.',
+    }),
+  /**
+   * Toggle only this device's SNI backend; without `hostname`, its fallback backend.
+   */
+  backend: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "Toggle only this device's SNI backend; without `hostname`, its fallback backend.",
     }),
 }).meta({
   id: 'SetPortForwardEnabledParams',
@@ -1240,6 +1270,10 @@ export const UpdatePortForwardLabelParams: z.ZodObject<{
    * Label a single SNI route on `source`; omit to label the DNAT forward.
    */
   hostname: z.ZodDefault<z.ZodNullable<z.ZodString>>
+  /**
+   * Label only this device's SNI backend; without `hostname`, its fallback backend.
+   */
+  backend: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   source: ForwardAddress,
   label: z
@@ -1256,6 +1290,17 @@ export const UpdatePortForwardLabelParams: z.ZodObject<{
     .meta({
       description:
         'Label a single SNI route on `source`; omit to label the DNAT forward.',
+    }),
+  /**
+   * Label only this device's SNI backend; without `hostname`, its fallback backend.
+   */
+  backend: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "Label only this device's SNI backend; without `hostname`, its fallback backend.",
     }),
 }).meta({
   id: 'UpdatePortForwardLabelParams',

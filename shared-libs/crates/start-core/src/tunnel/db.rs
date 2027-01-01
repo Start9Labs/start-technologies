@@ -103,19 +103,19 @@ impl Model<TunnelDatabase> {
                 let keep = match v {
                     PortForward::Dnat { target, .. } => keep_targets.contains(target.ip()),
                     PortForward::Sni { routes, fallback } => {
-                        for (h, r) in routes.iter() {
-                            if !keep_targets.contains(r.target.ip()) {
-                                dropped_sni.push((k.address, h.clone(), r.target));
-                            }
-                        }
-                        routes.retain(|_, r| keep_targets.contains(r.target.ip()));
-                        if let Some(f) = fallback {
-                            if !keep_targets.contains(f.target.ip()) {
-                                dropped_fallbacks.push((k.address, f.target));
-                                *fallback = None;
-                            }
-                        }
-                        !routes.is_empty() || fallback.is_some()
+                        routes.retain(|host, pool| {
+                            dropped_sni.extend(
+                                pool.remove_absent(&keep_targets)
+                                    .map(|target| (k.address, host.clone(), target)),
+                            );
+                            !pool.is_empty()
+                        });
+                        dropped_fallbacks.extend(
+                            fallback
+                                .remove_absent(&keep_targets)
+                                .map(|target| (k.address, target)),
+                        );
+                        !routes.is_empty() || !fallback.is_empty()
                     }
                 };
                 if keep {
@@ -159,25 +159,111 @@ pub enum PortForward {
         auto: bool,
     },
     Sni {
-        /// hostname (lowercase; may be `*.suffix`) -> route.
-        routes: BTreeMap<String, SniRoute>,
-        /// Hostname-less catch-all for this shared external port. Traffic whose
-        /// SNI matches no `routes` entry — or that carries no SNI (bare-IP TLS,
-        /// non-TLS) — is spliced here instead of being dropped. `None` closes the
-        /// port to unmatched traffic. This lets a bare public IP and named
-        /// domains share one external port, the bare IP acting as the fallback.
+        /// hostname (lowercase; may be `*.suffix`) -> its backends.
+        routes: BTreeMap<String, SniPool>,
+        /// Backends for traffic whose SNI matches no `routes` entry, carries no
+        /// SNI, or is not TLS. Empty closes the port to that traffic.
         #[serde(default)]
-        fallback: Option<SniRoute>,
+        fallback: SniPool,
     },
 }
 
 rpc_toolkit::reflect_ts!(PortForward);
 
-/// One SNI-demultiplexed hostname route on a shared external port.
+/// The backends sharing one SNI route, keyed by device tunnel IP: at most one
+/// per device. New connections rotate across the enabled backends and skip
+/// any that fail to connect.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, VisitFields)]
+pub struct SniPool(pub BTreeMap<Ipv4Addr, SniBackend>);
+
+rpc_toolkit::reflect_ts!(SniPool);
+
+impl SniPool {
+    pub fn single(target: SocketAddrV4, label: Option<String>, enabled: bool, auto: bool) -> Self {
+        Self(BTreeMap::from([(
+            *target.ip(),
+            SniBackend {
+                port: target.port(),
+                label,
+                enabled,
+                auto,
+            },
+        )]))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn get(&self, device: &Ipv4Addr) -> Option<&SniBackend> {
+        self.0.get(device)
+    }
+
+    pub fn backends(&self) -> impl Iterator<Item = (SocketAddrV4, &SniBackend)> {
+        self.0
+            .iter()
+            .map(|(ip, backend)| (SocketAddrV4::new(*ip, backend.port), backend))
+    }
+
+    pub fn targets(&self) -> impl Iterator<Item = SocketAddrV4> + '_ {
+        self.backends().map(|(target, _)| target)
+    }
+
+    pub fn enabled_targets(&self) -> impl Iterator<Item = SocketAddrV4> + '_ {
+        self.backends()
+            .filter(|(_, backend)| backend.enabled)
+            .map(|(target, _)| target)
+    }
+
+    /// Automatic joins require every member, including disabled ones, to share a subnet.
+    pub(super) fn admits_automatic(&self, device: Ipv4Addr, subnets: &[Ipv4Net]) -> bool {
+        let subnet = subnets.iter().find(|net| net.contains(&device));
+        self.0
+            .keys()
+            .all(|ip| subnet.is_some_and(|net| net.contains(ip)))
+    }
+
+    /// Rekeying cannot authorize new cross-subnet sharing for an automatic backend.
+    pub(super) fn admits_rekey(&self, incoming: &Self, subnets: &[Ipv4Net]) -> bool {
+        let admits = |held: &Self, moved: &Self| {
+            moved
+                .0
+                .iter()
+                .filter(|(_, backend)| backend.auto)
+                .all(|(&device, _)| held.admits_automatic(device, subnets))
+        };
+        admits(self, incoming) && admits(incoming, self)
+    }
+
+    fn remove_absent<'a>(
+        &'a mut self,
+        devices: &'a BTreeSet<Ipv4Addr>,
+    ) -> impl Iterator<Item = SocketAddrV4> + 'a {
+        self.0
+            .extract_if(.., |ip, _| !devices.contains(ip))
+            .map(|(ip, backend)| SocketAddrV4::new(ip, backend.port))
+    }
+
+    /// Removes the backend at exactly `target`, returning whether it was held.
+    pub fn remove_target(&mut self, target: SocketAddrV4) -> bool {
+        if self
+            .0
+            .get(target.ip())
+            .is_some_and(|backend| backend.port == target.port())
+        {
+            self.0.remove(target.ip());
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// One backend of an [`SniPool`]; its device IP is the pool key.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
-pub struct SniRoute {
-    pub target: SocketAddrV4,
+pub struct SniBackend {
+    pub port: u16,
     pub label: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -186,7 +272,7 @@ pub struct SniRoute {
     pub auto: bool,
 }
 
-rpc_toolkit::reflect_ts!(SniRoute);
+rpc_toolkit::reflect_ts!(SniBackend);
 
 fn default_true() -> bool {
     true
@@ -233,6 +319,20 @@ pub struct DnsRecords(pub Vec<DnsRecordEntry>);
 rpc_toolkit::reflect_ts!(DnsRecords);
 
 impl PortForward {
+    pub(super) fn sni_pools(&self) -> impl Iterator<Item = (Option<&str>, &SniPool)> {
+        match self {
+            Self::Sni { routes, fallback } => Some((routes, fallback)),
+            Self::Dnat { .. } => None,
+        }
+        .into_iter()
+        .flat_map(|(routes, fallback)| {
+            routes
+                .iter()
+                .map(|(host, pool)| (Some(host.as_str()), pool))
+                .chain([(None, fallback)])
+        })
+    }
+
     pub fn transport(&self, key: ForwardAddress) -> Transport {
         match self {
             Self::Dnat { .. } => key.transport,
@@ -722,36 +822,39 @@ pub async fn subscribe(
     }))
 }
 
+#[cfg(test)]
+fn backend(port: u16, auto: bool) -> SniBackend {
+    SniBackend {
+        port,
+        label: None,
+        enabled: true,
+        auto,
+    }
+}
+
 #[test]
 fn sni_and_dnat_persistence_round_trip() {
     use crate::tunnel::migrations::{PortForwardKind, TunnelMigration};
 
-    let route = SniRoute {
-        target: "10.59.0.2:443".parse().unwrap(),
-        label: None,
-        enabled: true,
-        auto: true,
-    };
+    let device: Ipv4Addr = "10.59.0.2".parse().unwrap();
     let mut routes = BTreeMap::new();
-    routes.insert("id.example.com".to_string(), route);
+    routes.insert(
+        "id.example.com".to_string(),
+        SniPool(BTreeMap::from([(device, backend(443, true))])),
+    );
     let sni = PortForward::Sni {
         routes,
-        fallback: None,
+        fallback: SniPool::default(),
     };
 
     let sni_json = serde_json::to_value(&sni).unwrap();
-    eprintln!("SNI serialized: {sni_json}");
     assert_eq!(sni_json["kind"], serde_json::json!("sni"));
+    assert_eq!(
+        sni_json["routes"]["id.example.com"]["10.59.0.2"]["port"],
+        serde_json::json!(443)
+    );
     let sni_back: PortForward = serde_json::from_value(sni_json).unwrap();
-    match &sni_back {
-        PortForward::Sni { routes, .. } => {
-            let r = routes.get("id.example.com").expect("route present");
-            assert_eq!(r.target, "10.59.0.2:443".parse().unwrap());
-            assert_eq!(r.label, None);
-            assert!(r.enabled);
-        }
-        other => panic!("expected Sni, got {other:?}"),
-    }
+    assert_eq!(sni_back, sni);
 
     let dnat = PortForward::Dnat {
         target: "10.59.0.2:443".parse().unwrap(),
@@ -761,7 +864,6 @@ fn sni_and_dnat_persistence_round_trip() {
         auto: false,
     };
     let dnat_json = serde_json::to_value(&dnat).unwrap();
-    eprintln!("DNAT serialized: {dnat_json}");
     assert_eq!(dnat_json["kind"], serde_json::json!("dnat"));
     let dnat_back: PortForward = serde_json::from_value(dnat_json).unwrap();
     assert!(matches!(dnat_back, PortForward::Dnat { count: 1, .. }));
@@ -778,7 +880,6 @@ fn sni_and_dnat_persistence_round_trip() {
         }
     });
     PortForwardKind.action(&mut legacy).unwrap();
-    eprintln!("Migrated legacy: {legacy}");
     let migrated_entry = legacy["portForwards"]["1.2.3.4:443"].clone();
     let migrated: PortForward =
         serde_json::from_value(serde_json::to_value(&migrated_entry).unwrap()).unwrap();
@@ -786,77 +887,42 @@ fn sni_and_dnat_persistence_round_trip() {
         matches!(migrated, PortForward::Dnat { count: 1, .. }),
         "migrated legacy entry should be Dnat, got {migrated:?}"
     );
-
-    // Whole PortForwards map mixing a migrated dnat and a new sni entry.
-    let mixed = serde_json::json!({
-        "1.2.3.4:443": {
-            "kind": "dnat",
-            "target": "10.59.0.2:443",
-            "label": null,
-            "enabled": true,
-            "count": 1
-        },
-        "5.6.7.8:443": {
-            "kind": "sni",
-            "routes": {
-                "id.example.com": {
-                    "target": "10.59.0.2:443",
-                    "label": null,
-                    "enabled": true
-                }
-            }
-        }
-    });
-    let map: PortForwards = serde_json::from_value(mixed).unwrap();
-    assert_eq!(map.0.len(), 2);
-    let dnat_e = map.0.get(&"1.2.3.4:443".parse().unwrap()).unwrap();
-    assert!(matches!(dnat_e, PortForward::Dnat { .. }));
-    let sni_e = map.0.get(&"5.6.7.8:443".parse().unwrap()).unwrap();
-    match sni_e {
-        PortForward::Sni { routes, .. } => {
-            let r = routes.get("id.example.com").unwrap();
-            assert!(r.enabled);
-        }
-        other => panic!("expected Sni, got {other:?}"),
-    }
 }
 
 #[test]
-fn sni_fallback_serde_backward_compat() {
-    // Legacy SNI JSON (written before the `fallback` field existed) must
-    // deserialize with `fallback: None` — this is why no migration is needed.
-    let legacy = serde_json::json!({
+fn sni_pool_serde_defaults() {
+    let pf: PortForward = serde_json::from_value(serde_json::json!({
         "kind": "sni",
         "routes": {
-            "id.example.com": {
-                "target": "10.59.0.2:443", "label": null, "enabled": true, "auto": true
-            }
+            "id.example.com": { "10.59.0.2": { "port": 443, "label": null } }
         }
-    });
-    let pf: PortForward = serde_json::from_value(legacy).unwrap();
-    match pf {
-        PortForward::Sni { fallback, .. } => assert!(fallback.is_none()),
-        other => panic!("expected Sni, got {other:?}"),
-    }
-
-    // A fallback round-trips through serde.
-    let with_fb = PortForward::Sni {
-        routes: BTreeMap::new(),
-        fallback: Some(SniRoute {
-            target: "10.59.0.3:443".parse().unwrap(),
-            label: Some("PCP".to_string()),
-            enabled: true,
-            auto: true,
-        }),
+    }))
+    .unwrap();
+    let PortForward::Sni { routes, fallback } = pf else {
+        panic!("expected Sni");
     };
-    let back: PortForward =
-        serde_json::from_value(serde_json::to_value(&with_fb).unwrap()).unwrap();
-    match back {
-        PortForward::Sni {
-            fallback: Some(f), ..
-        } => assert_eq!(f.target, "10.59.0.3:443".parse().unwrap()),
-        other => panic!("expected Sni with fallback, got {other:?}"),
-    }
+    assert!(fallback.is_empty());
+    let backend = &routes["id.example.com"].0[&"10.59.0.2".parse::<Ipv4Addr>().unwrap()];
+    assert!(backend.enabled && !backend.auto);
+}
+
+#[test]
+fn sni_pool_removes_only_the_exact_target() {
+    let a: Ipv4Addr = "10.59.0.2".parse().unwrap();
+    let b: Ipv4Addr = "10.59.0.3".parse().unwrap();
+    let mut pool = SniPool(BTreeMap::from([
+        (a, backend(443, true)),
+        (b, backend(8443, false)),
+    ]));
+    assert_eq!(
+        pool.targets().collect::<Vec<_>>(),
+        vec![SocketAddrV4::new(a, 443), SocketAddrV4::new(b, 8443)]
+    );
+    assert!(!pool.remove_target(SocketAddrV4::new(a, 8443)));
+    assert!(pool.remove_target(SocketAddrV4::new(a, 443)));
+    pool.0.get_mut(&b).unwrap().enabled = false;
+    assert_eq!(pool.enabled_targets().count(), 0);
+    assert_eq!(pool.0.len(), 1);
 }
 
 #[test]
@@ -885,12 +951,10 @@ fn socket_only_controls_keep_addressing_both_split_protocol_rows() {
         address.into(),
         PortForward::Sni {
             routes: BTreeMap::new(),
-            fallback: Some(SniRoute {
-                target: "10.59.0.2:6000".parse().unwrap(),
-                enabled: true,
-                label: None,
-                auto: true,
-            }),
+            fallback: SniPool(BTreeMap::from([(
+                "10.59.0.2".parse().unwrap(),
+                backend(6000, true),
+            )])),
         },
     );
     assert_eq!(
@@ -918,7 +982,7 @@ fn port_forward_overlap_detection() {
         src("1.2.3.4:443"),
         PortForward::Sni {
             routes: BTreeMap::new(),
-            fallback: None,
+            fallback: SniPool::default(),
         },
     );
     let forwards = PortForwards(map);
@@ -963,7 +1027,7 @@ fn port_forward_occupied_gates_http_redirect() {
         src("5.6.7.8:443"),
         PortForward::Sni {
             routes: BTreeMap::new(),
-            fallback: None,
+            fallback: SniPool::default(),
         },
     );
     // A range on 9.9.9.9 spanning 78..=82, which swallows port 80.

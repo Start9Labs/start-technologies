@@ -36,6 +36,11 @@ pub fn validate_hostname(name: &str) -> bool {
     })
 }
 
+/// The ASCII case-insensitive key used for SNI routing.
+pub(crate) fn canonical_hostname(hostname: &str) -> String {
+    hostname.to_ascii_lowercase()
+}
+
 /// Append a HOSTNAME option (RFC 6887 §7.3 framing, zero-padded to 32 bits).
 /// `buf` MUST already be 32-bit aligned (true after the fixed opcode payload).
 pub fn encode_hostname_option(buf: &mut Vec<u8>, hostname: &str) {
@@ -54,7 +59,7 @@ pub fn parse_hostname_options(tail: &[u8]) -> Result<Vec<String>, ()> {
             if !validate_hostname(value) {
                 return Err(());
             }
-            names.push(value.to_ascii_lowercase());
+            names.push(canonical_hostname(value));
         }
     }
     Ok(names)

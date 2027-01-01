@@ -5272,6 +5272,20 @@ tunnel.api.invalid-name:
   fr_FR: 'Les noms ne doivent pas être vides ni composés uniquement d’espaces, ne doivent contenir aucun caractère de contrôle et doivent comporter au maximum %{max} caractères'
   pl_PL: 'Nazwy nie mogą być puste ani składać się wyłącznie z białych znaków, nie mogą zawierać znaków sterujących i mogą mieć najwyżej %{max} znaków'
 
+tunnel.api.sni-backend-not-found:
+  en_US: 'No matching SNI backend on %{source}'
+  de_DE: 'Kein passendes SNI-Backend auf %{source}'
+  es_ES: 'No se encontró un servidor SNI que coincida en %{source}'
+  fr_FR: 'Aucun serveur SNI correspondant sur %{source}'
+  pl_PL: 'Nie znaleziono pasującego serwera SNI na %{source}'
+
+tunnel.api.sni-backend-selector-required:
+  en_US: 'Specify a hostname or backend for this SNI port'
+  de_DE: 'Geben Sie einen Hostnamen oder ein Backend für diesen SNI-Port an'
+  es_ES: 'Indica un nombre de host o un servidor para este puerto SNI'
+  fr_FR: 'Indiquez un nom d’hôte ou un serveur pour ce port SNI'
+  pl_PL: 'Podaj nazwę hosta lub serwer dla tego portu SNI'
+
 tunnel.api.wireguard-apply-failed:
   en_US: 'The change was saved but could not be fully applied. Restart the StartTunnel service to apply the saved configuration.'
   de_DE: 'Die Änderung wurde gespeichert, konnte aber nicht vollständig angewendet werden. Starten Sie den StartTunnel-Dienst neu, um die gespeicherte Konfiguration anzuwenden.'

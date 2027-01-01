@@ -4,7 +4,7 @@
 .SH NAME
 start\-cli\-tunnel\-port\-forward\-set\-enabled \- Enable or disable a port forward
 .SH SYNOPSIS
-\fBstart\-cli tunnel port\-forward set\-enabled\fR [\fB\-\-enabled\fR] [\fB\-\-hostname\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fISOURCE\fR>
+\fBstart\-cli tunnel port\-forward set\-enabled\fR [\fB\-\-enabled\fR] [\fB\-\-hostname\fR] [\fB\-\-backend\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fISOURCE\fR>
 .SH DESCRIPTION
 Enable or disable a port forward
 .SH OPTIONS
@@ -14,6 +14,9 @@ Enable or disable a port forward
 .TP
 \fB\-\-hostname\fR \fI<HOSTNAME>\fR
 Toggle a single SNI route on `source`; omit for a DNAT forward
+.TP
+\fB\-\-backend\fR \fI<BACKEND>\fR
+Toggle only this device\*(Aqs SNI backend; without `hostname`, its fallback backend
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

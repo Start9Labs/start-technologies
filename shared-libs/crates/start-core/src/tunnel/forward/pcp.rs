@@ -11,16 +11,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
+use ipnet::Ipv4Net;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use tokio::net::UdpSocket;
 
 use crate::net::port_map::pcp::RESULT_NO_RESOURCES;
-use crate::net::port_map::pcp::hostname::RESULT_HOSTNAME_TAKEN;
+use crate::net::port_map::pcp::hostname::{RESULT_HOSTNAME_TAKEN, canonical_hostname};
 use crate::net::port_map::server::{GatewayBackend, MappingEntry, PCP_PORT, handle, handle6};
 use crate::net::transport::{Transport, TransportProtocol};
 use crate::prelude::*;
 use crate::tunnel::context::TunnelContext;
-use crate::tunnel::db::{PortForward, PortForwards, SniRoute};
+use crate::tunnel::db::{PortForward, PortForwards, SniBackend, SniPool};
 use crate::tunnel::forward::address::{ForwardAddress, PinholeAddress};
 use crate::tunnel::forward::igd::{
     apply_peer_forward_range, bind_to_wireguard, current_forward, external_ipv4, is_known_client,
@@ -394,6 +395,7 @@ struct StagedSniForward {
 
 fn stage_sni_forward(
     pf: &mut PortForwards,
+    subnets: &[Ipv4Net],
     source: SocketAddrV4,
     target: SocketAddrV4,
     hostnames: &[String],
@@ -426,39 +428,42 @@ fn stage_sni_forward(
         match pf.0.get(&source.into()) {
             Some(PortForward::Sni { routes, .. }) => {
                 for h in hostnames {
-                    if let Some(existing) =
-                        routes.get(h).filter(|r| route_conflicts(r, target, auto))
-                    {
-                        if existing.target.ip() != target.ip() {
-                            return Err(SniForwardError::hostname_taken(Error::new(
-                                eyre!(t!(
-                                    "tunnel.forward.pcp.hostname-held-by-other-client",
-                                    hostname = h,
-                                    source = source
-                                )),
-                                ErrorKind::InvalidRequest,
-                            )));
-                        }
-                        let msg = if existing.auto {
-                            t!(
-                                "tunnel.forward.pcp.hostname-automatic-route",
+                    let Some(conflict) = routes
+                        .get(h)
+                        .and_then(|pool| pool_conflict(pool, subnets, target, auto))
+                    else {
+                        continue;
+                    };
+                    let PoolConflict::SameDevice(existing) = conflict else {
+                        return Err(SniForwardError::hostname_taken(Error::new(
+                            eyre!(t!(
+                                "tunnel.forward.pcp.hostname-held-by-other-client",
                                 hostname = h,
-                                source = source,
-                                target = existing.target
-                            )
-                        } else {
-                            t!(
-                                "tunnel.forward.pcp.hostname-manual-route",
-                                hostname = h,
-                                source = source,
-                                target = existing.target
-                            )
-                        };
-                        return Err(SniForwardError::no_resources(Error::new(
-                            eyre!("{msg}"),
+                                source = source
+                            )),
                             ErrorKind::InvalidRequest,
                         )));
-                    }
+                    };
+                    let existing_target = SocketAddrV4::new(*target.ip(), existing.port);
+                    let msg = if existing.auto {
+                        t!(
+                            "tunnel.forward.pcp.hostname-automatic-route",
+                            hostname = h,
+                            source = source,
+                            target = existing_target
+                        )
+                    } else {
+                        t!(
+                            "tunnel.forward.pcp.hostname-manual-route",
+                            hostname = h,
+                            source = source,
+                            target = existing_target
+                        )
+                    };
+                    return Err(SniForwardError::no_resources(Error::new(
+                        eyre!("{msg}"),
+                        ErrorKind::InvalidRequest,
+                    )));
                 }
             }
             Some(PortForward::Dnat { .. }) => {
@@ -490,12 +495,7 @@ fn stage_sni_forward(
                 source.into(),
                 PortForward::Sni {
                     routes: std::collections::BTreeMap::new(),
-                    fallback: Some(SniRoute {
-                        target: *target,
-                        label: label.clone(),
-                        enabled: *enabled,
-                        auto: *auto,
-                    }),
+                    fallback: SniPool::single(*target, label.clone(), *enabled, *auto),
                 },
             );
             converted = true;
@@ -505,26 +505,19 @@ fn stage_sni_forward(
         pf.0.entry(source.into())
             .or_insert_with(|| PortForward::Sni {
                 routes: std::collections::BTreeMap::new(),
-                fallback: None,
+                fallback: SniPool::default(),
             });
     let PortForward::Sni { routes, .. } = entry else {
         unreachable!()
     };
     let mut enabled_hostnames = Vec::new();
     for h in hostnames {
-        let (label, enabled, auto) = sni_route_fields(routes.get(h), auto, default_label);
-        if enabled {
+        let pool = routes.entry(h.clone()).or_default();
+        let backend = staged_backend(pool, target, auto, default_label);
+        if backend.enabled {
             enabled_hostnames.push(h.clone());
         }
-        routes.insert(
-            h.clone(),
-            SniRoute {
-                target,
-                label,
-                enabled,
-                auto,
-            },
-        );
+        pool.0.insert(*target.ip(), backend);
     }
     let staged = entry.clone();
     Ok(StagedSniForward {
@@ -538,56 +531,57 @@ fn stage_sni_forward(
 
 fn stage_sni_fallback(
     pf: &mut PortForwards,
+    subnets: &[Ipv4Net],
     source: SocketAddrV4,
     target: SocketAddrV4,
     auto: bool,
     default_label: &Option<String>,
-) -> Result<(bool, Option<SniRoute>, SniRoute), SniForwardError> {
+) -> Result<(Option<SniBackend>, SniBackend), SniForwardError> {
     match pf.0.get_mut(&source.into()) {
         Some(PortForward::Sni { fallback, .. }) => {
-            if let Some(existing) = fallback
-                .as_ref()
-                .filter(|f| route_conflicts(f, target, auto))
-            {
-                let msg = if existing.target.ip() != target.ip() {
-                    t!(
+            if let Some(conflict) = pool_conflict(fallback, subnets, target, auto) {
+                let msg = match conflict {
+                    PoolConflict::OtherSubnet => t!(
                         "tunnel.forward.pcp.fallback-held-by-other-client",
                         source = source
-                    )
-                } else if existing.auto {
-                    t!(
-                        "tunnel.forward.pcp.fallback-automatic-route",
-                        source = source,
-                        target = existing.target
-                    )
-                } else {
-                    t!(
-                        "tunnel.forward.pcp.fallback-manual-route",
-                        source = source,
-                        target = existing.target
-                    )
+                    ),
+                    PoolConflict::SameDevice(existing) => {
+                        let existing_target = SocketAddrV4::new(*target.ip(), existing.port);
+                        if existing.auto {
+                            t!(
+                                "tunnel.forward.pcp.fallback-automatic-route",
+                                source = source,
+                                target = existing_target
+                            )
+                        } else {
+                            t!(
+                                "tunnel.forward.pcp.fallback-manual-route",
+                                source = source,
+                                target = existing_target
+                            )
+                        }
+                    }
                 };
                 return Err(SniForwardError::no_resources(Error::new(
                     eyre!("{msg}"),
                     ErrorKind::InvalidRequest,
                 )));
             }
-            let previous = fallback.clone();
-            let (label, enabled, auto) = sni_route_fields(fallback.as_ref(), auto, default_label);
-            let staged = SniRoute {
-                target,
-                label,
-                enabled,
-                auto,
-            };
-            *fallback = Some(staged.clone());
-            Ok((enabled, previous, staged))
+            let previous = fallback.get(target.ip()).cloned();
+            let staged = staged_backend(fallback, target, auto, default_label);
+            fallback.0.insert(*target.ip(), staged.clone());
+            Ok((previous, staged))
         }
         _ => Err(SniForwardError::no_resources(Error::new(
             eyre!(t!("tunnel.forward.pcp.not-sni-port", source = source)),
             ErrorKind::InvalidRequest,
         ))),
     }
+}
+
+/// The tunnel's subnets, for the same-subnet pooling rule.
+fn subnets(db: &Model<crate::tunnel::db::TunnelDatabase>) -> Result<Vec<Ipv4Net>, Error> {
+    Ok(db.as_wg().as_subnets().keys()?.into_iter().collect())
 }
 
 impl TunnelContext {
@@ -631,15 +625,15 @@ impl TunnelContext {
                 lease::forget(self, &LeaseKey::Dnat(key));
                 true
             }
-            // Plain mappings on SNI ports own only the fallback.
-            Some(PortForward::Sni {
-                fallback: Some(fallback),
-                ..
-            }) if *fallback.target.ip() == peer && (!auto_only || fallback.auto) => {
-                self.remove_sni_fallback_locked(source, fallback.target)
-                    .await;
-                true
-            }
+            // Plain mappings on SNI ports own only the peer's fallback backend.
+            Some(PortForward::Sni { fallback, .. }) => match fallback.get(&peer) {
+                Some(backend) if !auto_only || backend.auto => {
+                    self.remove_sni_fallback_locked(source, SocketAddrV4::new(peer, backend.port))
+                        .await;
+                    true
+                }
+                _ => false,
+            },
             _ => false,
         }
     }
@@ -652,29 +646,46 @@ impl TunnelContext {
         auto_only: bool,
     ) {
         let _guard = self.forward_write_lock.lock().await;
-        let hostnames = hostnames.to_vec();
+        let hostnames: Vec<_> = hostnames
+            .iter()
+            .map(|host| canonical_hostname(host))
+            .collect();
+        self.remove_sni_routes_locked(source, target, &hostnames, auto_only)
+            .await;
+    }
+
+    pub(in crate::tunnel) async fn remove_sni_routes_locked(
+        &self,
+        source: SocketAddrV4,
+        target: SocketAddrV4,
+        hostnames: &[String],
+        auto_only: bool,
+    ) {
         let Some(removed) = self
             .db
             .mutate(|db| {
                 db.as_port_forwards_mut().mutate(|pf| {
+                    let key = ForwardAddress::from(source);
+                    let Some(PortForward::Sni { routes, fallback }) = pf.0.get_mut(&key) else {
+                        return Ok(Vec::new());
+                    };
                     let mut removed = Vec::new();
-                    let mut now_empty = false;
-                    if let Some(PortForward::Sni { routes, fallback }) =
-                        pf.0.get_mut(&source.into())
-                    {
-                        routes.retain(|hostname, route| {
-                            let remove = route.target == target
-                                && hostnames.contains(hostname)
-                                && (!auto_only || route.auto);
-                            if remove {
-                                removed.push(hostname.clone());
-                            }
-                            !remove
-                        });
-                        now_empty = routes.is_empty() && fallback.is_none();
+                    for hostname in hostnames {
+                        let Some(pool) = routes.get_mut(hostname) else {
+                            continue;
+                        };
+                        let owned = pool
+                            .get(target.ip())
+                            .is_some_and(|backend| !auto_only || backend.auto);
+                        if owned && pool.remove_target(target) {
+                            removed.push(hostname.clone());
+                        }
+                        if pool.is_empty() {
+                            routes.remove(hostname);
+                        }
                     }
-                    if now_empty {
-                        pf.0.remove(&source.into());
+                    if routes.is_empty() && fallback.is_empty() {
+                        pf.0.remove(&key);
                     }
                     Ok(removed)
                 })
@@ -688,7 +699,7 @@ impl TunnelContext {
         self.sni
             .unregister(*source.ip(), source.port(), &removed, target);
         for hostname in removed {
-            lease::forget(self, &LeaseKey::Sni { source, hostname });
+            lease::forget(self, &LeaseKey::sni(source, Some(&hostname), *target.ip()));
         }
     }
 
@@ -709,18 +720,29 @@ impl TunnelContext {
         } else {
             label
         };
-        // Reject conflicts before displacing a working DNAT.
-        let hostnames_owned = hostnames.to_vec();
+        let hostnames: Vec<_> = hostnames
+            .iter()
+            .map(|host| canonical_hostname(host))
+            .collect();
         let err_code = AtomicU8::new(RESULT_NO_RESOURCES);
         let persisted = self
             .db
             .mutate(|db| {
+                let subnets = subnets(db)?;
                 db.as_port_forwards_mut().mutate(|pf| {
-                    stage_sni_forward(pf, source, target, &hostnames_owned, auto, &default_label)
-                        .map_err(|err| {
-                            err_code.store(err.pcp_code(), Ordering::Relaxed);
-                            Error::from(err)
-                        })
+                    stage_sni_forward(
+                        pf,
+                        &subnets,
+                        source,
+                        target,
+                        &hostnames,
+                        auto,
+                        &default_label,
+                    )
+                    .map_err(|err| {
+                        err_code.store(err.pcp_code(), Ordering::Relaxed);
+                        Error::from(err)
+                    })
                 })
             })
             .await
@@ -760,7 +782,7 @@ impl TunnelContext {
                 || self.restore_persisted_forward(previous_key.clone(), previous.clone(), &staged),
             )
             .await?;
-        } else if let Err(code) = self.sni.register(
+        } else if let Err(code) = self.sni.join(
             *source.ip(),
             source.port(),
             &enabled_hostnames,
@@ -816,18 +838,15 @@ impl TunnelContext {
             });
             if let Some(exp) = carried {
                 self.leases.mutate(|l| {
-                    l.insert(LeaseKey::SniFallback(source), exp);
+                    l.insert(LeaseKey::sni(source, None, *dnat_target.ip()), exp);
                 });
             }
         }
         if let Some(lt) = lifetime {
-            for h in hostnames {
+            for hostname in hostnames {
                 lease::stamp(
                     self,
-                    LeaseKey::Sni {
-                        source,
-                        hostname: h.clone(),
-                    },
+                    LeaseKey::sni(source, Some(&hostname), *target.ip()),
                     lt,
                 );
             }
@@ -854,8 +873,7 @@ impl TunnelContext {
             .log_err();
     }
 
-    /// Persists a hostname-less fallback on an existing SNI port.
-    /// The same target reclaims it; a different target is rejected.
+    /// Persists a fallback backend on an existing SNI port.
     pub async fn persist_fallback_forward(
         &self,
         source: SocketAddrV4,
@@ -886,26 +904,24 @@ impl TunnelContext {
         let persisted = self
             .db
             .mutate(|db| {
+                let subnets = subnets(db)?;
                 db.as_port_forwards_mut().mutate(|pf| {
-                    stage_sni_fallback(pf, source, target, auto, &default_label)
+                    stage_sni_fallback(pf, &subnets, source, target, auto, &default_label)
                         .map_err(Error::from)
                 })
             })
             .await
             .result;
-        let (enabled, previous, staged) = persisted.map_err(SniForwardError::no_resources)?;
-        if enabled {
-            if let Err(code) = self
-                .sni
-                .register_fallback(*source.ip(), source.port(), target)
-            {
-                self.restore_sni_fallback_locked(source, previous, &staged)
+        let (previous, staged) = persisted.map_err(SniForwardError::no_resources)?;
+        if staged.enabled {
+            if let Err(code) = self.sni.join_fallback(*source.ip(), source.port(), target) {
+                self.restore_sni_fallback_locked(source, *target.ip(), previous, &staged)
                     .await;
                 return Err(sni_fallback_error(source, code));
             }
         }
         if let Some(lt) = lifetime {
-            lease::stamp(self, LeaseKey::SniFallback(source), lt);
+            lease::stamp(self, LeaseKey::sni(source, None, *target.ip()), lt);
         }
         Ok(())
     }
@@ -913,8 +929,9 @@ impl TunnelContext {
     async fn restore_sni_fallback_locked(
         &self,
         source: SocketAddrV4,
-        previous: Option<SniRoute>,
-        expected_staged: &SniRoute,
+        device: Ipv4Addr,
+        previous: Option<SniBackend>,
+        expected_staged: &SniBackend,
     ) {
         let expected_staged = expected_staged.clone();
         self.db
@@ -924,9 +941,12 @@ impl TunnelContext {
                     if let Some(PortForward::Sni { routes, fallback }) =
                         pf.0.get_mut(&source.into())
                     {
-                        if fallback.as_ref() == Some(&expected_staged) {
-                            *fallback = previous.clone();
-                            now_empty = routes.is_empty() && fallback.is_none();
+                        if fallback.get(&device) == Some(&expected_staged) {
+                            match previous.clone() {
+                                Some(backend) => fallback.0.insert(device, backend),
+                                None => fallback.0.remove(&device),
+                            };
+                            now_empty = routes.is_empty() && fallback.is_empty();
                         }
                     }
                     if now_empty {
@@ -940,43 +960,43 @@ impl TunnelContext {
             .log_err();
     }
 
-    /// Remove the hostname-less fallback on `source`, only if held by `target`.
+    /// Removes `target` from the fallback pool on `source`.
     /// Drops the shared port entirely if no SNI routes remain either.
     pub async fn remove_sni_fallback(&self, source: SocketAddrV4, target: SocketAddrV4) {
         let _guard = self.forward_write_lock.lock().await;
         self.remove_sni_fallback_locked(source, target).await;
     }
 
-    pub(super) async fn remove_sni_fallback_locked(
+    pub(in crate::tunnel) async fn remove_sni_fallback_locked(
         &self,
         source: SocketAddrV4,
         target: SocketAddrV4,
     ) {
-        self.sni
-            .unregister_fallback(*source.ip(), source.port(), target);
-        lease::forget(self, &LeaseKey::SniFallback(source));
-        self.db
+        let removed = self
+            .db
             .mutate(|db| {
                 db.as_port_forwards_mut().mutate(|pf| {
-                    use crate::tunnel::db::PortForward;
-                    let mut now_empty = false;
-                    if let Some(PortForward::Sni { routes, fallback }) =
-                        pf.0.get_mut(&source.into())
-                    {
-                        if fallback.as_ref().is_some_and(|f| f.target == target) {
-                            *fallback = None;
-                        }
-                        now_empty = routes.is_empty() && fallback.is_none();
+                    let key = ForwardAddress::from(source);
+                    let Some(PortForward::Sni { routes, fallback }) = pf.0.get_mut(&key) else {
+                        return Ok(false);
+                    };
+                    if !fallback.remove_target(target) {
+                        return Ok(false);
                     }
-                    if now_empty {
-                        pf.0.remove(&source.into());
+                    if routes.is_empty() && fallback.is_empty() {
+                        pf.0.remove(&key);
                     }
-                    Ok(())
+                    Ok(true)
                 })
             })
             .await
             .result
             .log_err();
+        if removed == Some(true) {
+            self.sni
+                .unregister_fallback(*source.ip(), source.port(), target);
+            lease::forget(self, &LeaseKey::sni(source, None, *target.ip()));
+        }
     }
 }
 
@@ -993,12 +1013,12 @@ where
     Fut: std::future::Future<Output = ()>,
 {
     if let Some(fallback_target) = fallback_target {
-        if let Err(code) = sni.register_fallback(*source.ip(), source.port(), fallback_target) {
+        if let Err(code) = sni.join_fallback(*source.ip(), source.port(), fallback_target) {
             restore().await;
             return Err(sni_fallback_error(source, code));
         }
     }
-    if let Err(code) = sni.register(*source.ip(), source.port(), hostnames, target, None) {
+    if let Err(code) = sni.join(*source.ip(), source.port(), hostnames, target, None) {
         if let Some(fallback_target) = fallback_target {
             sni.unregister_fallback(*source.ip(), source.port(), fallback_target);
         }
@@ -1082,24 +1102,56 @@ fn plan_dnat_conversion(
     }
 }
 
-/// A route's owner repoints it within its own device. Any other change conflicts.
-fn route_conflicts(route: &crate::tunnel::db::SniRoute, target: SocketAddrV4, auto: bool) -> bool {
-    route.target != target && (route.auto != auto || route.target.ip() != target.ip())
+/// Why a backend may not take its place in a pool.
+enum PoolConflict<'a> {
+    /// An automatic backend would share the pool with another subnet's device.
+    OtherSubnet,
+    /// The device's existing backend belongs to the other owner.
+    SameDevice(&'a SniBackend),
 }
 
-/// Preserves an existing SNI route's owner, enabled state, and label.
-fn sni_route_fields(
-    existing: Option<&crate::tunnel::db::SniRoute>,
+/// A manual backend joins any pool; an automatic backend joins only a pool
+/// whose devices share its subnet. A device's backend is repointed only by its
+/// owner.
+fn pool_conflict<'a>(
+    pool: &'a SniPool,
+    subnets: &[Ipv4Net],
+    target: SocketAddrV4,
+    auto: bool,
+) -> Option<PoolConflict<'a>> {
+    if let Some(existing) = pool.get(target.ip()) {
+        return route_conflicts(existing, target, auto)
+            .then_some(PoolConflict::SameDevice(existing));
+    }
+    (auto && !pool.admits_automatic(*target.ip(), subnets)).then_some(PoolConflict::OtherSubnet)
+}
+
+/// A backend's owner repoints it. Any other change to its port conflicts.
+fn route_conflicts(backend: &SniBackend, target: SocketAddrV4, auto: bool) -> bool {
+    backend.port != target.port() && backend.auto != auto
+}
+
+/// The backend the device's request leaves in the pool, keeping an existing
+/// backend's owner, enabled state, and label.
+fn staged_backend(
+    pool: &SniPool,
+    target: SocketAddrV4,
     auto: bool,
     default_label: &Option<String>,
-) -> (Option<String>, bool, bool) {
-    match existing {
-        Some(r) => (
-            r.label.clone().or_else(|| default_label.clone()),
-            r.enabled,
-            r.auto,
-        ),
-        None => (default_label.clone(), true, auto),
+) -> SniBackend {
+    match pool.get(target.ip()) {
+        Some(existing) => SniBackend {
+            port: target.port(),
+            label: existing.label.clone().or_else(|| default_label.clone()),
+            enabled: existing.enabled,
+            auto: existing.auto,
+        },
+        None => SniBackend {
+            port: target.port(),
+            label: default_label.clone(),
+            enabled: true,
+            auto,
+        },
     }
 }
 
@@ -1110,8 +1162,8 @@ fn peer_forward_matches(entry: &PortForward, target: &SocketAddrV4) -> bool {
             target: t, auto, ..
         } => *auto && t == target,
         PortForward::Sni { fallback, .. } => fallback
-            .as_ref()
-            .is_some_and(|f| f.auto && &f.target == target),
+            .get(target.ip())
+            .is_some_and(|backend| backend.auto && backend.port == target.port()),
     }
 }
 
@@ -1215,10 +1267,10 @@ mod tests {
     use std::net::SocketAddrV4;
 
     use super::{
-        mapping_entries, peer_forward_matches, peer_forward_source, plan_dnat_conversion,
-        register_converted_sni, restore_forward_entry, route_conflicts, sni_demux_error,
-        sni_fallback_error, sni_prepare_error, sni_route_fields, stage_sni_fallback,
-        stage_sni_forward,
+        PoolConflict, mapping_entries, peer_forward_matches, peer_forward_source,
+        plan_dnat_conversion, pool_conflict, register_converted_sni, restore_forward_entry,
+        route_conflicts, sni_demux_error, sni_fallback_error, sni_prepare_error,
+        stage_sni_fallback, stage_sni_forward, staged_backend,
     };
     use crate::net::port_map::pcp::RESULT_NO_RESOURCES;
     use crate::net::port_map::pcp::hostname::RESULT_HOSTNAME_TAKEN;
@@ -1226,16 +1278,28 @@ mod tests {
     use crate::net::transport::{Transport, TransportProtocol};
     use crate::prelude::*;
     use crate::tunnel::context::TunnelContext;
-    use crate::tunnel::db::{PortForward, PortForwards, SniRoute, TunnelDatabase};
+    use crate::tunnel::db::{PortForward, PortForwards, SniBackend, SniPool, TunnelDatabase};
     use crate::tunnel::forward::address::ForwardAddress;
 
-    fn route(label: Option<&str>, enabled: bool, auto: bool) -> SniRoute {
-        SniRoute {
-            target: "10.59.0.2:443".parse::<SocketAddrV4>().unwrap(),
-            label: label.map(str::to_string),
+    /// The single-backend pool of device 10.59.0.2 on port 443.
+    fn route(label: Option<&str>, enabled: bool, auto: bool) -> SniPool {
+        SniPool::single(
+            "10.59.0.2:443".parse().unwrap(),
+            label.map(str::to_string),
             enabled,
             auto,
-        }
+        )
+    }
+
+    fn backend(pool: &SniPool) -> &SniBackend {
+        pool.0.values().next().unwrap()
+    }
+
+    fn subnets() -> Vec<ipnet::Ipv4Net> {
+        vec![
+            "10.59.0.1/24".parse().unwrap(),
+            "10.60.0.1/24".parse().unwrap(),
+        ]
     }
 
     fn dnat(target: &str, count: u16) -> PortForward {
@@ -1256,12 +1320,7 @@ mod tests {
         let mine: SocketAddrV4 = "10.59.217.2:5349".parse().unwrap();
         let sni = |target: SocketAddrV4, auto| PortForward::Sni {
             routes: Default::default(),
-            fallback: Some(SniRoute {
-                target,
-                label: None,
-                enabled: true,
-                auto,
-            }),
+            fallback: SniPool::single(target, None, true, auto),
         };
         assert!(peer_forward_matches(&sni(mine, true), &mine));
         assert!(!peer_forward_matches(&sni(mine, false), &mine));
@@ -1273,7 +1332,7 @@ mod tests {
             !peer_forward_matches(
                 &PortForward::Sni {
                     routes: Default::default(),
-                    fallback: None,
+                    fallback: SniPool::default(),
                 },
                 &mine
             ),
@@ -1331,14 +1390,15 @@ mod tests {
         assert!(!plan_dnat_conversion(None, src, mine).unwrap());
         let sni = PortForward::Sni {
             routes: std::collections::BTreeMap::new(),
-            fallback: None,
+            fallback: SniPool::default(),
         };
         assert!(!plan_dnat_conversion(Some(&sni), src, theirs).unwrap());
     }
 
     #[tokio::test]
     async fn blocked_sni_listener_restores_converted_dnat() {
-        let blocked = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let blocked =
+            crate::tunnel::forward::sni::non_ephemeral_listener(std::net::Ipv4Addr::LOCALHOST);
         let source = match blocked.local_addr().unwrap() {
             std::net::SocketAddr::V4(source) => source,
             std::net::SocketAddr::V6(_) => unreachable!(),
@@ -1347,12 +1407,7 @@ mod tests {
         let dnat = dnat("10.59.0.2:443", 1);
         let staged = PortForward::Sni {
             routes: Default::default(),
-            fallback: Some(SniRoute {
-                target,
-                label: None,
-                enabled: true,
-                auto: true,
-            }),
+            fallback: SniPool::single(target, None, true, true),
         };
         let mut forwards = PortForwards(Default::default());
         forwards.0.insert(source.into(), staged.clone());
@@ -1386,59 +1441,118 @@ mod tests {
     }
 
     // A manually-added hostname on a fresh source is stored as manual, with the
-    // user's own label — never as an automatic `PCP` route (the reported bug).
+    // user's own label — never as an automatic `PCP` route.
     #[test]
     fn new_manual_route_is_not_auto() {
-        let (label, enabled, auto) = sni_route_fields(None, false, &Some("my label".to_string()));
-        assert_eq!(label.as_deref(), Some("my label"));
-        assert!(enabled);
-        assert!(!auto);
+        let staged = staged_backend(
+            &SniPool::default(),
+            "10.59.0.2:443".parse().unwrap(),
+            false,
+            &Some("my label".to_string()),
+        );
+        assert_eq!(staged.label.as_deref(), Some("my label"));
+        assert!(staged.enabled);
+        assert!(!staged.auto);
     }
 
-    // A fresh PCP route defaults to the `PCP` label and is automatic.
     #[test]
     fn new_pcp_route_is_auto() {
-        let (label, enabled, auto) = sni_route_fields(None, true, &Some("PCP".to_string()));
-        assert_eq!(label.as_deref(), Some("PCP"));
-        assert!(enabled);
-        assert!(auto);
+        let staged = staged_backend(
+            &SniPool::default(),
+            "10.59.0.2:443".parse().unwrap(),
+            true,
+            &Some("PCP".to_string()),
+        );
+        assert_eq!(staged.label.as_deref(), Some("PCP"));
+        assert!(staged.enabled);
+        assert!(staged.auto);
     }
 
-    // A PCP re-assert of a hostname the user added manually keeps it manual — the
+    // A PCP re-assert of a backend the user added manually keeps it manual — the
     // renewal preserves the existing owner, label, and enabled state.
     #[test]
     fn pcp_renewal_preserves_manual_owner() {
         let existing = route(Some("mine"), false, false);
-        let (label, enabled, auto) =
-            sni_route_fields(Some(&existing), true, &Some("PCP".to_string()));
-        assert_eq!(label.as_deref(), Some("mine"));
-        assert!(!enabled);
-        assert!(!auto);
+        let staged = staged_backend(
+            &existing,
+            "10.59.0.2:8443".parse().unwrap(),
+            true,
+            &Some("PCP".to_string()),
+        );
+        assert_eq!(staged.port, 8443);
+        assert_eq!(staged.label.as_deref(), Some("mine"));
+        assert!(!staged.enabled);
+        assert!(!staged.auto);
     }
 
     #[test]
-    fn a_route_is_repointed_only_by_its_owner_within_its_device() {
+    fn a_backend_is_repointed_only_by_its_owner() {
         let auto_route = route(None, true, true);
         let same = "10.59.0.2:443".parse().unwrap();
         let new_port = "10.59.0.2:8443".parse().unwrap();
-        let other_device = "10.59.0.3:443".parse().unwrap();
-        assert!(!route_conflicts(&auto_route, same, true));
-        assert!(!route_conflicts(&auto_route, same, false));
-        assert!(!route_conflicts(&auto_route, new_port, true));
-        assert!(route_conflicts(&auto_route, new_port, false));
-        assert!(route_conflicts(&auto_route, other_device, true));
-        assert!(route_conflicts(&route(None, true, false), new_port, true));
+        assert!(!route_conflicts(backend(&auto_route), same, true));
+        assert!(!route_conflicts(backend(&auto_route), same, false));
+        assert!(!route_conflicts(backend(&auto_route), new_port, true));
+        assert!(route_conflicts(backend(&auto_route), new_port, false));
+        assert!(route_conflicts(
+            backend(&route(None, true, false)),
+            new_port,
+            true
+        ));
     }
 
-    // Symmetrically, a manual re-add over an existing automatic route leaves it
-    // automatic; an unlabeled existing route inherits the caller's default label.
+    #[test]
+    fn automatic_backends_pool_only_within_one_subnet() {
+        let subnets = subnets();
+        let pool = route(None, true, false);
+        let same_subnet = "10.59.0.3:443".parse().unwrap();
+        let other_subnet = "10.60.0.3:443".parse().unwrap();
+        let no_subnet = "10.61.0.3:443".parse().unwrap();
+        assert!(pool_conflict(&pool, &subnets, same_subnet, true).is_none());
+        assert!(matches!(
+            pool_conflict(&pool, &subnets, other_subnet, true),
+            Some(PoolConflict::OtherSubnet)
+        ));
+        assert!(matches!(
+            pool_conflict(&pool, &subnets, no_subnet, true),
+            Some(PoolConflict::OtherSubnet)
+        ));
+        for target in [same_subnet, other_subnet, no_subnet] {
+            assert!(
+                pool_conflict(&pool, &subnets, target, false).is_none(),
+                "the owner pools any device"
+            );
+        }
+        assert!(pool_conflict(&SniPool::default(), &subnets, no_subnet, true).is_none());
+
+        let mut mixed = pool.clone();
+        mixed.0.insert(
+            "10.60.0.4".parse().unwrap(),
+            backend(&route(None, true, false)).clone(),
+        );
+        assert!(matches!(
+            pool_conflict(&mixed, &subnets, same_subnet, true),
+            Some(PoolConflict::OtherSubnet)
+        ));
+        assert!(matches!(
+            pool_conflict(&pool, &subnets, "10.59.0.2:8443".parse().unwrap(), true),
+            Some(PoolConflict::SameDevice(_))
+        ));
+    }
+
+    // Symmetrically, a manual re-add over an existing automatic backend leaves it
+    // automatic; an unlabeled existing backend inherits the caller's default label.
     #[test]
     fn manual_readd_preserves_auto_owner_and_backfills_label() {
         let existing = route(None, true, true);
-        let (label, _enabled, auto) =
-            sni_route_fields(Some(&existing), false, &Some("ignored".to_string()));
-        assert_eq!(label.as_deref(), Some("ignored"));
-        assert!(auto);
+        let staged = staged_backend(
+            &existing,
+            "10.59.0.2:443".parse().unwrap(),
+            false,
+            &Some("ignored".to_string()),
+        );
+        assert_eq!(staged.label.as_deref(), Some("ignored"));
+        assert!(staged.auto);
     }
 
     #[test]
@@ -1488,7 +1602,7 @@ mod tests {
             .insert(udp.clone(), owned_dnat("10.59.0.2:443", 1, true, true));
         let sni = PortForward::Sni {
             routes: Default::default(),
-            fallback: Some(route(None, true, true)),
+            fallback: route(None, true, true),
         };
         forwards.0.insert(source.into(), sni.clone());
         assert!(restore_forward_entry(
@@ -1578,7 +1692,8 @@ mod tests {
     }
 
     fn localhost_v4_listener() -> (std::net::TcpListener, SocketAddrV4) {
-        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let listener =
+            crate::tunnel::forward::sni::non_ephemeral_listener(std::net::Ipv4Addr::LOCALHOST);
         let addr = match listener.local_addr().unwrap() {
             std::net::SocketAddr::V4(addr) => addr,
             std::net::SocketAddr::V6(_) => unreachable!(),
@@ -1606,9 +1721,17 @@ mod tests {
             owned_dnat("10.59.0.2:440", 4, true, false),
         );
         assert_err(
-            stage_sni_forward(&mut forwards, src, client_b, &host, false, &None)
-                .err()
-                .unwrap(),
+            stage_sni_forward(
+                &mut forwards,
+                &subnets(),
+                src,
+                client_b,
+                &host,
+                false,
+                &None,
+            )
+            .err()
+            .unwrap(),
             RESULT_NO_RESOURCES,
             ErrorKind::InvalidRequest,
             "203.0.113.1:443 overlaps an existing forward at 203.0.113.1:440",
@@ -1621,9 +1744,17 @@ mod tests {
             owned_dnat("10.59.0.2:443", 4, true, true),
         );
         assert_err(
-            stage_sni_forward(&mut forwards, src, client_a, &host, false, &None)
-                .err()
-                .unwrap(),
+            stage_sni_forward(
+                &mut forwards,
+                &subnets(),
+                src,
+                client_a,
+                &host,
+                false,
+                &None,
+            )
+            .err()
+            .unwrap(),
             RESULT_NO_RESOURCES,
             ErrorKind::InvalidRequest,
             "203.0.113.1:443 is already an automatic DNAT range forward",
@@ -1634,9 +1765,17 @@ mod tests {
             .0
             .insert(src.into(), owned_dnat("10.59.0.2:443", 4, true, false));
         assert_err(
-            stage_sni_forward(&mut forwards, src, client_a, &host, false, &None)
-                .err()
-                .unwrap(),
+            stage_sni_forward(
+                &mut forwards,
+                &subnets(),
+                src,
+                client_a,
+                &host,
+                false,
+                &None,
+            )
+            .err()
+            .unwrap(),
             RESULT_NO_RESOURCES,
             ErrorKind::InvalidRequest,
             "203.0.113.1:443 is already a DNAT range forward",
@@ -1648,9 +1787,17 @@ mod tests {
             owned_dnat("10.59.0.2:443", 1, true, true),
         );
         assert_err(
-            stage_sni_forward(&mut forwards, src, client_b, &host, false, &None)
-                .err()
-                .unwrap(),
+            stage_sni_forward(
+                &mut forwards,
+                &subnets(),
+                src,
+                client_b,
+                &host,
+                false,
+                &None,
+            )
+            .err()
+            .unwrap(),
             RESULT_NO_RESOURCES,
             ErrorKind::InvalidRequest,
             "203.0.113.1:443 is already an automatic DNAT forward for another client",
@@ -1665,9 +1812,17 @@ mod tests {
             .0
             .insert(src.into(), owned_dnat("10.59.0.2:443", 1, true, false));
         assert_err(
-            stage_sni_forward(&mut forwards, src, client_b, &host, false, &None)
-                .err()
-                .unwrap(),
+            stage_sni_forward(
+                &mut forwards,
+                &subnets(),
+                src,
+                client_b,
+                &host,
+                false,
+                &None,
+            )
+            .err()
+            .unwrap(),
             RESULT_NO_RESOURCES,
             ErrorKind::InvalidRequest,
             "203.0.113.1:443 is already a DNAT forward for another client",
@@ -1681,19 +1836,20 @@ mod tests {
                     "app.example.com".to_string(),
                     route(None, true, true),
                 )]),
-                fallback: None,
+                fallback: SniPool::default(),
             },
         );
         assert_err(
             stage_sni_forward(
                 &mut forwards,
+                &subnets(),
                 src,
-                client_b,
+                "10.60.0.3:443".parse().unwrap(),
                 &[
                     "free.example.com".to_string(),
                     "app.example.com".to_string(),
                 ],
-                false,
+                true,
                 &None,
             )
             .err()
@@ -1707,9 +1863,23 @@ mod tests {
         };
         assert!(!routes.contains_key("free.example.com"));
 
+        let mut pooled = forwards.clone();
+        let staged =
+            stage_sni_forward(&mut pooled, &subnets(), src, client_b, &host, true, &None).unwrap();
+        assert_eq!(staged.enabled_hostnames, host);
+        let PortForward::Sni { routes, .. } = &pooled.0[&src.into()] else {
+            unreachable!()
+        };
+        assert_eq!(
+            routes["app.example.com"].targets().collect::<Vec<_>>(),
+            vec![client_a, client_b],
+            "a same-subnet device joins the pool"
+        );
+
         assert_err(
             stage_sni_forward(
                 &mut forwards,
+                &subnets(),
                 src,
                 "10.59.0.2:8443".parse().unwrap(),
                 &host,
@@ -1731,12 +1901,13 @@ mod tests {
                     "app.example.com".to_string(),
                     route(None, true, false),
                 )]),
-                fallback: None,
+                fallback: SniPool::default(),
             },
         );
         assert_err(
             stage_sni_forward(
                 &mut manual_forwards,
+                &subnets(),
                 src,
                 "10.59.0.2:8443".parse().unwrap(),
                 &host,
@@ -1757,7 +1928,7 @@ mod tests {
         let client_b: SocketAddrV4 = "10.59.0.3:443".parse().unwrap();
 
         let mut empty = PortForwards(Default::default());
-        let err = stage_sni_fallback(&mut empty, src, client_b, true, &None)
+        let err = stage_sni_fallback(&mut empty, &subnets(), src, client_b, true, &None)
             .err()
             .unwrap();
         assert_eq!(err.igd_code(), 718);
@@ -1773,12 +1944,19 @@ mod tests {
             src.into(),
             PortForward::Sni {
                 routes: Default::default(),
-                fallback: Some(route(None, true, true)),
+                fallback: route(None, true, true),
             },
         );
-        let err = stage_sni_fallback(&mut with_fallback, src, client_b, true, &None)
-            .err()
-            .unwrap();
+        let err = stage_sni_fallback(
+            &mut with_fallback,
+            &subnets(),
+            src,
+            "10.60.0.3:443".parse().unwrap(),
+            true,
+            &None,
+        )
+        .err()
+        .unwrap();
         assert_eq!(err.igd_code(), 718);
         assert_err(
             err,
@@ -1786,9 +1964,23 @@ mod tests {
             ErrorKind::InvalidRequest,
             "fallback on 203.0.113.1:443 is held by another client",
         );
+        let mut pooled = with_fallback.clone();
+        let (previous, staged) =
+            stage_sni_fallback(&mut pooled, &subnets(), src, client_b, true, &None).unwrap();
+        assert!(previous.is_none());
+        assert!(staged.auto && staged.enabled);
+        let PortForward::Sni { fallback, .. } = &pooled.0[&src.into()] else {
+            unreachable!()
+        };
+        assert_eq!(
+            fallback.0.len(),
+            2,
+            "a same-subnet device joins the fallback"
+        );
 
         let err = stage_sni_fallback(
             &mut with_fallback,
+            &subnets(),
             src,
             "10.59.0.2:8443".parse().unwrap(),
             false,
@@ -1842,19 +2034,24 @@ mod tests {
         let (probe, source) = localhost_v4_listener();
         drop(probe);
         let target: SocketAddrV4 = "10.59.0.2:443".parse().unwrap();
-        let other: SocketAddrV4 = "10.59.0.3:443".parse().unwrap();
         let dnat = dnat("10.59.0.2:443", 1);
         let staged = PortForward::Sni {
             routes: Default::default(),
-            fallback: Some(route(None, true, true)),
+            fallback: route(None, true, true),
         };
         let mut forwards = PortForwards(Default::default());
         forwards.0.insert(source.into(), staged.clone());
         let forwards = std::sync::Arc::new(std::sync::Mutex::new(forwards));
         let restore_forwards = forwards.clone();
         let sni = crate::tunnel::forward::sni::SniDemux::new();
-        sni.register_fallback(*source.ip(), source.port(), other)
-            .unwrap();
+        let (ui, _connections) = crate::tunnel::forward::sni::LocalHandoff::channel();
+        sni.register_local_fallback(
+            *source.ip(),
+            source.port(),
+            ui,
+            crate::tunnel::forward::sni::FallbackSource::Any,
+        )
+        .unwrap();
 
         let err = register_converted_sni(
             &sni,
@@ -1938,19 +2135,22 @@ mod tests {
         ctx.persist_sni_forward(free_src, client_a, &hosts, None, false, None)
             .await
             .unwrap();
-        assert_err(
-            ctx.persist_sni_forward(free_src, client_b, &hosts, None, false, None)
-                .await
-                .unwrap_err(),
-            RESULT_HOSTNAME_TAKEN,
-            ErrorKind::InvalidRequest,
-            &format!("SNI hostname b.example.com on {free_src} is held by another client"),
-        );
         assert_eq!(
             GatewayBackend::add_sni_forward(&ctx, free_src, client_b, &hosts, Some(300))
                 .await
                 .unwrap_err(),
-            RESULT_HOSTNAME_TAKEN
+            RESULT_HOSTNAME_TAKEN,
+            "a device outside every subnet cannot join automatically"
+        );
+        ctx.persist_sni_forward(free_src, client_b, &hosts, None, false, None)
+            .await
+            .unwrap();
+        let mut backends: Vec<_> = ctx.sni.snapshot().into_iter().map(|r| r.target).collect();
+        backends.sort();
+        assert_eq!(
+            backends,
+            vec![client_a, client_b],
+            "the owner pools any device"
         );
         assert_eq!(
             GatewayBackend::add_sni_forward(
@@ -1978,7 +2178,7 @@ mod tests {
                                 "existing.example.com".to_string(),
                                 route(None, false, false),
                             )]),
-                            fallback: Some(prior_fallback.clone()),
+                            fallback: prior_fallback.clone(),
                         },
                     );
                     Ok(())
@@ -2007,7 +2207,7 @@ mod tests {
         let pf = ctx.db.peek().await.as_port_forwards().de().unwrap();
         assert!(matches!(
             pf.0.get(&blocked_src.into()),
-            Some(PortForward::Sni { fallback, .. }) if fallback.as_ref() == Some(&prior_fallback)
+            Some(PortForward::Sni { fallback, .. }) if *fallback == prior_fallback
         ));
 
         ctx.db
@@ -2016,7 +2216,7 @@ mod tests {
                     if let Some(PortForward::Sni { fallback, .. }) =
                         pf.0.get_mut(&blocked_src.into())
                     {
-                        *fallback = None;
+                        *fallback = SniPool::default();
                     }
                     Ok(())
                 })
@@ -2032,7 +2232,7 @@ mod tests {
         let pf = ctx.db.peek().await.as_port_forwards().de().unwrap();
         assert!(matches!(
             pf.0.get(&blocked_src.into()),
-            Some(PortForward::Sni { fallback: None, .. })
+            Some(PortForward::Sni { fallback, .. }) if fallback.is_empty()
         ));
     }
 
@@ -2094,11 +2294,12 @@ mod tests {
 
         ctx.leases.peek(|l| {
             assert_eq!(l.get(&dnat_lease_key), Some(&expiry));
-            assert!(!l.contains_key(&super::LeaseKey::SniFallback(src)));
-            assert!(!l.contains_key(&super::LeaseKey::Sni {
-                source: src,
-                hostname: "app.example.com".to_string(),
-            }));
+            assert!(!l.contains_key(&super::LeaseKey::sni(src, None, *target.ip())));
+            assert!(!l.contains_key(&super::LeaseKey::sni(
+                src,
+                Some("app.example.com"),
+                *target.ip(),
+            )));
         });
     }
 
@@ -2110,14 +2311,14 @@ mod tests {
                 "old.example.com".to_string(),
                 route(None, true, true),
             )]),
-            fallback: None,
+            fallback: SniPool::default(),
         };
         let newer = PortForward::Sni {
             routes: std::collections::BTreeMap::from([(
                 "new.example.com".to_string(),
                 route(Some("kept"), true, false),
             )]),
-            fallback: None,
+            fallback: SniPool::default(),
         };
         let mut forwards = PortForwards(Default::default());
         forwards.0.insert(src.into(), newer.clone());
