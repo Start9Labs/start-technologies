@@ -37,7 +37,7 @@ pub const LOCAL_AUTH_COOKIE_PATH: &str = "/run/startwrt/rpc.authcookie";
 
 pub(crate) const AUTH_DB_PATH: &str = "/etc/startwrt/auth.db";
 
-const SHADOW_PATH: &str = "/etc/shadow";
+pub(crate) const SHADOW_PATH: &str = "/etc/shadow";
 
 /// Written by dnsmasq's ntp hotplug once ntpd reports a valid time.
 const TIME_VALID_PATH: &str = "/var/state/dnsmasqsec";
@@ -384,32 +384,28 @@ fn interface_addresses() -> Vec<IpAddr> {
         .collect()
 }
 
-/// `None` when the account has no password or is locked.
-fn get_shadow_hash(shadow: &Path, username: &str) -> Result<Option<String>, Error> {
-    let shadow_content = std::fs::read_to_string(shadow).map_err(|e| {
+/// A retained hash still counts as configured when password login is locked.
+pub(crate) fn root_hash(shadow: &str) -> Option<&str> {
+    shadow
+        .lines()
+        .find_map(|line| line.strip_prefix("root:"))
+        .map(|rest| rest.split(':').next().unwrap_or_default())
+        .filter(|hash| !matches!(*hash, "" | "*" | "!" | "x"))
+}
+
+pub(crate) fn read_root_hash(shadow: &Path) -> Result<Option<String>, Error> {
+    let content = std::fs::read_to_string(shadow).map_err(|e| {
         Error::new(
             eyre!("Failed to read {}: {}", shadow.display(), e),
             ErrorKind::Filesystem,
         )
     })?;
-
-    for line in shadow_content.lines() {
-        let parts: Vec<&str> = line.split(':').collect();
-        if parts.len() >= 2 && parts[0] == username {
-            let hash = parts[1];
-            if hash.is_empty() || hash == "*" || hash == "!" || hash == "x" {
-                return Ok(None);
-            }
-            return Ok(Some(hash.to_string()));
-        }
-    }
-
-    Ok(None)
+    Ok(root_hash(&content).map(str::to_owned))
 }
 
 async fn get_root_hash(shadow: &Path) -> Result<Option<String>, Error> {
     let shadow = shadow.to_owned();
-    tokio::task::spawn_blocking(move || get_shadow_hash(&shadow, "root")).await?
+    tokio::task::spawn_blocking(move || read_root_hash(&shadow)).await?
 }
 
 const MIN_PASSWORD_LEN: usize = 12;
@@ -437,7 +433,7 @@ fn check_password_sync(shadow: &Path, password: &str) -> Result<(), Error> {
         ));
     }
 
-    let Some(hash) = get_shadow_hash(shadow, "root")? else {
+    let Some(hash) = read_root_hash(shadow)? else {
         return Err(Error::new(
             eyre!("admin password is not set"),
             ErrorKind::Uninitialized,
@@ -702,15 +698,19 @@ pub async fn set_initial_password_impl(
     let password = decrypt_password(&ctx, password)?;
     set_initial_password(&ctx, Path::new(SHADOW_PATH), &password).await?;
 
-    if let Some(timezone) = timezone.filter(|_| !crate::adopt::is_guest()) {
+    if crate::adopt::is_guest() {
+        return Ok(());
+    }
+
+    if let Some(timezone) = timezone {
         let params = crate::system::SetTimezoneParams { timezone };
         if let Err(e) = crate::system::set_timezone(ctx, DeserializeStdin(params)).await {
             tracing::warn!("failed to set the setup timezone: {e}");
         }
     }
 
-    captive::disable_captive_portal().await.map_err(|e| {
-        tracing::error!("failed to disable captive portal: {e}");
+    captive::ensure_captive_portal_state().await.map_err(|e| {
+        tracing::error!("failed to reconcile captive portal: {e}");
         e
     })?;
 
@@ -1054,6 +1054,24 @@ mod tests {
             new_password: "new-admin-password".into(),
             signer: signer.map(key_id),
         }
+    }
+
+    #[test]
+    fn only_a_root_hash_counts_as_a_password() {
+        assert_eq!(
+            root_hash("root:$6$salt$hash:19000:0:99999:7:::\ndaemon:*:0:0:99999:7:::\n"),
+            Some("$6$salt$hash")
+        );
+        assert_eq!(root_hash("root:::0:99999:7:::\n"), None);
+        for absent in ["*", "!", "x"] {
+            assert_eq!(root_hash(&format!("root:{absent}:0:0:99999:7:::\n")), None);
+        }
+        assert_eq!(
+            root_hash("root:!$6$salt$hash:19000:0:99999:7:::\n"),
+            Some("!$6$salt$hash"),
+        );
+        assert_eq!(root_hash("daemon:$6$salt$hash:0:0:99999:7:::\n"), None);
+        assert_eq!(root_hash("rootless:$6$salt$hash:0:0:99999:7:::\n"), None);
     }
 
     #[test]

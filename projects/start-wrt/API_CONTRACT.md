@@ -202,10 +202,10 @@ struct SetInitialPasswordParams {
     timezone: Option<String>,
 }
 // Response: null
-// Backend: decrypts the password, writes the root hash to /etc/shadow, revokes
-// every enrolled key, applies the timezone (except in guest mode, § 19), disables
-// the captive portal across all dnsmasq instances. Subnet-triggered reconciliation
-// cannot undo this cleanup.
+// Backend: decrypts the password, writes the root hash to /etc/shadow, and
+// revokes every enrolled key. In guest mode (§ 19), OpenWrt keeps control of DNS
+// and forwarding. Otherwise, the handler applies the requested timezone and
+// waits for the captive portal to reconcile against the current root hash.
 ```
 
 ---
