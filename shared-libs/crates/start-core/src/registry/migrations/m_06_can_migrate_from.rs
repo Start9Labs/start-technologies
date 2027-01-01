@@ -14,7 +14,10 @@ impl RegistryMigration for CanMigrateFrom {
         if !index["packages"].is_object() {
             return Ok(());
         }
-        Model::<PackageIndex>::value_as_mut(index).adopt_legacy_migration_sources(None)
+        let mut model = Model::<PackageIndex>::from(OrdValue::from(std::mem::take(index)));
+        let result = model.adopt_legacy_migration_sources(None);
+        *index = Value::from(model.into_value());
+        result
     }
 }
 

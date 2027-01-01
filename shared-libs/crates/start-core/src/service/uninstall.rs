@@ -166,7 +166,7 @@ mod tests {
                     plugin: Default::default(),
                 },
             );
-            let mut db = DatabaseModel::from(to_value(&database).unwrap());
+            let mut db = DatabaseModel::from(to_ord_value(&database).unwrap());
             let data_to_delete = remove_package_from_db(&mut db, &package_id, false).unwrap();
             assert_eq!(data_to_delete, (!keep_data).then(|| package_id.clone()));
             let public = db.as_public();
