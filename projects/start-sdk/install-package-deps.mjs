@@ -23,6 +23,7 @@ import { isPreviewBranch, previewBranch } from './package-branches.mjs'
 import {
   buildSdk,
   Failure,
+  forgetLockedSubtrees,
   forgetSdk,
   isPublished,
   lockPath,
@@ -136,17 +137,18 @@ function findPreview(sources, target, commits) {
 }
 
 function retargetPreview(original, pkg, lock, selected, commits) {
-  const entriesByName = new Map()
-  for (const [path, entry] of Object.entries(lock.packages ?? {})) {
+  const pathsByName = new Map()
+  for (const path of Object.keys(lock.packages ?? {})) {
     const name = /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)$/.exec(path)?.[1]
     if (!name) continue
-    if (!entriesByName.has(name)) entriesByName.set(name, [])
-    entriesByName.get(name).push(entry)
+    if (!pathsByName.has(name)) pathsByName.set(name, [])
+    pathsByName.get(name).push(path)
   }
 
   const requestsByName = previewRequestsByName(original, lock)
   const retargeted = []
-  for (const [name, entries] of entriesByName) {
+  const pathsToForget = []
+  for (const [name, paths] of pathsByName) {
     const requests = requestsByName.get(name)
     if (!requests) continue
     const targets = new Set(requests.values())
@@ -159,7 +161,9 @@ function retargetPreview(original, pkg, lock, selected, commits) {
         `Cannot retarget ${name}: it is requested from several next branches`,
       )
     const [target] = targets
-    const sources = new Set(entries.map(entry => repositoryUrl(entry.resolved)))
+    const sources = new Set(
+      paths.map(path => repositoryUrl(lock.packages[path].resolved)),
+    )
     const selection = active ?? findPreview(sources, target, commits)
     if (!selection) continue
     if (keepLocked)
@@ -190,12 +194,14 @@ function retargetPreview(original, pkg, lock, selected, commits) {
     if (active) continue
 
     retargetDependency(pkg, name, `git+${repository}#${commit}`)
-    // npm can reuse a locked Git resolution despite a different requested ref.
-    for (const entry of entries) delete entry.resolved
+    pathsToForget.push(...paths)
     selected.set(name, { ...selection, requests })
     retargeted.push(`${name} ${target} ${commit}`)
   }
   if (!retargeted.length) return false
+  // Every locked copy must remain visible until source validation finishes.
+  // npm keeps an unversioned locked copy and nests its replacement.
+  forgetLockedSubtrees(lock.packages, pathsToForget)
   console.log(`Resolving from preview branches:\n${retargeted.join('\n')}`)
   return true
 }
