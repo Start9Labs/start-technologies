@@ -493,7 +493,6 @@ export const ENGLISH: Record<string, number> = {
   'IPv6 cannot be reserved — the rule follows the current IPv6 address of the device': 531,
   'Cannot disable: published port rules use device IPv6 addresses': 533,
   'Automatic': 534,
-  'Opened by trusted devices themselves via UPnP or PCP. These forwards renew automatically and expire when the device stops using them.': 535,
   'Public port': 536,
   'Expires': 537,
   'Allow automatic port forwarding': 538,

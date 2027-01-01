@@ -112,11 +112,6 @@ export type AdoptApplyReqInput = z.input<typeof schemas.AdoptApplyReq>
 export type AdoptChange = z.output<typeof schemas.AdoptChange>
 export type AnyVerifyingKeyInput = z.input<typeof schemas.AnyVerifyingKey>
 export type ApChannel = z.output<typeof schemas.ApChannel>
-
-/**
- * One automatic port use for the published-ports UI.
- */
-export type AutomaticPortUse = z.output<typeof schemas.AutomaticPortUse>
 export type BackupCreateParamsInput = z.input<typeof schemas.BackupCreateParams>
 export type BackupRestoreParamsInput = z.input<
   typeof schemas.BackupRestoreParams
@@ -310,6 +305,12 @@ export type AdoptStatusRes = z.output<typeof schemas.AdoptStatusRes>
  * Enrolled sign-ins indexed by canonical DER64 SPKI.
  */
 export type AuthKeys = z.output<typeof schemas.AuthKeys>
+
+/**
+ * One automatic port use for the published-ports UI. A mapping held for
+ * both transports is one entry.
+ */
+export type AutomaticPortUse = z.output<typeof schemas.AutomaticPortUse>
 export type BackupCreateRes = z.output<typeof schemas.BackupCreateRes>
 export type BackupRestoreRes = z.output<typeof schemas.BackupRestoreRes>
 export type BandChannels = z.output<typeof schemas.BandChannels>

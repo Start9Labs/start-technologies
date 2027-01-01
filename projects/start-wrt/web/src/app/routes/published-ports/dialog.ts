@@ -37,6 +37,7 @@ import { Device } from 'src/app/routes/devices/utils'
 import {
   isGua,
   Protocol,
+  PROTOCOL_LABELS,
   PublishedPort,
   PublishedPortDialogResult,
 } from './types'
@@ -57,7 +58,6 @@ export interface PublishPortDialogData {
   ipv6Available: boolean
 }
 
-const PROTOCOL = { tcp: 'TCP', udp: 'UDP', 'tcp+udp': 'TCP + UDP' }
 const PORT: Record<string, string> = { same: 'Same as device', other: 'Other' }
 const IP: Record<string, string> = {
   ipv4: 'IPv4',
@@ -323,7 +323,7 @@ export class PublishPortDialog implements OnInit {
     return ipVersion === 'ipv6' || ipVersion === 'both'
   })
 
-  protected readonly protocolValues: Protocol[] = ['tcp', 'udp', 'tcp+udp']
+  protected readonly protocolValues = Object.keys(PROTOCOL_LABELS) as Protocol[]
   protected readonly sourceTypeValues = ['any', 'custom'] as const
   protected readonly ipVersionValues = ['ipv4', 'ipv6', 'both'] as const
   protected readonly publicPortTypeValues = ['same', 'other'] as const
@@ -333,7 +333,7 @@ export class PublishPortDialog implements OnInit {
   protected readonly port = (ctx: TuiContext<string>) =>
     this.i18n.transform(PORT[ctx.$implicit])
   protected readonly protocol = (ctx: TuiContext<Protocol>) =>
-    this.i18n.transform(PROTOCOL[ctx.$implicit])
+    this.i18n.transform(PROTOCOL_LABELS[ctx.$implicit])
 
   protected readonly selectedDevice = computed(() =>
     this.deviceMap().get(this.selectedDeviceMac()),

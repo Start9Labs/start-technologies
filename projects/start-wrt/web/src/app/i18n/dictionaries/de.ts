@@ -488,7 +488,6 @@ export default {
   531: 'IPv6 kann nicht reserviert werden — die Regel folgt der aktuellen IPv6-Adresse des Geräts',
   533: 'Deaktivieren nicht möglich: Veröffentlichte Port-Regeln verwenden IPv6-Adressen von Geräten',
   534: 'Automatisch',
-  535: 'Von vertrauenswürdigen Geräten selbst über UPnP oder PCP geöffnet. Diese Weiterleitungen erneuern sich automatisch und laufen ab, wenn das Gerät sie nicht mehr nutzt.',
   536: 'Öffentlicher Port',
   537: 'Läuft ab',
   538: 'Automatische Portweiterleitung erlauben',

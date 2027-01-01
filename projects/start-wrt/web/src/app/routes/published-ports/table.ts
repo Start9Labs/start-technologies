@@ -12,19 +12,13 @@ import {
 } from '@taiga-ui/core'
 import { Copy } from 'src/app/components/copy'
 import { Placeholder } from 'src/app/components/placeholder'
-import { PublishedPortDisplay } from './types'
+import { PROTOCOL_LABELS, PublishedPortDisplay } from './types'
 import { PublishedPortsService } from './service'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 import {
   confirmVpnExposedPort,
   VpnExposure,
 } from 'src/app/services/vpn-exposed-port'
-
-const PROTOCOL_LABELS = {
-  tcp: 'TCP',
-  udp: 'UDP',
-  'tcp+udp': 'TCP + UDP',
-} as const
 
 @Component({
   selector: '[publishedPorts]',
@@ -92,7 +86,7 @@ const PROTOCOL_LABELS = {
             </a>
           </td>
           <td tuiTd>{{ item.ports }}</td>
-          <td tuiTd>{{ protocolLabel(item.protocol) | i18n }}</td>
+          <td tuiTd>{{ protocolLabels[item.protocol] | i18n }}</td>
           <td tuiTd>{{ ipVersionLabel(item) | i18n }}</td>
           <td tuiTd>
             {{ item.source === 'any' ? ('Any' | i18n) : item.source }}
@@ -232,9 +226,7 @@ export class PublishedPortsTable {
     }
   }
 
-  protected protocolLabel(protocol: string) {
-    return PROTOCOL_LABELS[protocol as keyof typeof PROTOCOL_LABELS] || protocol
-  }
+  protected readonly protocolLabels = PROTOCOL_LABELS
 
   protected ipVersionLabel(item: PublishedPortDisplay): string {
     const version = getIpVersion(item)

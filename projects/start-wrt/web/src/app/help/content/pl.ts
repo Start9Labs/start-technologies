@@ -327,7 +327,11 @@ Ogranicz, kto może się łączyć, określając adres IP lub zakres CIDR. Użyj
 
 ### Punkty końcowe
 
-Publiczne adresy, pod którymi ten port jest osiągalny. Punkty końcowe IPv4 używają NAT do przekierowywania ruchu, podczas gdy IPv6 otwiera zaporę bezpośrednio do urządzenia.`,
+Publiczne adresy, pod którymi ten port jest osiągalny. Punkty końcowe IPv4 używają NAT do przekierowywania ruchu, podczas gdy IPv6 otwiera zaporę bezpośrednio do urządzenia.
+
+### Automatyczne
+
+Otwierane przez zaufane urządzenia samodzielnie za pomocą UPnP lub PCP. Te przekierowania odnawiają się automatycznie i wygasają, gdy urządzenie przestaje ich używać.`,
   '/published-ports/dialog': `## Opublikowane porty
 
 Udostępnij wybrane porty urządzenia z internetu. Ruch z internetu na określonym porcie zostanie przekierowany do wybranego urządzenia.
