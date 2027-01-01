@@ -63,6 +63,7 @@ pub mod vpn_server;
 pub mod wan;
 pub mod wg;
 pub mod wifi;
+pub mod wifi_heat;
 
 use std::io::IsTerminal;
 use std::ops::Deref;

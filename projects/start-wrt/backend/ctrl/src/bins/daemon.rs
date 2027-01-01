@@ -460,6 +460,7 @@ async fn inner_main() -> Result<(), Error> {
     if !setup_mode {
         tokio::spawn(crate::auth::reap_idle_keys(ctx.clone()));
         tokio::spawn(crate::ssh_sessions::run());
+        tokio::spawn(crate::wifi_heat::run());
     }
     let proxy_client = ProxyClient(
         reqwest::Client::builder()

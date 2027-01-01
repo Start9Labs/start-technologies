@@ -168,7 +168,7 @@ fn key_name(authorized_keys: &str, fingerprint: &str) -> Option<String> {
         .filter(|comment| !comment.is_empty())
 }
 
-fn format_duration(d: Duration) -> String {
+pub(crate) fn format_duration(d: Duration) -> String {
     let secs = d.as_secs();
     let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
     match (h, m) {
