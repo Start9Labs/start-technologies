@@ -1,4 +1,4 @@
-import { Component, computed, inject, signal } from '@angular/core'
+import { Component, computed, DestroyRef, inject, signal } from '@angular/core'
 import { ActivatedRoute, RouterLink } from '@angular/router'
 import { TuiResponsiveDialogService } from '@taiga-ui/addon-mobile'
 import { TuiTable } from '@taiga-ui/addon-table'
@@ -9,12 +9,16 @@ import {
   TuiLink,
   TuiTitle,
 } from '@taiga-ui/core'
-import { TUI_CONFIRM, TuiBadge, TuiSkeleton } from '@taiga-ui/kit'
+import {
+  TUI_CONFIRM,
+  TuiBadge,
+  TuiButtonLoading,
+  TuiSkeleton,
+} from '@taiga-ui/kit'
 import { TuiHeader } from '@taiga-ui/layout'
 import { filter } from 'rxjs'
 import { Placeholder } from 'src/app/components/placeholder'
-import { DevicesApiService } from 'src/app/routes/devices/service'
-import { InboundService, VpnServer, VpnServerPeer } from '../../service'
+import { InboundService, VpnServerPeer } from '../../service'
 import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 
 import { CLIENT_CONFIG, ClientConfigData } from './dialog-config'
@@ -44,7 +48,8 @@ import { RENAME_CLIENT } from './dialog-rename'
         <button
           tuiButton
           iconStart="@tui.plus"
-          [disabled]="!deviceIps()"
+          [disabled]="!server()"
+          [loading]="loading()"
           (click)="add()"
         >
           {{ 'Add' | i18n }}
@@ -160,6 +165,7 @@ import { RENAME_CLIENT } from './dialog-rename'
     TuiTitle,
     TuiLink,
     TuiButton,
+    TuiButtonLoading,
     TuiTable,
     TuiSkeleton,
     TuiDataList,
@@ -171,34 +177,33 @@ import { RENAME_CLIENT } from './dialog-rename'
 })
 export default class InboundClients {
   private readonly service = inject(InboundService)
-  private readonly devices = inject(DevicesApiService)
+  private readonly destroyRef = inject(DestroyRef)
   private readonly dialogs = inject(TuiResponsiveDialogService)
   private readonly i18n = inject(i18nPipe)
   private readonly listenPort = Number(
     inject(ActivatedRoute).snapshot.queryParams['port'],
   )
 
-  protected readonly deviceIps = signal<string[] | null>(null)
+  protected readonly loading = signal(false)
   protected readonly server = computed(() =>
     this.service.data()?.find(item => item.listen_port === this.listenPort),
   )
 
-  constructor() {
-    this.devices.get().then(devices => {
-      this.deviceIps.set(devices.map(d => d.ipv4).filter(Boolean) as string[])
-    })
-  }
-
-  add() {
+  async add() {
     const server = this.server()
-    if (!server) return
+    if (!server || this.loading()) return
+
+    this.loading.set(true)
+    const usedIps = await this.service.usedIps(server)
+    this.loading.set(false)
+    if (this.destroyRef.destroyed) return
 
     this.dialogs
       .open<VpnServerPeer>(ADD_CLIENT, {
         label: this.i18n.transform('Add client device'),
         data: {
           serverAddress: server.server_address,
-          usedIps: this.usedIps(server),
+          usedIps,
         } satisfies ClientDialogData,
       })
       .subscribe(peer => this.addAndShowConfig(server.profile, peer))
@@ -287,17 +292,6 @@ export default class InboundClients {
           this.service.deletePeer(profile, peer.public_key)
         }
       })
-  }
-
-  private usedIps(server: VpnServer): string[] {
-    const peerIps = server.peers.map(p => p.ip).filter(Boolean) as string[]
-    return [
-      ...new Set([
-        server.server_address,
-        ...(this.deviceIps() ?? []),
-        ...peerIps,
-      ]),
-    ]
   }
 
   private async addAndShowConfig(profile: string, peer: VpnServerPeer) {

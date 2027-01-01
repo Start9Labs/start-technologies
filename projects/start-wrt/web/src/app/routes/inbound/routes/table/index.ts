@@ -1,4 +1,4 @@
-import { Component, computed, inject, signal } from '@angular/core'
+import { Component, computed, DestroyRef, inject, signal } from '@angular/core'
 import { Router, RouterLink } from '@angular/router'
 import { TuiResponsiveDialogService } from '@taiga-ui/addon-mobile'
 import { TuiTable } from '@taiga-ui/addon-table'
@@ -23,7 +23,6 @@ import {
   CLIENT_CONFIG,
   ClientConfigData,
 } from 'src/app/routes/inbound/routes/client/dialog-config'
-import { DevicesApiService } from 'src/app/routes/devices/service'
 import {
   ApiService,
   ProfileId,
@@ -183,7 +182,7 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 export default class InboundTable {
   private readonly api = inject(ApiService)
   private readonly router = inject(Router)
-  private readonly devices = inject(DevicesApiService)
+  private readonly destroyRef = inject(DestroyRef)
   protected readonly dialogs = inject(TuiResponsiveDialogService)
   protected readonly service = inject(InboundService)
   private readonly i18n = inject(i18nPipe)
@@ -250,13 +249,15 @@ export default class InboundTable {
   }
 
   private async addFirstClient(profile: string, listenPort: number) {
-    const [devices, server] = await Promise.all([
-      this.devices.get(),
-      this.waitForServer(listenPort),
-    ])
+    const server = await this.service.waitForServer(
+      profile,
+      listenPort,
+      this.destroyRef,
+    )
+    if (!server || this.destroyRef.destroyed) return
 
-    const deviceIps = devices.map(d => d.ipv4).filter(Boolean) as string[]
-    const usedIps = [...new Set([server.server_address, ...deviceIps])]
+    const usedIps = await this.service.usedIps(server)
+    if (this.destroyRef.destroyed) return
 
     this.dialogs
       .open<VpnServerPeer>(ADD_CLIENT, {
@@ -287,22 +288,6 @@ export default class InboundTable {
       })
   }
 
-  private waitForServer(listenPort: number): Promise<VpnServer> {
-    return new Promise(resolve => {
-      const check = () => {
-        const server = this.service
-          .data()
-          ?.find(s => s.listen_port === listenPort)
-        if (server) {
-          resolve(server)
-        } else {
-          setTimeout(check, 200)
-        }
-      }
-      check()
-    })
-  }
-
   edit(data?: VpnServer) {
     const isEdit = !!data
     const profiles = isEdit
@@ -326,14 +311,14 @@ export default class InboundTable {
         },
       })
       .subscribe(async response => {
-        await this.service.setServer(response.profile, {
+        const saved = await this.service.setServer(response.profile, {
           label: response.label,
           enabled: response.enabled,
           listen_port: response.listen_port,
           endpoint: response.endpoint,
         })
 
-        if (!isEdit) {
+        if (saved && !isEdit && !this.destroyRef.destroyed) {
           this.addFirstClient(response.profile, response.listen_port)
         }
       })
