@@ -30,12 +30,25 @@ components on semantic elements** (`<header appHeader></header> <main><router-ou
 <footer appFooter></footer>`, a public site) or a `TuiNavigation` shell
 (`tuiNavigationHeader`/`tuiNavigationAside`/`tuiAsideItem`, an admin UI).
 
-In a `TuiNavigation` shell the scroll area must end exactly at `main[tuiNavigationMain]`'s
-content box: its `tui-scrollbar` is `100%` tall less its own block padding
-(`block-size: calc(100% - 1.5rem)` beside `padding-block-start: 1.5rem`). Any taller and the
-section scrolls instead, dropping the sticky aside below the header and its footer off-screen.
-On mobile, move `tui-scroll-controls` into main's thin border with a `translateX` rather than
-widening the margin, or the bar covers the cards. A dual-theme app sets
+In a `TuiNavigation` shell the page itself scrolls: put `<router-outlet />` straight in
+`main[tuiNavigationMain]`, with no `tui-scrollbar` and no locked height. Taiga's header and
+aside are sticky and `tui-root` draws the page's scrollbar. The shell adds:
+
+- `display: block` on the shell's host. An inline host lets the header scroll away on a long page.
+- `inline-size: 100%` on the header, and `block-size: calc(100dvh - 3rem)` on each aside.
+- A `0.5rem` end margin on the header's last control, which the page scrollbar would otherwise
+  cover ([taiga-ui#15707](https://github.com/taiga-family/taiga-ui/issues/15707)).
+- `overflow-x: clip` on `html, body`. `hidden` makes a scroll container and breaks the sticky
+  header.
+- `scroll-margin-block-start: 3rem` on `[tuiNavigationMain] *`, so focus stays out from under
+  the header.
+- `withInMemoryScrolling({ scrollPositionRestoration: 'enabled' })` on the router. A navigation
+  that must not move the page passes `scroll: 'manual'`.
+- With `viewport-fit=cover`, `env(safe-area-inset-*)` on the header's and aside's offsets
+  ([taiga-ui#15709](https://github.com/taiga-family/taiga-ui/issues/15709)).
+
+Taiga caps `main`'s children at `max-inline-size: 100%`, so a narrow page sets
+`inline-size: min(100%, 32rem)` rather than a `max-inline-size`. A dual-theme app sets
 `--tui-theme-color` on the header and aside themselves, not on the shell: Taiga renders them as
 dark subtrees in the light theme too, so a value set higher up resolves the light token and
 leaves white chrome under white text.

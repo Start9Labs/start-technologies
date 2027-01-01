@@ -7,7 +7,7 @@ import {
   RouterLink,
   RouterOutlet,
 } from '@angular/router'
-import { TUI_BREAKPOINT, TuiIcon, TuiScrollbar } from '@taiga-ui/core'
+import { TUI_BREAKPOINT, TuiIcon } from '@taiga-ui/core'
 import { TuiBlock, TuiSwitch } from '@taiga-ui/kit'
 import { TuiNavigation } from '@taiga-ui/layout'
 import { filter } from 'rxjs'
@@ -61,86 +61,54 @@ import { UpdateService } from 'src/app/services/update.service'
         </footer>
       </aside>
       <main tuiNavigationMain>
-        <tui-scrollbar>
-          <router-outlet />
-        </tui-scrollbar>
+        <router-outlet />
       </main>
       <aside appAside></aside>
     </section>
   `,
   styles: `
-    :host-context(tui-root._mobile) {
-      main {
-        min-inline-size: calc(100vw - 3rem);
-        border: 0.375rem solid transparent;
-      }
-
-      tui-scrollbar {
-        border-start-start-radius: 1rem;
-        block-size: 100%;
-        padding: 0;
-
-        // Mobile drops the 1.5rem end padding: the thumb's painted 0.25rem, inside a 0.25rem transparent border, moves into main's 0.375rem border.
-        > ::ng-deep tui-scroll-controls {
-          transform: translateX(0.625rem);
-        }
-      }
+    :host {
+      display: block;
+      --tui-theme-color: var(--tui-background-elevation-1);
     }
 
-    :host {
+    header {
+      inline-size: 100%;
+    }
+
+    h1 {
+      font: var(--tui-typography-body-l);
+      font-weight: bold;
+    }
+
+    tui-icon {
+      margin-inline: 0.25rem 0.5rem;
+    }
+
+    // Workaround: taiga-ui#15707. The page scrollbar covers the header's end.
+    .help-toggle {
+      margin-inline: auto 0.5rem;
+      border-radius: 2rem;
+    }
+
+    section {
       display: flex;
-      flex-direction: column;
-      block-size: 100%;
-      overflow: hidden;
+      background: var(--tui-background-base-alt);
+    }
 
-      --tui-theme-color: var(--tui-background-elevation-1);
+    :host aside {
+      block-size: calc(100dvh - 3rem);
+      --tui-background-neutral-1-hover: var(--tui-background-elevation-2);
+      --tui-background-neutral-1-pressed: var(--tui-background-elevation-3);
+    }
 
-      header {
-        clip-path: inset(0);
-      }
+    :host [tuiAsideItem]::after {
+      color: var(--tui-status-positive);
+    }
 
-      h1 {
-        font: var(--tui-typography-body-l);
-        font-weight: bold;
-      }
-
-      tui-icon {
-        margin-inline: 0.25rem 0.5rem;
-      }
-
-      .help-toggle {
-        margin-inline: auto 0.5rem;
-        border-radius: 2rem;
-      }
-
-      section {
-        display: flex;
-        flex: 1;
-        overflow: hidden;
-        background: var(--tui-background-base-alt);
-      }
-
-      // Less its top padding, so it ends at main's 1.5rem bottom border and that border is the gap below the content.
-      tui-scrollbar {
-        block-size: calc(100% - 1.5rem);
-        min-inline-size: 100%;
-        padding-block-start: 1.5rem;
-        padding-inline-end: 1.5rem;
-        border-radius: var(--tui-radius-s);
-
-        > ::ng-deep tui-scroll-controls {
-          transform: translateX(1.5rem);
-        }
-      }
-
-      aside {
-        --tui-background-neutral-1-hover: var(--tui-background-elevation-2);
-        --tui-background-neutral-1-pressed: var(--tui-background-elevation-3);
-      }
-
-      [tuiAsideItem]::after {
-        color: var(--tui-status-positive);
-      }
+    :host-context(tui-root._mobile) main {
+      min-inline-size: calc(100vw - 3rem);
+      border: 0.375rem solid transparent;
     }
   `,
   imports: [
@@ -148,7 +116,6 @@ import { UpdateService } from 'src/app/services/update.service'
     TuiNavigation,
     RouterLink,
     TuiIcon,
-    TuiScrollbar,
     FormsModule,
     TuiBlock,
     TuiSwitch,

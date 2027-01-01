@@ -22,5 +22,9 @@ only where they point.
 6. Run the checks for all affected consumers. With nothing kept in step 3, the dependency
    update and checks are the whole bump.
 
+Report a Taiga bug upstream and mark each workaround for it with a comment that starts
+`Workaround: taiga-ui#<issue>`. On every bump, `grep -rn 'Workaround: taiga-ui#'` in the
+consumers and drop each one whose fix the new version carries.
+
 The PR names the two versions, what step 3 kept and what came of each, and each visible change
 Taiga itself made.
