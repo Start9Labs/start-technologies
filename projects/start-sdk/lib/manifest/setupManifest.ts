@@ -1,4 +1,4 @@
-import { Version as StartOsVersion } from '@start9labs/start-core/exver'
+import { Version as ExverVersion } from '@start9labs/start-core/exver'
 import * as T from '@start9labs/start-core/types'
 import { ImageConfig, ImageId, VolumeId } from '@start9labs/start-core/types'
 import {
@@ -10,17 +10,7 @@ import { Dependencies } from '../dependencies'
 import { VersionGraph } from '../version/VersionGraph'
 import sdkPackage from '@start9labs/start-sdk/package.json'
 
-/**
- * Retypes every key the SDK does not define, so declaring one is a compile
- * error at that key rather than a field that silently does nothing. The
- * replacement is a string literal rather than `never` purely so the error names
- * what went wrong.
- *
- * TypeScript applies its excess-property check only when a fresh object literal
- * meets a non-generic target, and `Manifest` is inferred from the argument — so
- * without this an unknown field joins the inferred type, typechecks, and is
- * then dropped on the way to the built manifest.
- */
+/** Rejects unknown fields that generic excess-property checks would otherwise accept. */
 type NoExtraKeys<Manifest> = {
   [K in keyof Manifest]: K extends keyof SDKManifest
     ? Manifest[K]
@@ -44,13 +34,14 @@ export function setupManifest<
 }
 
 const sharedVolumeOsVersion = '0.4.3'
+const providerOsVersion = '0.4.4'
 
 function manifestOsVersion(manifest: SDKManifest): string {
   const required = manifest.sharedVolumes ? sharedVolumeOsVersion : OSVersion
   const requested = manifest.osVersion ?? required
   if (
     manifest.sharedVolumes &&
-    StartOsVersion.parse(requested).compare(StartOsVersion.parse(required)) ===
+    ExverVersion.parse(requested).compare(ExverVersion.parse(required)) ===
       'less'
   ) {
     throw new Error(`Shared volumes require StartOS ${required} or later`)
@@ -91,6 +82,14 @@ export function buildManifest<
   dependencies: Dependencies<DependencyIds>
   i18n: { readonly defaultLang: string }
 }): Manifest & T.Manifest {
+  const claimedPackages = Object.keys(
+    versions.current.options.satisfiesPackages,
+  )
+  if (claimedPackages.includes(manifest.id)) {
+    throw new Error(
+      `Use .satisfies(version) for ${manifest.id}'s same-package aliases`,
+    )
+  }
   const images = Object.entries(manifest.images).reduce(
     (images, [k, v]) => {
       v.arch = v.arch ?? ['aarch64', 'x86_64', 'riscv64']
@@ -101,16 +100,26 @@ export function buildManifest<
     },
     {} as { [k: string]: ImageConfig },
   )
+  let osVersion = manifestOsVersion(manifest)
+  if (
+    claimedPackages.length &&
+    ExverVersion.parse(osVersion).compare(
+      ExverVersion.parse(providerOsVersion),
+    ) === 'less'
+  ) {
+    osVersion = providerOsVersion
+  }
   return {
     ...manifest,
     defaultLocale: i18n.defaultLang,
     dependencies: dependencies.manifestDependencies(),
     gitHash: null,
-    osVersion: manifestOsVersion(manifest),
+    osVersion,
     sdkVersion: sdkPackage.version,
     version: versions.current.options.version,
     releaseNotes: versions.current.options.releaseNotes,
     satisfies: versions.current.options.satisfies || [],
+    satisfiesPackages: versions.current.options.satisfiesPackages,
     canMigrateTo: versions.canMigrateTo().toString(),
     canMigrateFrom: versions.canMigrateFrom().toString(),
     images,

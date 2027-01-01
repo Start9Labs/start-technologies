@@ -149,27 +149,22 @@ fn requested_asset<'a>(
     }
 }
 
-/// Installs only an archive whose manifest declares the requested id and version,
-/// and only the requested asset when a sighash is given.
-#[instrument(skip_all)]
-pub async fn install(
-    ctx: RpcContext,
-    InstallParams {
-        registry,
-        id,
-        version,
-        sighash,
-        trust,
-        accept_signers,
-    }: InstallParams,
-) -> Result<(), Error> {
-    let device = DeviceInfo::load(&ctx).await?;
+/// Compatibility claims never substitute for the requested physical release.
+fn registry_asset(
+    db: &crate::db::model::DatabaseModel,
+    registry: &Url,
+    id: &PackageId,
+    version: &VersionString,
+    sighash: Option<&Base64<[u8; 32]>>,
+    device: DeviceInfo,
+) -> Result<RegistryAsset<MerkleArchiveCommitment>, Error> {
     let package: GetPackageResponse = from_value(crate::registry::sync::synced_packages(
-        &ctx.db.peek().await,
-        &registry,
+        db,
+        registry,
         &GetPackageParams {
             id: Some(id.clone()),
             target_version: Some(VersionRange::exactly(version.deref().clone())),
+            provides: None,
             source_version: None,
             device_info: Some(device),
             other_versions: None,
@@ -178,11 +173,12 @@ pub async fn install(
         },
     )?)?;
 
-    let asset = package
+    package
         .best
-        .get(&version)
-        .and_then(|i| requested_asset(&i.s9pks, sighash.as_ref()))
-        .ok_or_else(|| match &sighash {
+        .get(version)
+        .and_then(|info| requested_asset(&info.s9pks, sighash))
+        .cloned()
+        .ok_or_else(|| match sighash {
             Some(sighash) => Error::new(
                 eyre!(
                     "{}",
@@ -208,7 +204,32 @@ pub async fn install(
                 ),
                 ErrorKind::NotFound,
             ),
-        })?;
+        })
+}
+
+/// Installs only an archive whose manifest declares the requested id and version,
+/// and only the requested asset when a sighash is given.
+#[instrument(skip_all)]
+pub async fn install(
+    ctx: RpcContext,
+    InstallParams {
+        registry,
+        id,
+        version,
+        sighash,
+        trust,
+        accept_signers,
+    }: InstallParams,
+) -> Result<(), Error> {
+    let device = DeviceInfo::load(&ctx).await?;
+    let asset = registry_asset(
+        &ctx.db.peek().await,
+        &registry,
+        &id,
+        &version,
+        sighash.as_ref(),
+        device,
+    )?;
 
     let policy = trusted_keys::signer_policy(
         trusted_keys::required(&ctx, TrustContext::Marketplace, trust).await?,

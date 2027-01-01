@@ -1,4 +1,5 @@
 use ed25519_dalek::SigningKey;
+use patch_db::ModelExt;
 
 use super::*;
 use crate::sign::commitment::merkle_archive::MerkleArchiveCommitment;
@@ -248,4 +249,72 @@ fn requested_sighash_selects_only_that_asset() {
     );
     assert_eq!(root(requested_asset(&s9pks, Some(&Base64([3; 32])))), None);
     assert_eq!(root(requested_asset(&[], None)), None);
+}
+
+#[test]
+fn installation_selects_the_physical_release_despite_compatibility_aliases() {
+    use crate::registry::device_info::OsInfo;
+
+    let registry = Url::parse("https://registry.test/").unwrap();
+    let id: PackageId = "provider".parse().unwrap();
+    let asset = |seed| RegistryAsset {
+        published_at: chrono::Utc::now(),
+        urls: vec![],
+        commitment: MerkleArchiveCommitment {
+            root_sighash: Base64([seed; 32]),
+            root_maxsize: 1,
+        },
+        signatures: SignatureMap::new(),
+        private: None,
+        readers: Default::default(),
+    };
+    let release = |claims: Vec<&str>, seeds: Vec<u8>| {
+        json!({
+            "title": "Provider", "description": {"short": "", "long": ""},
+            "releaseNotes": "", "license": "MIT", "upstreamRepo": "https://upstream.test",
+            "osVersion": "0.4.3", "sourceVersion": "*", "satisfies": claims, "dependencyMetadata": {},
+            "s9pks": seeds.into_iter().map(|seed| (HardwareRequirements::default(), asset(seed))).collect::<Vec<_>>()
+        })
+    };
+    let db = crate::db::model::DatabaseModel::from_value(json!({"public": {
+        "serverInfo": {"registries": {registry.as_str(): "Test"}},
+        "registryIndexes": {registry.as_str(): {"package": {
+            "categories": {}, "packages": {"provider": {
+                "authorized": {}, "categories": [], "versions": {
+                    "1:0": release(vec![], vec![1, 2]),
+                    "2:0": release(vec!["1:0", "1:7"], vec![3])
+                }
+            }}
+        }}}
+    }}));
+    let device = DeviceInfo {
+        os: OsInfo {
+            version: "0.4.3".parse().unwrap(),
+            compat: "*".parse().unwrap(),
+            platform: "x86_64".into(),
+            language: None,
+        },
+        hardware: None,
+    };
+    let version = "1:0".parse().unwrap();
+    let selected = |sighash| registry_asset(&db, &registry, &id, &version, sighash, device.clone());
+    assert_eq!(selected(None).unwrap().commitment.root_sighash.0, [1; 32]);
+    assert_eq!(
+        selected(Some(&Base64([2; 32])))
+            .unwrap()
+            .commitment
+            .root_sighash
+            .0,
+        [2; 32]
+    );
+    assert_eq!(
+        selected(Some(&Base64([3; 32]))).unwrap_err().kind,
+        ErrorKind::NotFound
+    );
+    assert_eq!(
+        registry_asset(&db, &registry, &id, &"1:7".parse().unwrap(), None, device)
+            .unwrap_err()
+            .kind,
+        ErrorKind::NotFound
+    );
 }
