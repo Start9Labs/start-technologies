@@ -1,36 +1,25 @@
-import { AbstractControl, ValidationErrors, ValidatorFn } from '@angular/forms'
+import type {
+  AbstractControl,
+  ValidationErrors,
+  ValidatorFn,
+} from '@angular/forms'
 
 export class CustomValidators {
   static ipv4(): ValidatorFn {
-    return (control: AbstractControl): ValidationErrors | null => {
-      if (!control.value) return null
+    return (control: AbstractControl): ValidationErrors | null =>
+      !control.value || isValidIpv4(control.value) ? null : { ipv4: true }
+  }
 
-      const ipv4Regex = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/
-      const match = control.value.match(ipv4Regex)
-
-      if (!match) return { ipv4: true }
-
-      // Validate each octet is 0-255
-      const octets = [match[1], match[2], match[3], match[4]]
-      const valid = octets.every(octet => {
-        const num = parseInt(octet, 10)
-        return num >= 0 && num <= 255
-      })
-
-      return valid ? null : { ipv4: true }
-    }
+  static ipv4Network(): ValidatorFn {
+    return (control: AbstractControl): ValidationErrors | null =>
+      !control.value || isValidIpv4Network(control.value)
+        ? null
+        : { ipv4Network: true }
   }
 
   static ipv6(): ValidatorFn {
-    return (control: AbstractControl): ValidationErrors | null => {
-      if (!control.value) return null
-
-      // Simplified IPv6 validation (full validation is complex)
-      const ipv6Regex =
-        /^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:))$/
-
-      return ipv6Regex.test(control.value) ? null : { ipv6: true }
-    }
+    return (control: AbstractControl): ValidationErrors | null =>
+      !control.value || isValidIpv6(control.value) ? null : { ipv6: true }
   }
 
   /** Takes the router's address with its prefix length, as in `192.168.2.1/24`. */
@@ -52,15 +41,10 @@ export class CustomValidators {
   }
 
   static ipv4OrIpv6(): ValidatorFn {
-    return (control: AbstractControl): ValidationErrors | null => {
-      if (!control.value) return null
-
-      const ipv4Result = CustomValidators.ipv4()(control)
-      const ipv6Result = CustomValidators.ipv6()(control)
-
-      // Valid if either IPv4 or IPv6 is valid
-      return ipv4Result === null || ipv6Result === null ? null : { ip: true }
-    }
+    return (control: AbstractControl): ValidationErrors | null =>
+      !control.value || isValidIpv4(control.value) || isValidIpv6(control.value)
+        ? null
+        : { ip: true }
   }
 
   static prefix(min: number, max: number): ValidatorFn {
@@ -139,7 +123,7 @@ export class CustomValidators {
     }
   }
 
-  static ipv4List(): ValidatorFn {
+  static ipList(): ValidatorFn {
     return (control: AbstractControl): ValidationErrors | null => {
       if (!control.value) return null
 
@@ -148,30 +132,44 @@ export class CustomValidators {
         .map((s: string) => s.trim())
         .filter(Boolean)
 
-      for (const item of items) {
-        // Check if it's a CIDR (IP/prefix)
-        if (item.includes('/')) {
-          const [ip, prefix] = item.split('/')
-          if (!isValidIpv4(ip)) return { ipv4List: true }
-          const prefixNum = parseInt(prefix, 10)
-          if (isNaN(prefixNum) || prefixNum < 0 || prefixNum > 32)
-            return { ipv4List: true }
-        } else {
-          // Plain IP
-          if (!isValidIpv4(item)) return { ipv4List: true }
-        }
-      }
-      return null
+      return items.every(isValidIpNetwork) ? null : { ipList: true }
     }
   }
 }
 
+const IPV4 =
+  /^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/
+
+/** Dotted decimal with no leading zeros. */
 export function isValidIpv4(ip: string): boolean {
-  const ipv4Regex = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/
-  const match = ip.match(ipv4Regex)
-  if (!match) return false
-  return [match[1], match[2], match[3], match[4]].every(octet => {
-    const num = parseInt(octet, 10)
-    return num >= 0 && num <= 255
-  })
+  return IPV4.test(ip)
+}
+
+const HEX_GROUP = /^[0-9a-fA-F]{1,4}$/
+
+/** Hex groups only, without a zone or brackets. */
+export function isValidIpv6(ip: string): boolean {
+  const halves = ip.split('::')
+  const groups = halves.flatMap(half => (half ? half.split(':') : []))
+  return (
+    halves.length <= 2 &&
+    groups.every(group => HEX_GROUP.test(group)) &&
+    (halves.length === 2 ? groups.length <= 7 : groups.length === 8)
+  )
+}
+
+/** An IP address, bare or with a decimal prefix length no wider than its family. */
+export function isValidIpNetwork(value: string): boolean {
+  const [ip = '', length, ...rest] = value.split('/')
+  const width = isValidIpv4(ip) ? 32 : isValidIpv6(ip) ? 128 : -1
+  return (
+    width >= 0 &&
+    !rest.length &&
+    (length === undefined ||
+      (/^\+?\d+$/.test(length) && Number(length) <= width))
+  )
+}
+
+export function isValidIpv4Network(value: string): boolean {
+  return isValidIpv4(value.split('/')[0] ?? '') && isValidIpNetwork(value)
 }

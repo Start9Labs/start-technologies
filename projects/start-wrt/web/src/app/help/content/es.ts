@@ -378,14 +378,7 @@ El número de puerto visible para el mundo exterior. Usa «Igual que el disposit
 
 ### Prefijo IPv6
 
-Para SLAAC y DHCPv6, el prefijo especifica la longitud de prefijo solicitada para la delegación de prefijos (p. ej., /48, /56, /64). Déjalo vacío para que tu ISP decida automáticamente.
-
-### DNS
-
-DNS (Domain Name System) traduce los nombres de dominio a direcciones IP.
-
--   **Obtener del ISP:** Usa los servidores DNS proporcionados automáticamente por tu ISP.
--   **Custom:** Especifica tus propios servidores DNS. Se admiten tanto direcciones IPv4 como IPv6.`,
+Para SLAAC y DHCPv6, el prefijo especifica la longitud de prefijo solicitada para la delegación de prefijos (p. ej., /48, /56, /64). Déjalo vacío para que tu ISP decida automáticamente.`,
   '/wan/mac-address': `## WAN – Dirección MAC
 
 ### Dirección MAC

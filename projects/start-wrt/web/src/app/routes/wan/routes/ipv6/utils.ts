@@ -97,7 +97,6 @@ export function updateIpv6Validators(
 ): void {
   const ip = form.controls.ip.controls
 
-  // Clear all mode-specific required validators
   ip.wan.clearValidators()
   ip.prefix.clearValidators()
   ip.gateway.clearValidators()
@@ -107,26 +106,25 @@ export function updateIpv6Validators(
   ip.ip4prefixlen.clearValidators()
   ip.border.clearValidators()
 
-  // Re-add format validators
-  ip.wan.addValidators([CustomValidators.ipv6()])
-  ip.prefix.addValidators([CustomValidators.prefix(0, 128)])
-  ip.gateway.addValidators([CustomValidators.ipv6()])
-  ip.ip6prefix.addValidators([CustomValidators.ipv6()])
-  ip.ip6prefixlen.addValidators([CustomValidators.prefix(0, 128)])
-  ip.ip4prefixlen.addValidators([CustomValidators.prefix(0, 32)])
-  ip.border.addValidators([CustomValidators.ipv4()])
-
-  // Add required validators based on mode
+  // Fields the mode hides go unchecked.
+  if (IPV6_CONTROLS[mode].includes('prefix')) {
+    ip.prefix.addValidators([CustomValidators.prefix(0, 128)])
+  }
   if (mode === 'static') {
-    ip.wan.addValidators([Validators.required])
+    ip.wan.addValidators([Validators.required, CustomValidators.ipv6()])
     ip.prefix.addValidators([Validators.required])
-    ip.gateway.addValidators([Validators.required])
-    // lan_prefix is optional for static mode
+    ip.gateway.addValidators([Validators.required, CustomValidators.ipv6()])
   } else if (mode === '6rd') {
-    ip.ip6prefix.addValidators([Validators.required])
-    ip.ip6prefixlen.addValidators([Validators.required])
-    ip.ip4prefixlen.addValidators([Validators.required])
-    ip.border.addValidators([Validators.required])
+    ip.ip6prefix.addValidators([Validators.required, CustomValidators.ipv6()])
+    ip.ip6prefixlen.addValidators([
+      Validators.required,
+      CustomValidators.prefix(0, 128),
+    ])
+    ip.ip4prefixlen.addValidators([
+      Validators.required,
+      CustomValidators.prefix(0, 32),
+    ])
+    ip.border.addValidators([Validators.required, CustomValidators.ipv4()])
   }
 
   // Update validity

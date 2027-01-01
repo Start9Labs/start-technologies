@@ -51,6 +51,29 @@ impl<T: DeserializeOwned> CommandFactory for DeserializeStdin<T> {
     }
 }
 
+/// An IP address, with IPv6 written in hex groups only.
+pub fn parse_ip(s: &str) -> Option<std::net::IpAddr> {
+    s.parse::<std::net::IpAddr>()
+        .ok()
+        .filter(|address| address.is_ipv4() || !s.contains('.'))
+}
+
+/// A rule address as fw4 reads it: bare, or with a decimal prefix length no wider than its
+/// family.
+pub fn parse_rule_network(s: &str) -> Option<ipnet::IpNet> {
+    let (address, length) = match s.split_once('/') {
+        Some((address, length)) => (address, Some(length)),
+        None => (s, None),
+    };
+    let address = address.parse::<std::net::IpAddr>().ok()?;
+    let bits = match length {
+        Some(length) => length.parse::<u8>().ok()?,
+        None if address.is_ipv4() => 32,
+        None => 128,
+    };
+    ipnet::IpNet::new(address, bits).ok()
+}
+
 /// Opens the given data in $EDITOR, allowing interactive editing.
 /// Returns the modified data after the editor closes.
 pub fn edit_in_editor<T>(data: &T) -> Result<T, Error>
