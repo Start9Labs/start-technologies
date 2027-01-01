@@ -21,6 +21,7 @@ import {
   ServiceInterface,
   CreateTaskParamsInput as CreateTaskParams,
   MountParamsInput as MountParams,
+  RefreshMountParamsInput as RefreshMountParams,
   CreateSubcontainerFsParamsInput as CreateSubcontainerFsParams,
   StatusInfo,
   Manifest,
@@ -108,8 +109,19 @@ export type Effects = {
   checkDependencies(options: {
     packageIds?: PackageId[]
   }): Promise<CheckDependenciesResult[]>
-  /** mount a volume of a dependency */
+  /**
+   * Mounts a volume, the assets, a dependency's volume or a granted shared volume, replacing
+   * any mount at the mountpoint. Only a shared volume's source can be unavailable; authorization
+   * and invalid paths reject.
+   */
   mount(options: MountParams): Promise<RPC.RpcReturnType<RPC.Effects, 'mount'>>
+  /**
+   * Remounts a mount's source file if it was replaced. Resolves false, changing nothing, when a later
+   * mount at the mountpoint superseded the attachment.
+   */
+  refreshMount(
+    options: RefreshMountParams,
+  ): Promise<RPC.RpcReturnType<RPC.Effects, 'refresh-mount'>>
   /** Returns a list of the ids of all installed packages */
   getInstalledPackages(): Promise<string[]>
   /** Returns the manifest of a service, or null if it is not installed */
@@ -122,10 +134,6 @@ export type Effects = {
   getSharedVolumes(options: {
     callback?: () => void
   }): Promise<RPC.RpcReturnType<RPC.Effects, 'get-shared-volumes'>>
-  /** Mounts and tracks user-granted storage; authorization and invalid paths reject. */
-  mountSharedVolume(
-    options: RPC.RpcParamType<RPC.Effects, 'mount-shared-volume'>,
-  ): Promise<RPC.RpcReturnType<RPC.Effects, 'mount-shared-volume'>>
 
   // backup
   /**

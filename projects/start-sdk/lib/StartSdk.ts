@@ -76,7 +76,7 @@ import { createVolumes } from './util/Volume'
 import { getDataVersion, setDataVersion } from './version'
 
 /** The minimum StartOS version required by this SDK release */
-export const OSVersion = testTypeVersion('0.4.3')
+export const OSVersion = testTypeVersion('0.4.4')
 
 // prettier-ignore
 type AnyNeverCond<T extends any[], Then, Else> = 
@@ -147,6 +147,7 @@ export class StartSdk<Manifest extends T.SDKManifest> {
       | 'retireBinding'
       | 'getHostInfo'
     type MainUsedEffects = 'setMainStatus'
+    type SubContainerEffects = 'refreshMount'
     type CallbackEffects =
       | 'child'
       | 'constRetry'
@@ -170,7 +171,7 @@ export class StartSdk<Manifest extends T.SDKManifest> {
 
     // prettier-ignore
     type StartSdkEffectWrapper = {
-      [K in keyof Omit<Effects, "eventId" | NestedEffects | InterfaceEffects | MainUsedEffects | CallbackEffects | AlreadyExposed>]: (effects: Effects, ...args: Parameters<Effects[K]>) => ReturnType<Effects[K]>
+      [K in keyof Omit<Effects, "eventId" | NestedEffects | InterfaceEffects | MainUsedEffects | SubContainerEffects | CallbackEffects | AlreadyExposed>]: (effects: Effects, ...args: Parameters<Effects[K]>) => ReturnType<Effects[K]>
     }
     const startSdkEffectWrapper: StartSdkEffectWrapper = {
       restart: (effects, ...args) => effects.restart(...args),
@@ -178,8 +179,6 @@ export class StartSdk<Manifest extends T.SDKManifest> {
       checkDependencies: (effects, ...args) =>
         effects.checkDependencies(...args),
       mount: (effects, ...args) => effects.mount(...args),
-      mountSharedVolume: (effects, ...args) =>
-        effects.mountSharedVolume(...args),
       getInstalledPackages: (effects, ...args) =>
         effects.getInstalledPackages(...args),
       getServicePortForward: (effects, ...args) =>

@@ -133,6 +133,11 @@ impl SourceDefinition {
         !matches!(self.source, SharedVolumeSource::Cifs { .. })
     }
 
+    /// Whether startd observes every replacement of a file in the source.
+    pub(crate) fn observes_replacements(&self) -> bool {
+        !matches!(self.source, SharedVolumeSource::Cifs { .. })
+    }
+
     pub(super) fn filesystem(&self, id: &SharedVolumeId) -> SourceFilesystem {
         match &self.source {
             SharedVolumeSource::Local => {

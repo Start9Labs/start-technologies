@@ -1,16 +1,15 @@
-import { watch, type FSWatcher, type Stats } from 'node:fs'
-import * as fs from 'node:fs/promises'
-import { basename, dirname } from 'node:path'
-import { outsideFileLocks, withFileQueue } from './fileAccess'
+import { filePath, withFileQueue } from './fileAccess'
+import { PathQueue } from './PathQueue'
 
 const mounts = new Map<string, Set<FileMount>>()
-const MAX_REBINDS = 3
 
 type FileMount = {
   active: boolean
   refresh: (signal: AbortSignal) => Promise<void>
   pending: Set<Promise<void>>
 }
+
+type Registration = { path: string; mount: FileMount }
 
 async function track(mount: FileMount, pending: Promise<void>): Promise<void> {
   mount.pending.add(pending)
@@ -19,6 +18,13 @@ async function track(mount: FileMount, pending: Promise<void>): Promise<void> {
   } finally {
     mount.pending.delete(pending)
   }
+}
+
+function unregister({ path, mount }: Registration): void {
+  mount.active = false
+  const set = mounts.get(path)
+  set?.delete(mount)
+  if (!set?.size) mounts.delete(path)
 }
 
 export function hasFileMounts(path: string): boolean {
@@ -35,78 +41,66 @@ export async function refreshFileMounts(
   }
 }
 
-async function sourceStat(path: string): Promise<Stats | null> {
-  return fs.stat(path).catch(error => {
-    if (error.code !== 'ENOENT') throw error
-    return null
-  })
-}
-
+/**
+ * Links volume files to their startd attachments without inspecting the mountpoint.
+ * Refreshes run in the mountpoint's queue after mounts already queued there.
+ */
 export class FileMounts {
-  private readonly registrations: {
-    path: string
-    mount: FileMount
-    watcher: FSWatcher
-  }[] = []
+  private readonly registrations = new Map<string, Registration>()
 
+  constructor(private readonly queue = new PathQueue()) {}
+
+  /** Stops refreshing the target. The caller must hold the target's queue. */
+  retire(target: string): void {
+    const registration = this.registrations.get(target)
+    if (!registration) return
+    this.registrations.delete(target)
+    unregister(registration)
+  }
+
+  /**
+   * Replaces the target's registration and reconciles it.
+   * `refresh` resolves false when startd has no current file watch for the attachment.
+   * The caller must hold the target's queue.
+   */
   async add(
     source: string,
     target: string,
-    rebind: (signal: AbortSignal) => Promise<void>,
+    refresh: () => Promise<boolean>,
   ): Promise<void> {
-    await withFileQueue(source, async (path, signal) => {
-      const mount: FileMount = {
-        active: true,
-        pending: new Set(),
-        refresh: async signal => {
-          const pending = (async () => {
-            for (let rebinds = 0; mount.active; rebinds++) {
-              signal.throwIfAborted()
-              const [from, to] = await Promise.all([
-                sourceStat(path),
-                fs.stat(target),
-              ])
-              if (!from || (from.dev === to.dev && from.ino === to.ino)) return
-              if (rebinds === MAX_REBINDS) {
-                throw new Error(`File mount ${target} does not follow ${path}`)
-              }
-              await rebind(signal)
-            }
-          })()
-          await track(mount, pending)
-        },
+    this.retire(target)
+    const path = await filePath(source)
+    const mount: FileMount = {
+      active: true,
+      pending: new Set(),
+      refresh: signal =>
+        track(
+          mount,
+          this.queue.run(target, () => requestRefresh(signal)),
+        ),
+    }
+    const requestRefresh = async (signal: AbortSignal) => {
+      if (!mount.active) return
+      signal.throwIfAborted()
+      if (
+        !(await refresh()) &&
+        this.registrations.get(target)?.mount === mount
+      ) {
+        this.retire(target)
       }
-      const watcher = outsideFileLocks(() =>
-        watch(dirname(path), { persistent: false }, (_, name) => {
-          if (
-            !mount.active ||
-            (name !== null && name.toString() !== basename(path))
-          )
-            return
-          void track(
-            mount,
-            withFileQueue(path, async (_, signal) => {
-              if (mount.active) await mount.refresh(signal)
-            }),
-          ).catch(error => {
-            if (mount.active) console.error(error)
-          })
-        }),
-      )
-      watcher.on('error', error => console.error(error))
-      let set = mounts.get(path)
-      if (!set) {
-        set = new Set()
-        mounts.set(path, set)
-      }
-      set.add(mount)
-      this.registrations.push({ path, mount, watcher })
-      await mount.refresh(signal)
-    })
+    }
+    let set = mounts.get(path)
+    if (!set) {
+      set = new Set()
+      mounts.set(path, set)
+    }
+    set.add(mount)
+    this.registrations.set(target, { path, mount })
+    await track(mount, requestRefresh(new AbortController().signal))
   }
 
   async sync(): Promise<void> {
-    for (const { path, mount } of this.registrations) {
+    for (const { path, mount } of [...this.registrations.values()]) {
       await track(
         mount,
         withFileQueue(path, async (_, signal) => {
@@ -117,14 +111,9 @@ export class FileMounts {
   }
 
   async close(): Promise<void> {
-    const registrations = this.registrations.splice(0)
-    for (const { path, mount, watcher } of registrations) {
-      mount.active = false
-      watcher.close()
-      const set = mounts.get(path)
-      set?.delete(mount)
-      if (!set?.size) mounts.delete(path)
-    }
+    const registrations = [...this.registrations.values()]
+    this.registrations.clear()
+    registrations.forEach(unregister)
     await Promise.all(
       registrations.flatMap(({ mount }) =>
         [...mount.pending].map(pending => pending.catch(() => {})),

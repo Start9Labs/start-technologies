@@ -8,7 +8,7 @@ use crate::context::RpcContext;
 use crate::db::model::DatabaseModel;
 use crate::disk::mount::guard::{TmpMountGuard, WeakMountGuard};
 use crate::prelude::*;
-use crate::shared_volumes::mounts::PinnedDirectory;
+use crate::shared_volumes::mounts::PinnedEntry;
 use crate::shared_volumes::source::{self, SourceDefinition};
 use crate::shared_volumes::{
     SharedVolumeAvailability, SharedVolumeId, SharedVolumeInspection, SharedVolumeSource,
@@ -119,10 +119,9 @@ impl RegisteredSource {
         server_id: String,
     ) -> Result<DirectoryContents, Error> {
         let relative = self.definition.subpath().unwrap_or_default();
-        let directory =
-            tokio::task::spawn_blocking(move || PinnedDirectory::open(&root, &relative))
-                .await
-                .with_kind(ErrorKind::Unknown)??;
+        let directory = tokio::task::spawn_blocking(move || PinnedEntry::open(&root, &relative))
+            .await
+            .with_kind(ErrorKind::Unknown)??;
         if self.needs_contents() {
             Ok(DirectoryContents::Target(
                 catalog::read_contents(directory.path(), &server_id).await?,

@@ -497,11 +497,11 @@ describe('generated effects RPC boundary', () => {
   })
 
   test.each([
-    { kind: 'mounted' },
+    { kind: 'mounted', attachment: 'attachment' },
     { kind: 'unavailable', reason: 'sourceUnavailable' },
     { kind: 'unavailable', reason: 'timeout' },
   ])(
-    'delegates shared-volume mounting once and preserves outcome %j and original fields',
+    'translates an SDK 5.0 shared-volume mount into one host mount and preserves outcome %j',
     async outcome => {
       const effects = makeEffects({ eventId: null })
       const options = Object.freeze({
@@ -516,12 +516,66 @@ describe('generated effects RPC boundary', () => {
       expect(requests).toEqual([
         {
           id: expect.any(Number),
-          method: 'mount-shared-volume',
-          params: options,
+          method: 'mount',
+          params: {
+            subcontainer: 'guid',
+            mountpoint: '/music',
+            source: { kind: 'sharedVolume', id: options.id },
+            subpath: 'albums',
+            readonly: true,
+            filetype: 'directory',
+            idmap: [],
+          },
         },
       ])
     },
   )
+
+  test('translates a pre-5.1 dependency mount into one host mount at the container path', async () => {
+    const effects = makeEffects({ eventId: null })
+    reply = { result: { kind: 'mounted', attachment: 'attachment' } }
+    await expect(
+      effects.mount({
+        location: '/media/startos/subcontainers/guid/peer',
+        target: {
+          packageId: 'peer',
+          volumeId: 'main',
+          subpath: 'public',
+          readonly: true,
+          idmap: [{ fromId: 0, toId: 1000, range: 1 }],
+        },
+      }),
+    ).resolves.toBeNull()
+    expect(requests).toEqual([
+      {
+        id: expect.any(Number),
+        method: 'mount',
+        params: {
+          subcontainer: null,
+          mountpoint: '/media/startos/subcontainers/guid/peer',
+          source: { kind: 'dependency', packageId: 'peer', volumeId: 'main' },
+          subpath: 'public',
+          readonly: true,
+          filetype: 'directory',
+          idmap: [{ fromId: 0, toId: 1000, range: 1 }],
+        },
+      },
+    ])
+  })
+
+  test('refreshes a mount by its attachment identity', async () => {
+    const effects = makeEffects({ eventId: null })
+    const options = {
+      subcontainer: 'guid',
+      mountpoint: '/etc/config.json',
+      attachment: 'attachment',
+    }
+    reply = { result: false }
+    await expect(effects.refreshMount(options)).resolves.toBe(false)
+    expect(requests).toEqual([
+      { id: expect.any(Number), method: 'refresh-mount', params: options },
+    ])
+  })
 
   test.each(['Authorization', 'InvalidRequest'])(
     'shared-volume %s failures reject rather than becoming unavailable',
@@ -536,7 +590,7 @@ describe('generated effects RPC boundary', () => {
             mountpoint: '/music',
             readonly: false,
           }),
-        ).rejects.toThrow(`${message}: denied@mount-shared-volume`)
+        ).rejects.toThrow(`${message}: denied@mount`)
       } finally {
         error.mockRestore()
       }

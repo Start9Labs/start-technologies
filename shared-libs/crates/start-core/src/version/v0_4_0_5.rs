@@ -224,6 +224,7 @@ mod tests {
                     "0.4.2.2": null,
                     "0.4.3": null,
                     "0.4.3.1": null,
+                    "0.4.4": null,
                 })
             );
             assert!(

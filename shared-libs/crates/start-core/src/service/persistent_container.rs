@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -18,6 +19,7 @@ use crate::disk::mount::confined::ConfinedMount;
 use crate::disk::mount::filesystem::bind::Bind;
 use crate::disk::mount::filesystem::loop_dev::LoopDev;
 use crate::disk::mount::filesystem::overlayfs::OverlayGuard;
+use crate::disk::mount::filesystem::syscall::open_beneath;
 use crate::disk::mount::filesystem::{MountType, ReadOnly};
 use crate::disk::mount::guard::GenericMountGuard;
 use crate::lxc::{BASE_IDMAP, HOST_RPC_SERVER_SOCKET, LxcConfig, LxcContainer, service_filesystem};
@@ -114,10 +116,13 @@ pub struct PersistentContainer {
     pub(super) rpc_server: watch::Sender<Option<(NonDetachingJoinHandle<()>, ShutdownHandle)>>,
     js_mount: Option<ConfinedMount>,
     pub(super) volumes: BTreeMap<VolumeId, ConfinedMount>,
+    /// Pinned before package code can change paths inside its root.
+    pub(super) assets_root: Option<OwnedFd>,
     assets: Vec<ConfinedMount>,
     pub(super) images: BTreeMap<ImageId, Arc<ConfinedMount>>,
     pub(super) subcontainers: Arc<Mutex<BTreeMap<Guid, Subcontainer>>>,
     pub(crate) shared_volumes: Arc<Mutex<crate::shared_volumes::mounts::SharedVolumeMounts>>,
+    pub(crate) mountpoints: Arc<crate::service::effects::Mountpoints>,
     pub(super) state: Arc<watch::Sender<ServiceState>>,
     net_service: Option<NetService>,
     destroyed: bool,
@@ -172,14 +177,11 @@ impl PersistentContainer {
                 },
             )
             .await?;
-        let shared_volumes = if s9pk.as_manifest().shared_volumes {
+        let shared_volumes = Arc::new(Mutex::new(
             crate::shared_volumes::mounts::SharedVolumeMounts::new(lxc_container.rootfs_dir())
                 .boxed()
-                .await?
-        } else {
-            Default::default()
-        };
-        let shared_volumes = Arc::new(Mutex::new(shared_volumes));
+                .await?,
+        ));
         if s9pk.as_manifest().shared_volumes {
             ctx.shared_volume_access
                 .register(&s9pk.as_manifest().id, &shared_volumes);
@@ -269,6 +271,12 @@ impl PersistentContainer {
             Vec::new()
         };
 
+        let assets_root = if assets.is_empty() {
+            None
+        } else {
+            Some(open_beneath(lxc_container.rootfs_dir(), assets_rel)?)
+        };
+
         let mut images = BTreeMap::new();
         let image_path = lxc_container.rootfs_dir().join("media/startos/images");
         tokio::fs::create_dir_all(&image_path).await?;
@@ -327,9 +335,13 @@ impl PersistentContainer {
             // procedures: Default::default(),
             js_mount: Some(js_mount),
             volumes,
+            assets_root,
             assets,
             images,
             subcontainers: Arc::new(Mutex::new(BTreeMap::new())),
+            mountpoints: Arc::new(crate::service::effects::Mountpoints::new(
+                shared_volumes.clone(),
+            )),
             shared_volumes,
             state: Arc::new(watch::channel(ServiceState::new()).0),
             net_service: None,
@@ -474,7 +486,12 @@ impl PersistentContainer {
         let images = std::mem::take(&mut self.images);
         let subcontainers = self.subcontainers.clone();
         let shared_volumes = self.shared_volumes.clone();
-        let lxc_container = self.lxc_container.take();
+        let mountpoints = self.mountpoints.clone();
+        let mut lxc_container = self.lxc_container.take();
+        if let Some(container) = &mut lxc_container {
+            let mounts = shared_volumes.clone();
+            container.run_after_stop(async move { mounts.lock().await.teardown().await }.boxed());
+        }
         let net_service = self.net_service.take();
         self.destroyed = true;
         Some(async move {
@@ -492,6 +509,7 @@ impl PersistentContainer {
                 )
                 .await;
             }
+            mountpoints.clear().await;
             errs.handle(shared_volumes.lock().await.clear().await);
             if let Some(net_service) = net_service {
                 net_service.remove_all().await.log_err();
@@ -511,9 +529,10 @@ impl PersistentContainer {
             if let Some(js_mount) = js_mount {
                 errs.handle(js_mount.unmount(true).await);
             }
-            if let Some(lxc_container) = lxc_container {
-                errs.handle(lxc_container.exit().await);
-            }
+            errs.handle(match lxc_container {
+                Some(lxc_container) => lxc_container.exit().await,
+                None => shared_volumes.lock().await.teardown().await,
+            });
             errs.into_result()
         })
     }
