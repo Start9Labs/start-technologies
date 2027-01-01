@@ -5,6 +5,10 @@
 #   STARTWRT_VERSION  — version from backend/ctrl/Cargo.toml
 #   STARTWRT_PKGARCH  — OpenWrt package architecture the package is labelled
 #                       with; the image build leaves it unset
+#   STARTWRT_RELEASE  — package release number; unset builds release 1
+#   STARTWRT_FEED     — base URL of the signed feed a published package installs
+#                       and updates from; unset for the K1 image and its deploy
+#                       package
 #
 # DEPENDS names what the binary runs that a stock OpenWrt image lacks. The K1
 # image selects startwrt-image and takes StartWRT's dependencies from here.
@@ -13,7 +17,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=startwrt
 PKG_VERSION:=$(if $(STARTWRT_VERSION),$(STARTWRT_VERSION),0.0.0)
-PKG_RELEASE:=1
+PKG_RELEASE:=$(if $(STARTWRT_RELEASE),$(STARTWRT_RELEASE),1)
 PKG_LICENSE:=MIT
 PKG_MAINTAINER:=Start9 Labs, Inc.
 
@@ -82,6 +86,10 @@ define Package/startwrt/install
 	$(INSTALL_DATA) ./files/packages.sh $(1)/usr/share/startwrt/packages.sh
 	$(INSTALL_DIR) $(1)/lib/apk/commit_hooks.d
 	$(INSTALL_BIN) ./files/commit-hook $(1)/lib/apk/commit_hooks.d/startwrt
+	$(if $(STARTWRT_FEED),$(INSTALL_DIR) $(1)/etc/apk/keys $(1)/lib/apk/repositories.d)
+	$(if $(STARTWRT_FEED),$(INSTALL_DATA) ./files/startwrt.pem $(1)/etc/apk/keys/startwrt.pem)
+	# apk gives an operator's same-named list in /etc precedence.
+	$(if $(STARTWRT_FEED),echo '$(STARTWRT_FEED)/$(STARTWRT_PKGARCH)/packages.adb' > $(1)/lib/apk/repositories.d/startwrt.list)
 endef
 
 define Package/startwrt-image/install

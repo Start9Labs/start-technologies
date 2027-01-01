@@ -100,9 +100,14 @@ export const PRODUCTS = {
       'tsconfig.json',
       'tsconfig.lib.json',
       'build/**',
+      'apt/start9.gpg',
       '!**/*.md',
     ],
-    release: [...releaseMetadata('start-wrt'), 'scripts/s3-put-once.sh'],
+    release: [
+      ...releaseMetadata('start-wrt'),
+      'scripts/s3-put-once.sh',
+      'scripts/s3-put-apk-feed.sh',
+    ],
   },
 }
 
@@ -139,6 +144,10 @@ export const WRT_APK_PATHS = [
   'projects/start-wrt/backend/hotplug/**',
   'projects/start-wrt/backend/nftables/**',
   'projects/start-wrt/build/build-apk.sh',
+  'projects/start-wrt/build/openwrt-sdk.sh',
+  'projects/start-wrt/build/apk-feed.sh',
+  'projects/start-wrt/build/apk-key.mjs',
+  'apt/start9.gpg',
   'projects/start-wrt/build/openwrt-sdk-version',
   'projects/start-wrt/build/openwrt-version',
   'projects/start-wrt/build.mk',
