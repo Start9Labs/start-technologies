@@ -1,7 +1,8 @@
 /**
  * Performs a deep structural equality check across all provided arguments.
  * Returns true only if every argument is deeply equal to every other argument.
- * Handles primitives, arrays, and plain objects (JSON-like) recursively.
+ * Arrays and plain objects, including objects with a null prototype, compare
+ * recursively by their own enumerable string keys and values.
  *
  * Non-plain objects (Set, Map, Date, etc.) are compared by reference only,
  * since Object.keys() does not enumerate their contents.
@@ -28,21 +29,18 @@ export function deepEqual(...args: unknown[]) {
   if (objects.length !== args.length) return false
   if (objects.some(Array.isArray) && !objects.every(Array.isArray)) return false
   if (
-    objects.some(
-      x => !Array.isArray(x) && Object.getPrototypeOf(x) !== Object.prototype,
-    )
+    objects.some(x => {
+      if (Array.isArray(x)) return false
+      const prototype = Object.getPrototypeOf(x)
+      return prototype !== Object.prototype && prototype !== null
+    })
   ) {
-    return (
-      objects.reduce<object | null>(
-        (a, b) => (a === b ? a : null),
-        objects[0],
-      ) !== null
-    )
+    return false
   }
   const allKeys = new Set(objects.flatMap(x => Object.keys(x)))
   for (const key of allKeys) {
     for (const x of objects) {
-      if (!(key in x)) return false
+      if (!Object.prototype.propertyIsEnumerable.call(x, key)) return false
       if (!deepEqual((objects[0] as any)[key], (x as any)[key])) return false
     }
   }

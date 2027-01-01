@@ -5,6 +5,7 @@ import { FileHelper } from '../util/fileHelper'
 // `TOML` and `toml` in the SDK entry point both re-export this module.
 import * as TOML from '../util/toml'
 import * as z from '@start9labs/start-core/z'
+import { deepEqual } from '@start9labs/start-core/util'
 
 const effects = {} as any
 const dir = mkdtempSync(join(tmpdir(), 'file-helper-toml-'))
@@ -17,6 +18,14 @@ test('the TOML export preserves large integers', () => {
 
   expect(parsed).toEqual({ big: 9007199254740993n, small: 6 })
   expect(TOML.stringify(parsed)).toBe(source)
+})
+
+test('a table a shape leaves undeclared reads equal to itself', () => {
+  const source = '[declared]\nport = 1\n[undeclared]\nmodel = "x"\n'
+  const shape = z.looseObject({ declared: z.looseObject({ port: z.number() }) })
+  expect(
+    deepEqual(shape.parse(TOML.parse(source)), shape.parse(TOML.parse(source))),
+  ).toBe(true)
 })
 
 const seeded = (name: string, contents: string) => {
