@@ -492,6 +492,12 @@ export class LiveApiService extends ApiService {
     return this.rpc.request({ method: 'ethernet.remove-usb-port', params })
   }
 
+  async ethernetAssignUsbAdapter(
+    params: RpcParamType<Api, 'ethernet.assign-usb-adapter'>,
+  ): Promise<null> {
+    return this.rpc.request({ method: 'ethernet.assign-usb-adapter', params })
+  }
+
   async sshKeysList(): Promise<SshKeyFromApi[]> {
     return this.rpc.request({ method: 'ssh-keys.list', params: {} })
   }

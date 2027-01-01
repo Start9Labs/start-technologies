@@ -628,4 +628,13 @@ export default {
   678: 'Al confirmar cambia la dirección LAN, por lo que esta conexión se perderá. Después, vuelva a conectarse a la red y abra la dirección de abajo.',
   679: 'El router no terminó de aplicar los cambios. Revíselos de nuevo y luego confirme.',
   680: 'No se detectó ninguna radio Wi-Fi',
+  681: 'Un adaptador Ethernet USB no tiene red hasta que elija su perfil de seguridad.',
+  682: 'Elegir un perfil',
+  683: 'Necesita un perfil',
+  684: 'Puede estar conectado a {ports}',
+  685: 'Elija primero un perfil para el adaptador USB en espera',
+  686: '¿Conectar este adaptador USB?',
+  687: 'Los dispositivos en {port} se unirán al perfil {profile}. El router guarda esta elección para el puerto USB al que está conectado el adaptador.',
+  688: 'Conectar',
+  689: 'Perfil guardado. El adaptador USB se conecta en unos segundos.',
 } satisfies i18n

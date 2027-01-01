@@ -302,11 +302,17 @@ export class MockApiService extends ApiService {
     remoteAccess: 'never',
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     imageInstall: !this.adoptScenario,
+    usbAdapterHeld: false,
   }
 
   async systemInfo(_timeout?: number): Promise<SystemInfoRes> {
     await pauseFor(250)
-    return { ...this.mockSystemInfo, date: new Date().toISOString() }
+    return {
+      ...this.mockSystemInfo,
+      date: new Date().toISOString(),
+      usbAdapterHeld:
+        Object.keys(this.mockEthernet.held_usb_adapters).length > 0,
+    }
   }
 
   async profilesWanOverlaps(): Promise<WanOverlap[]> {
@@ -2381,12 +2387,25 @@ export class MockApiService extends ApiService {
         profile: { fullname: 'Guest', interface: 'guest', vlan_tag: 100 },
         trunk: false,
       },
-      usb_eth1: { profile: null, trunk: false },
+      usb_eth1: {
+        profile: { fullname: 'Smart Devices', interface: 'iot', vlan_tag: 101 },
+        trunk: false,
+      },
     },
     usb_ports: {
       usb_eth0: { present: true, active: true },
       usb_eth1: { present: false, active: false },
     },
+    /** `mock:usb-adapter` set to `held` in localStorage. */
+    held_usb_adapters:
+      localStorage.getItem('mock:usb-adapter') === 'held'
+        ? {
+            eth4: {
+              product: 'USB 10/100/1000 LAN',
+              possible_ports: ['usb_eth1'],
+            },
+          }
+        : {},
   }
 
   async ethernetGet(): Promise<EthernetConfig> {
@@ -2408,6 +2427,55 @@ export class MockApiService extends ApiService {
       usb_ports: without(this.mockEthernet.usb_ports),
     }
     return null
+  }
+
+  async ethernetAssignUsbAdapter({
+    adapter,
+    profile,
+  }: RpcParamType<Api, 'ethernet.assign-usb-adapter'>): Promise<null> {
+    await pauseFor(1000)
+    if (!this.mockEthernet.held_usb_adapters[adapter]) {
+      throw new Error(`${adapter} is not waiting for a profile`)
+    }
+    const { fullname } = profile
+    const port = this.connectUsbAdapter(adapter, fullname)
+    this.logActivity(
+      'ethernet',
+      'usb-adapter-assigned',
+      `Saved the ${fullname} profile for USB adapter ${adapter}, as ${port}`,
+    )
+    return null
+  }
+
+  private connectUsbAdapter(adapter: string, fullname?: string | null) {
+    const { [adapter]: _, ...held } = this.mockEthernet.held_usb_adapters
+    const port = 'usb_eth2'
+    this.mockEthernet = {
+      ...this.mockEthernet,
+      ports: {
+        ...this.mockEthernet.ports,
+        [port]: {
+          profile: this.mockProfiles.find(p => p.fullname === fullname) ?? null,
+          trunk: false,
+        },
+      },
+      usb_ports: {
+        ...this.mockEthernet.usb_ports,
+        [port]: { present: true, active: true },
+      },
+      held_usb_adapters: held,
+    }
+    return port
+  }
+
+  /** Connects the adapters whose possible ports are all in Admin. */
+  private releaseUsbAdapters() {
+    const { ports, held_usb_adapters } = this.mockEthernet
+    const inAdmin = (port: string) =>
+      (ports[port]?.profile?.interface ?? 'lan') === 'lan'
+    Object.entries(held_usb_adapters)
+      .filter(([, held]) => held.possible_ports.every(inAdmin))
+      .forEach(([adapter]) => this.connectUsbAdapter(adapter, 'Admin'))
   }
 
   async ethernetSet(params: EthernetSetConfig): Promise<EthernetSetResult> {
@@ -2436,6 +2504,7 @@ export class MockApiService extends ApiService {
         ]),
       ),
       usb_ports: this.mockEthernet.usb_ports,
+      held_usb_adapters: this.mockEthernet.held_usb_adapters,
     }
     const changedPorts = Object.keys(params.ports).join(', ')
     this.logActivity(
@@ -2443,6 +2512,7 @@ export class MockApiService extends ApiService {
       'updated',
       `Updated ethernet ports (${changedPorts})`,
     )
+    this.releaseUsbAdapters()
     return { leaving_profile: [] }
   }
 

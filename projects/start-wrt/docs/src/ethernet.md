@@ -39,6 +39,31 @@ The profile belongs to the router's USB port, not to the adapter:
 
 To remove a USB port from the list, unplug its adapter and click the trash icon in its row. The icon is greyed out while an adapter is plugged in. The network restarts briefly. The port appears again, in the Admin profile, the next time an adapter is plugged into it.
 
+### When an Adapter Needs a Profile
+
+On PCs and some ARM servers, the router can't always tell which USB port an adapter is plugged into. If the ports it may be plugged into have different profiles, the router keeps the adapter off the network, and devices connected through it get no address, until you choose a profile. A port that isn't in the list yet counts as Admin, the profile it would start in. A banner at the top of every page says so, and [Activity](settings.md#activity) records it.
+
+1. Navigate to `Points of Entry > Ethernet`. The adapter is at the top of the port list, marked "Needs a profile", with the USB ports it may be plugged into.
+
+1. Select its Security Profile from the dropdown and confirm.
+
+The adapter connects within a few seconds, as a new USB port, and the router keeps that profile for the USB port it is plugged into. If the list already had an entry for that port, the new one replaces it, and the network restarts briefly. Until the router recognizes that port, it may ask once more if you replace a USB 3 adapter in it with a USB 2 one, or the reverse.
+
+If the new port still shows "Not connected" after a few seconds, unplug the adapter and plug it back in. A device plugged into the adapter may take a little while to come online. If it stays offline after a minute, unplug its network cable and plug it back in.
+
+If the router recognizes the USB port before you choose, the adapter joins that port, or a new one in the Admin profile if the port was never used. The banner then goes away by itself, as it does when you unplug the adapter. It also goes away if you assign Admin to every port the adapter may be plugged into: the adapter then joins Admin. Unplugging the adapter and plugging it back into the same port does not help the router recognize it. A USB port the adapter may be plugged into can't be removed from the list until you choose.
+
+If all those ports are in the Admin profile, the router doesn't ask. The adapter may then join as a new USB port, so the list can show the same USB port twice. The two entries become one when you next plug an adapter into that port, or restart the router with one plugged in, and the router recognizes the port. If you give the two entries different profiles before then, the router may ask for a profile the next time you plug an adapter in.
+
+If the adapter is your only connection to the router, connect through another Ethernet port or Wi-Fi to choose its profile. Without either, log in as root with a keyboard and screen connected to the router, find the adapter's name under `held_usb_adapters`, and assign its profile, here Admin for `eth2`:
+
+```
+startwrt-cli ethernet get
+echo '{"adapter":"eth2","profile":{"fullname":"Admin"}}' | startwrt-cli ethernet assign-usb-adapter
+```
+
+### Supported Adapters
+
 Adapters with Realtek (RTL8152, RTL8153, RTL8156) or ASIX (AX88179, AX88772) chips work, as do adapters that use the standard USB Ethernet classes (CDC ECM, CDC NCM, RNDIS). The router's USB-C port supplies its power and does not take an adapter. An adapter with a USB-C plug needs a USB-C to USB-A adapter. The WAN port and a managed switch's port must be Ethernet ports.
 
 ## Changing the WAN Port

@@ -91,6 +91,9 @@ pub struct EthernetInfo {
     pub ethernet: Ethernet,
     /// The USB ports among `ports`.
     pub usb_ports: BTreeMap<String, crate::usb_ports::UsbPortStatus>,
+    /// USB adapters without a port or a network until `ethernet.assign-usb-adapter` picks
+    /// their profile, by network device.
+    pub held_usb_adapters: BTreeMap<String, crate::usb_ports::HeldUsbAdapter>,
 }
 rpc_toolkit::reflect_ts!(EthernetInfo);
 
@@ -100,6 +103,14 @@ pub struct RemoveUsbPortRequest {
     pub port: String,
 }
 rpc_toolkit::reflect_ts!(RemoveUsbPortRequest);
+
+#[derive(Debug, Clone, Serialize, Deserialize, visit_rs::VisitFields)]
+pub struct AssignUsbAdapterRequest {
+    /// The adapter's network device among `held_usb_adapters`.
+    pub adapter: String,
+    pub profile: ProfileIdOpt,
+}
+rpc_toolkit::reflect_ts!(AssignUsbAdapterRequest);
 
 /// `ethernet.set` request: the desired port layout. With `preview`, nothing is
 /// applied and the result lists the devices that keep settings for the profile
@@ -165,15 +176,21 @@ pub fn ethernet<C: CtrlContext + Clone>() -> ParentHandler<C> {
             "remove-usb-port",
             from_fn_async_local(remove_usb_port::<C>).no_display(),
         )
+        .subcommand(
+            "assign-usb-adapter",
+            from_fn_async_local(assign_usb_adapter::<C>).no_display(),
+        )
 }
 
 #[instrument(skip_all)]
 pub async fn info<C: CtrlContext>(ctx: C) -> Result<EthernetInfo, Error> {
     let arena = Arena::new();
     let cfgs = parse_all(ctx.uci_root(), &arena, &["network", "startwrt", "firewall"]).await?;
+    let sys = crate::usb_ports::Sys::host();
     Ok(EthernetInfo {
         ethernet: get_config(ctx, &cfgs)?,
-        usb_ports: crate::usb_ports::statuses(&crate::usb_ports::Sys::host(), &cfgs)?,
+        usb_ports: crate::usb_ports::statuses(&sys, &cfgs)?,
+        held_usb_adapters: crate::usb_ports::held(&sys, &cfgs)?,
     })
 }
 
@@ -190,22 +207,13 @@ pub async fn remove_usb_port<C: CtrlContext>(
     )
     .await;
     match &result {
-        Ok(()) => {
-            crate::activity::log(
-                "ethernet",
-                "usb-port-removed",
-                true,
-                &format!("Removed {}", req.port),
-                None,
-            );
-            if ctx.effectful() {
-                // netifd would give a later port of the same name this one's VLAN.
-                // A dropped request leaves the reload running.
-                if let Err(e) = tokio::spawn(reload_bridge_ports()).await {
-                    tracing::warn!("Network reload after removing {} failed: {e}", req.port);
-                }
-            }
-        }
+        Ok(()) => crate::activity::log(
+            "ethernet",
+            "usb-port-removed",
+            true,
+            &format!("Removed {}", req.port),
+            None,
+        ),
         Err(e) => crate::activity::log(
             "ethernet",
             "usb-port-removed",
@@ -215,6 +223,37 @@ pub async fn remove_usb_port<C: CtrlContext>(
         ),
     }
     result
+}
+
+#[instrument(skip_all)]
+pub async fn assign_usb_adapter<C: CtrlContext>(
+    ctx: C,
+    DeserializeStdin(req): DeserializeStdin<AssignUsbAdapterRequest>,
+) -> Result<(), Error> {
+    let AssignUsbAdapterRequest { adapter, profile } = req;
+    let sys = crate::usb_ports::Sys::host();
+    match crate::usb_ports::assign(ctx, &sys, &adapter, &profile).await {
+        Ok((port, profile)) => {
+            crate::activity::log(
+                "ethernet",
+                "usb-adapter-assigned",
+                true,
+                &format!("Saved the {profile} profile for USB adapter {adapter}, as {port}"),
+                None,
+            );
+            Ok(())
+        }
+        Err(e) => {
+            crate::activity::log(
+                "ethernet",
+                "usb-adapter-assigned",
+                false,
+                &format!("Failed to save a profile for USB adapter {adapter}"),
+                Some(&e.to_string()),
+            );
+            Err(e)
+        }
+    }
 }
 
 #[instrument(skip_all)]
@@ -497,8 +536,8 @@ pub async fn set<C: CtrlContext>(
     }
 }
 
-/// Applies rewritten LAN bridge ports and VLANs.
-async fn reload_bridge_ports() {
+/// Applies rewritten LAN bridge ports and VLANs. Returns whether netifd reloaded.
+pub(crate) async fn reload_bridge_ports() -> bool {
     // `network reload` is sufficient and correct: netifd
     // reprograms an existing bridge member's VLAN/PVID live
     // via RTM_SETLINK/RTM_DELLINK netlink (no teardown, no
@@ -529,9 +568,10 @@ async fn reload_bridge_ports() {
     // it can't re-trigger the lockout above; WiFi clients
     // just briefly reassociate.  Run sequentially so it
     // doesn't race the network reload.
-    let _ =
+    let reloaded =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/network").arg("reload"))
-            .await;
+            .await
+            .is_ok_and(|status| status.success());
     let _ =
         crate::run_quiet_async(tokio::process::Command::new("/etc/init.d/firewall").arg("reload"))
             .await;
@@ -539,6 +579,7 @@ async fn reload_bridge_ports() {
     {
         tracing::warn!("WiFi restart failed: {e}");
     }
+    reloaded
 }
 
 /// Bounce (link down/up) any ports whose VLAN assignment changed, so that
@@ -656,6 +697,10 @@ fn set_config(
     }
     let current_vlans = port_vlans(cfgs)?;
     let mut layout = ethernet.ports.clone();
+    // A layout read before a USB port was removed still has it.
+    layout.retain(|name, _| {
+        !name.starts_with(crate::usb_ports::PORT_PREFIX) || bridge.ports.contains(name)
+    });
     // A layout read before a USB port appeared omits it.
     for name in bridge.ports.iter().filter(|p| usb_ports.contains_key(*p)) {
         layout.entry(name.clone()).or_insert_with(|| Port {
@@ -2538,6 +2583,44 @@ config interface 'guest'
                 .map(|p| p.interface.as_str()),
             Some("lan")
         );
+    }
+
+    #[tokio::test]
+    async fn set_leaves_out_a_usb_port_removed_since_the_request_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        setup_usb(dir.path());
+        let ctx = TestContext(dir.path().to_path_buf());
+        let stale = get(ctx.clone()).await.unwrap();
+        assert!(stale.ports.contains_key("usb_eth0"));
+        let sys = crate::usb_ports::Sys::at(dir.path().join("sys"));
+        crate::usb_ports::remove(&sys, dir.path(), "usb_eth0", false)
+            .await
+            .unwrap();
+
+        set(
+            ctx.clone(),
+            DeserializeStdin(Ethernet {
+                wan_ipv6: false,
+                wan_port: None,
+                ports: stale
+                    .ports
+                    .into_iter()
+                    .map(|(name, port)| {
+                        let port = Port {
+                            profile: port.profile.map(Into::into),
+                            trunk: port.trunk,
+                        };
+                        (name, port)
+                    })
+                    .collect(),
+            }),
+        )
+        .await
+        .unwrap();
+        let after = get(ctx).await.unwrap();
+        assert_eq!(after.ports.keys().collect::<Vec<_>>(), ["eth0", "eth1"]);
+        let network = std::fs::read_to_string(dir.path().join("network")).unwrap();
+        assert!(!network.contains("usb_eth0"), "{network}");
     }
 
     #[tokio::test]

@@ -188,6 +188,12 @@ Changing a profile's subnet or the Network Block is blocked while affected devic
 
 Some ISPs only give an address to the device they already know, which they identify by its MAC address. In [WAN Settings](wan.md#mac-address), set **MAC Address** to **Custom** and enter the MAC address of your old router's Internet port. Take it from the old router's admin page, not its label, which usually shows a different port's address. Then disconnect the old router.
 
+### Why does my USB Ethernet adapter have no network?
+
+If a banner in the web interface says that a USB Ethernet adapter has no network until you choose its Security Profile, the router can't tell which USB port the adapter is plugged into. Select its profile on the `Points of Entry > Ethernet` page. See [When an Adapter Needs a Profile](ethernet.md#when-an-adapter-needs-a-profile).
+
+If there is no banner and the adapter's USB port is missing from that page or stays marked "Not connected", check the network cable, and that the adapter is [supported](ethernet.md#supported-adapters).
+
 ### Why is the router unresponsive with its green light on but not blinking?
 
 The red light shows that the router has power. The green light comes on with it and, within a minute, starts blinking in a heartbeat rhythm, which shows that the router's Linux kernel is running. StartWRT starts after that, and the router is ready once the web interface loads. If the green light is still on without blinking after a minute, the router never got past early startup: there is no Wi-Fi, devices connected by Ethernet get no address, and `router.lan` does not load. The Ethernet port lights can stay on regardless: they show a cable link, not that StartWRT is running.

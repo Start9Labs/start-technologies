@@ -43,7 +43,10 @@ const TRUNK = ''
       </tr>
     </thead>
     <tbody>
-      @for (item of ethernetTable() | tuiTableSort; track $index) {
+      @for (
+        item of service.heldAdapters().concat(ethernetTable() | tuiTableSort);
+        track item.name
+      ) {
         <tr>
           <td tuiTd>
             {{ item.name }}
@@ -54,6 +57,12 @@ const TRUNK = ''
               <span tuiBadge size="s" appearance="neutral">
                 {{ 'Not connected' | i18n }}
               </span>
+            }
+            @if (item.held; as held) {
+              <span tuiBadge size="s" appearance="warning">
+                {{ 'Needs a profile' | i18n }}
+              </span>
+              <div class="g-secondary">{{ held }}</div>
             }
           </td>
           <td tuiTd>
@@ -78,7 +87,7 @@ const TRUNK = ''
                       {{ profile.fullname }}
                     </button>
                   }
-                  @if (!item.usb) {
+                  @if (!item.usb && !item.held) {
                     <hr />
                     <button tuiOption iconStart="@tui.network" [value]="TRUNK">
                       {{ 'Delegate' | i18n }}
@@ -115,11 +124,14 @@ const TRUNK = ''
                 size="xs"
                 appearance="icon"
                 iconStart="@tui.trash"
-                [disabled]="usb.present"
+                [disabled]="usb.present || item.mayHoldAdapter"
                 [tuiHint]="
                   usb.present
                     ? ('Unplug the adapter to remove this port' | i18n)
-                    : null
+                    : item.mayHoldAdapter
+                      ? ('Choose a profile for the waiting USB adapter first'
+                        | i18n)
+                      : null
                 "
                 (click)="onRemove(item)"
               >
@@ -141,8 +153,12 @@ const TRUNK = ''
   `,
   styles: `
     :host {
-      [tuiLink]::after {
-        vertical-align: text-bottom;
+      [tuiLink] {
+        text-align: start;
+
+        &::after {
+          vertical-align: text-bottom;
+        }
       }
 
       [tuiBadge] {
@@ -221,6 +237,11 @@ export class EthernetTable {
   ) {
     if (value === null || value === current) return
 
+    if (item.held) {
+      await this.onAssign(item, value, model)
+      return
+    }
+
     const trunk = value === TRUNK
 
     const profile = trunk
@@ -267,6 +288,37 @@ export class EthernetTable {
       model.reset(current)
     } else if ((await this.service.save(items)) && trunk) {
       this.onVlans(item)
+    }
+  }
+
+  private async onAssign(
+    { name }: EthernetPortView,
+    fullname: string,
+    model: NgModel,
+  ) {
+    const profile = this.service.profiles().find(p => p.fullname === fullname)
+    const confirmed = await firstValueFrom(
+      this.dialogs.open<boolean>(TUI_CONFIRM, {
+        label: this.i18n.transform('Connect this USB adapter?'),
+        data: {
+          content: fill(
+            this.i18n.transform(
+              'Devices on {port} will join the {profile} profile. The router saves this choice for the USB port the adapter is plugged into.',
+            ),
+            { port: name, profile: fullname },
+          ),
+          yes: this.i18n.transform('Connect'),
+          no: this.i18n.transform('Cancel'),
+        },
+      }),
+    ).catch(() => false)
+
+    if (
+      !profile ||
+      !confirmed ||
+      !(await this.service.assignUsbAdapter(name, profile))
+    ) {
+      model.reset(null)
     }
   }
 }

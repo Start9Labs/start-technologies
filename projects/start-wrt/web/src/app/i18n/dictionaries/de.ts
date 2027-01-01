@@ -628,4 +628,13 @@ export default {
   678: 'Beim Bestätigen ändert sich die LAN-Adresse, daher bricht diese Verbindung ab. Verbinden Sie sich danach erneut mit dem Netzwerk und öffnen Sie die unten stehende Adresse.',
   679: 'Der Router hat die Änderungen nicht vollständig angewendet. Prüfen Sie sie erneut und bestätigen Sie dann.',
   680: 'Kein WLAN-Funkmodul erkannt',
+  681: 'Ein USB-Ethernet-Adapter hat kein Netzwerk, bis Sie sein Sicherheitsprofil auswählen.',
+  682: 'Profil auswählen',
+  683: 'Profil erforderlich',
+  684: 'Steckt möglicherweise in {ports}',
+  685: 'Wählen Sie zuerst ein Profil für den wartenden USB-Adapter',
+  686: 'Diesen USB-Adapter verbinden?',
+  687: 'Geräte an {port} werden dem Profil {profile} zugeordnet. Der Router speichert diese Auswahl für den USB-Port, in dem der Adapter steckt.',
+  688: 'Verbinden',
+  689: 'Profil gespeichert. Der USB-Adapter verbindet sich in wenigen Sekunden.',
 } satisfies i18n

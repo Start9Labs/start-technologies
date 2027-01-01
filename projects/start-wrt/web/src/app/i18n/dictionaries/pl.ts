@@ -628,4 +628,13 @@ export default {
   678: 'Potwierdzenie zmienia adres LAN, więc to połączenie zostanie przerwane. Potem połącz się ponownie z siecią i otwórz poniższy adres.',
   679: 'Router nie dokończył wprowadzania zmian. Sprawdź je ponownie, a następnie potwierdź.',
   680: 'Nie wykryto radia Wi-Fi',
+  681: 'Adapter USB–Ethernet nie ma dostępu do sieci, dopóki nie wybierzesz jego profilu bezpieczeństwa.',
+  682: 'Wybierz profil',
+  683: 'Wymaga profilu',
+  684: 'Być może podłączony do {ports}',
+  685: 'Najpierw wybierz profil dla oczekującego adaptera USB',
+  686: 'Połączyć ten adapter USB?',
+  687: 'Urządzenia na {port} dołączą do profilu {profile}. Router zapisuje ten wybór dla portu USB, do którego podłączony jest adapter.',
+  688: 'Połącz',
+  689: 'Profil zapisany. Adapter USB połączy się w ciągu kilku sekund.',
 } satisfies i18n

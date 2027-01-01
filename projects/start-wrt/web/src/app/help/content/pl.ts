@@ -67,6 +67,8 @@ Fizyczny port: port Ethernet (np. eth0, eth1) lub port USB z adapterem USB–Eth
 
 **Nie połączono** oznacza port USB bez podłączonego adaptera. Usuń go przyciskiem kosza; pojawi się ponownie, w profilu Admin, gdy następnym razem zostanie do niego podłączony adapter.
 
+**Wymaga profilu** oznacza adapter USB, który może być podłączony do portu USB z profilem innym niż Admin, gdy router nie potrafi tego ustalić. Nie ma dostępu do sieci, dopóki nie wybierzesz jego profilu bezpieczeństwa. Router zachowuje potem ten profil dla portu USB.
+
 ### Profil bezpieczeństwa
 
 Profil bezpieczeństwa, do którego dołączają urządzenia podłączone do portu. Jego zmiana na chwilę rozłącza port, a większość podłączonych urządzeń łączy się ponownie w nowym profilu w ciągu kilku sekund. **Zarządzaj profilami** otwiera stronę profili, aby je dodać lub edytować.

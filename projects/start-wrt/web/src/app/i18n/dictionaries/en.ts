@@ -633,4 +633,13 @@ export const ENGLISH: Record<string, number> = {
   'Confirming changes the LAN address, so this connection will drop. Afterwards, reconnect to the network and open the address below.': 678,
   'The router did not finish applying the changes. Review them again, then confirm.': 679,
   'No Wi-Fi radio detected': 680,
+  'A USB Ethernet adapter has no network until you choose its Security Profile.': 681,
+  'Choose a profile': 682,
+  'Needs a profile': 683,
+  'May be plugged into {ports}': 684,
+  'Choose a profile for the waiting USB adapter first': 685,
+  'Connect this USB adapter?': 686,
+  'Devices on {port} will join the {profile} profile. The router saves this choice for the USB port the adapter is plugged into.': 687,
+  'Connect': 688,
+  'Profile saved. The USB adapter connects within a few seconds.': 689,
 }
