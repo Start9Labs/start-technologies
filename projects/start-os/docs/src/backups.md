@@ -17,6 +17,8 @@ Back up your server's services and shared volumes to a backup target, review pas
 
 1. Select [shared volumes](shared-volumes.md) independently of services. A service backup excludes its attached volume contents; an unavailable volume source fails that volume's item without preventing unrelated service backups.
 
+1. Restarting or shutting down mid-backup can corrupt the backup being written, so StartOS asks first. This applies whether the backup includes services, shared volumes, or both. Choosing `Restart` or `Shutdown` while a backup is running offers to wait for the backup to finish or proceed immediately. The prompt stays open until you choose or dismiss it. Pressing the server's physical power button during a backup waits without asking when StartOS can intercept the key; otherwise the button powers off through the operating system. When an action is waiting for a backup, a bar along the bottom of the screen shows the pending action and lets you cancel it. Once a restart or shutdown is under way, StartOS refuses to start a new backup.
+
 1. Each backup updates the current state on its target. A repeat volume backup copies only new and changed files and removes files deleted from the volume. If it fails partway, the backup on that target can hold a mix of old and new files until a later backup succeeds. Keep backups on multiple targets for protection against a failed backup or loss of a drive or network share.
 
    StartOS treats a file as unchanged when its size and modification time (to the nanosecond) match the backup, so it can miss a same-size edit that preserves the modification time. If the source splits a hard link, the restored paths may still be linked.
