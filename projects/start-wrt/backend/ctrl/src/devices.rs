@@ -238,10 +238,30 @@ impl ArpEntry {
         (!self.ip.contains(':')).then_some(self.ip.as_str())
     }
 
-    fn has_usable_nud_state(&self) -> bool {
+    pub(crate) fn has_usable_nud_state(&self) -> bool {
         matches!(
             self.state.as_str(),
             "REACHABLE" | "STALE" | "DELAY" | "PROBE"
+        )
+    }
+
+    pub(crate) fn placement_key(
+        &self,
+        live_ipv4s: &HashSet<String>,
+        learned_on: Option<&str>,
+    ) -> (bool, u8, bool) {
+        let ipv4 = self.ipv4();
+        let reachability = match self.state.as_str() {
+            "REACHABLE" => 0,
+            _ if ipv4.is_some_and(|ip| live_ipv4s.contains(ip)) => 1,
+            "DELAY" | "PROBE" if ipv4.is_some() => 2,
+            "DELAY" | "PROBE" | "STALE" => 3,
+            _ => 4,
+        };
+        (
+            ipv4.is_none(),
+            reachability,
+            learned_on.is_some_and(|bridge| self.interface != bridge),
         )
     }
 }
@@ -1363,21 +1383,9 @@ pub(crate) fn placement_entry<'a>(
     live_ipv4s: &std::collections::HashSet<String>,
     learned_on: Option<&str>,
 ) -> Option<&'a ArpEntry> {
-    entries.into_iter().min_by_key(|e| {
-        let ipv4 = e.ipv4();
-        let reachability = match e.state.as_str() {
-            "REACHABLE" => 0,
-            _ if ipv4.is_some_and(|ip| live_ipv4s.contains(ip)) => 1,
-            "DELAY" | "PROBE" if ipv4.is_some() => 2,
-            "DELAY" | "PROBE" | "STALE" => 3,
-            _ => 4,
-        };
-        (
-            ipv4.is_none(),
-            reachability,
-            learned_on.is_some_and(|bridge| e.interface != bridge),
-        )
-    })
+    entries
+        .into_iter()
+        .min_by_key(|e| e.placement_key(live_ipv4s, learned_on))
 }
 
 /// The bridge the device was last seen on: that of the VLAN the FDB learned
