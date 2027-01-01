@@ -28,28 +28,43 @@ export class ActionService {
   private readonly loader = inject(TuiNotificationMiddleService)
   private readonly formDialog = inject(FormDialogService)
 
-  async present(data: PackageActionData) {
+  present(data: PackageActionData) {
     const { pkgInfo, actionInfo } = data
 
     if (actionInfo.metadata.hasInput) {
-      this.formDialog.open<PackageActionData>(ActionInputModal, {
-        label: actionInfo.metadata.name as i18nKey,
+      this.openInput(data)
+    } else if (actionInfo.metadata.warning) {
+      this.confirm(data)
+    } else {
+      this.execute(pkgInfo.id, null, actionInfo.id)
+    }
+  }
+
+  /** Always opens a dialog showing the action's description before it runs. */
+  presentTask(data: PackageActionData) {
+    if (data.actionInfo.metadata.hasInput) {
+      this.openInput(data)
+    } else {
+      this.confirm(data)
+    }
+  }
+
+  private openInput(data: PackageActionData) {
+    this.formDialog.open<PackageActionData>(ActionInputModal, {
+      label: data.actionInfo.metadata.name as i18nKey,
+      data,
+    })
+  }
+
+  private confirm(data: PackageActionData) {
+    this.dialog
+      .openComponent<boolean>(ACTION_CONFIRM_MODAL, {
+        label: data.actionInfo.metadata.name as i18nKey,
+        size: 's',
         data,
       })
-    } else {
-      if (actionInfo.metadata.warning) {
-        this.dialog
-          .openComponent<boolean>(ACTION_CONFIRM_MODAL, {
-            label: actionInfo.metadata.name as i18nKey,
-            size: 's',
-            data,
-          })
-          .pipe(filter(Boolean))
-          .subscribe(() => this.execute(pkgInfo.id, null, actionInfo.id))
-      } else {
-        this.execute(pkgInfo.id, null, actionInfo.id)
-      }
-    }
+      .pipe(filter(Boolean))
+      .subscribe(() => this.execute(data.pkgInfo.id, null, data.actionInfo.id))
   }
 
   async execute(

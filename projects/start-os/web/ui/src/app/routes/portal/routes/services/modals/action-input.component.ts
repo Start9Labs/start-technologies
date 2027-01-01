@@ -78,6 +78,13 @@ export type PackageActionData = {
         </p>
       }
     } @else if (res(); as res) {
+      @if (description) {
+        <div
+          class="g-markdown description"
+          safeLinks
+          [innerHTML]="description | markdown | dompurify"
+        ></div>
+      }
       @if (warning) {
         <div tuiNotification appearance="warning">
           <div
@@ -123,6 +130,10 @@ export type PackageActionData = {
         margin: 0;
       }
     }
+
+    .description {
+      margin-bottom: 1rem;
+    }
   `,
   imports: [
     MarkdownPipe,
@@ -150,6 +161,7 @@ export class ActionInputModal {
   private readonly abort = new AbortController()
 
   readonly actionId = this.context.data.actionInfo.id
+  readonly description = this.context.data.actionInfo.metadata.description
   readonly warning = this.context.data.actionInfo.metadata.warning
   readonly pkgInfo = this.context.data.pkgInfo
   readonly prefill = this.context.data.prefill
