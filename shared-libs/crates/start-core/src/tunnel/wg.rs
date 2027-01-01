@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io::Cursor;
 use std::net::{Ipv4Addr, SocketAddr};
 
 use imbl_value::InternedString;
@@ -11,10 +12,12 @@ use crate::net::gateway::WIREGUARD_DEFAULT_MTU;
 use crate::prelude::*;
 use crate::tunnel::wg6;
 use crate::util::Invoke;
-use crate::util::io::write_file_private_atomic;
+use crate::util::io::{maybe_read_file_to_string, write_file_private_atomic};
 use crate::util::serde::Base64;
 
 pub const WIREGUARD_INTERFACE_NAME: &str = "wg-start-tunnel";
+const WIREGUARD_CONFIG_PATH: &str =
+    const_format::formatcp!("/etc/wireguard/{WIREGUARD_INTERFACE_NAME}.conf");
 
 /// The WireGuard interface's current kernel ifindex, or `0` if it isn't up.
 pub fn current_ifindex() -> u32 {
@@ -47,7 +50,37 @@ impl WgServer {
     pub fn server_config<'a>(&'a self) -> ServerConfig<'a> {
         ServerConfig(self)
     }
+
+    /// Updates the peers of a running interface; peers left unchanged stay connected.
+    /// Falls back to [`Self::restart`] when the interface itself must change.
     pub async fn sync(&self) -> Result<(), Error> {
+        let config = self.server_config().to_string();
+        let applied = maybe_read_file_to_string(WIREGUARD_CONFIG_PATH)
+            .await?
+            .unwrap_or_default();
+        if current_ifindex() == 0 || interface_section(&applied) != interface_section(&config) {
+            return self.restart().await;
+        }
+        write_file_private_atomic(WIREGUARD_CONFIG_PATH, config.as_bytes()).await?;
+        let mut stripped = Cursor::new(
+            Command::new("wg-quick")
+                .arg("strip")
+                .arg(WIREGUARD_INTERFACE_NAME)
+                .invoke(ErrorKind::Network)
+                .await?,
+        );
+        Command::new("wg")
+            .arg("syncconf")
+            .arg(WIREGUARD_INTERFACE_NAME)
+            .arg("/dev/stdin")
+            .input(Some(&mut stripped))
+            .invoke(ErrorKind::Network)
+            .await?;
+        Ok(())
+    }
+
+    /// Recreates the interface, disconnecting every peer until it handshakes again.
+    pub async fn restart(&self) -> Result<(), Error> {
         Command::new("wg-quick")
             .arg("down")
             .arg(WIREGUARD_INTERFACE_NAME)
@@ -63,7 +96,7 @@ impl WgServer {
                 }
             })?;
         write_file_private_atomic(
-            const_format::formatcp!("/etc/wireguard/{WIREGUARD_INTERFACE_NAME}.conf"),
+            WIREGUARD_CONFIG_PATH,
             self.server_config().to_string().as_bytes(),
         )
         .await?;
@@ -397,6 +430,34 @@ mod tests {
     }
 
     #[test]
+    fn device_changes_leave_the_interface_section_alone() {
+        let rendered = |server: &WgServer| server.server_config().to_string();
+        let subnet: Ipv4Net = "10.59.0.1/24".parse().unwrap();
+        let mut server = WgServer::default();
+        server
+            .subnets
+            .0
+            .insert(subnet, WgSubnetConfig::new("main".into()));
+        let without_devices = rendered(&server);
+
+        let clients = &mut server.subnets.0.get_mut(&subnet).unwrap().clients.0;
+        clients.insert("10.59.0.2".parse().unwrap(), client());
+        let with_device = rendered(&server);
+        assert_ne!(with_device, without_devices);
+        assert_eq!(
+            interface_section(&with_device),
+            interface_section(&without_devices)
+        );
+
+        server.subnets.0.get_mut(&subnet).unwrap().ipv6 =
+            Some("2001:db8:abcd::/64".parse().unwrap());
+        assert_ne!(
+            interface_section(&rendered(&server)),
+            interface_section(&with_device)
+        );
+    }
+
+    #[test]
     fn client_config_without_ipv6_is_v4_only() {
         // Subnets carry the server's `.1` host in the key; `addr()` is the DNS.
         let cfg = client()
@@ -467,6 +528,10 @@ mod tests {
         assert!(rendered.contains("MTU = 1280"));
         assert!(rendered.contains("AllowedIPs = 10.59.0.2/32, 2001:db8:abcd::a3b:2/128"));
     }
+}
+
+fn interface_section(config: &str) -> &str {
+    config.split("[Peer]").next().unwrap_or_default().trim_end()
 }
 
 pub struct ServerConfig<'a>(&'a WgServer);

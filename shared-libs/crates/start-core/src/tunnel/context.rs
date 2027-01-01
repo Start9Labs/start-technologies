@@ -78,9 +78,47 @@ impl TunnelConfig {
     }
 }
 
+/// The client host routes in `ip -6 route show` output that `clients` no longer covers.
+fn stale_client_routes(routes: &str, clients: &BTreeSet<Ipv6Addr>) -> Vec<Ipv6Addr> {
+    routes
+        .lines()
+        .filter_map(|line| line.split_whitespace().next()?.parse::<Ipv6Addr>().ok())
+        .filter(|addr| !clients.contains(addr))
+        .collect()
+}
+
+/// Removes the [`client_route`]s of departed clients, leaving the others in place.
+async fn remove_stale_client_routes(clients: &BTreeSet<Ipv6Addr>) {
+    let Some(routes) = Command::new("ip")
+        .arg("-6")
+        .arg("route")
+        .arg("show")
+        .arg("dev")
+        .arg(WIREGUARD_INTERFACE_NAME)
+        .arg("proto")
+        .arg("boot")
+        .invoke(ErrorKind::Network)
+        .await
+        .log_err()
+    else {
+        return;
+    };
+    for addr in stale_client_routes(&String::from_utf8_lossy(&routes), clients) {
+        Command::new("ip")
+            .arg("-6")
+            .arg("route")
+            .arg("del")
+            .arg(format!("{addr}/128"))
+            .arg("dev")
+            .arg(WIREGUARD_INTERFACE_NAME)
+            .invoke(ErrorKind::Network)
+            .await
+            .log_err();
+    }
+}
+
 /// Install a client's /128 host route over the wg interface. Best-effort like
-/// [`neigh_proxy`]. `replace`-ing every client is a full reconcile — the
-/// `wg-quick` bounce preceding every resync cleared the interface's routes.
+/// [`neigh_proxy`].
 async fn client_route(addr: Ipv6Addr) {
     Command::new("ip")
         .arg("-6")
@@ -339,7 +377,7 @@ impl TunnelContext {
         let dns_proxy = DnsProxyController::new(db.clone());
         let peek = db.peek().await;
         let wg = peek.as_wg().de()?;
-        wg.sync().await?;
+        wg.restart().await?;
         dns_proxy.sync(&wg).await?;
 
         let sni = crate::tunnel::forward::sni::SniDemux::new();
@@ -549,12 +587,14 @@ impl TunnelContext {
         self.dns_proxy.sync_injection().await?;
         server.sync().await?;
         let ifindex = current_ifindex();
-        self.forward_ifindex.send_if_modified(|cur| {
+        let recreated = self.forward_ifindex.send_if_modified(|cur| {
             let changed = *cur != ifindex;
             *cur = ifindex;
             changed
         });
-        self.dns_proxy.sync(server).await?;
+        if recreated {
+            self.dns_proxy.sync(server).await?;
+        }
         self.resync_egress().await?;
         self.resync_subnet_forward().await?;
         self.resync_v6().await
@@ -600,6 +640,7 @@ impl TunnelContext {
                 }
                 v
             });
+            let mut clients = BTreeSet::new();
             // For each subnet with a prefix: route every client's /128 over wg,
             // and proxy-NDP those inside a WAN interface's on-link prefix (the
             // delivery path for an on-link prefix; a routed one needs no ND).
@@ -610,11 +651,13 @@ impl TunnelContext {
                 for (client_v4, _) in &cfg.clients.0 {
                     let addr = crate::tunnel::wg6::host_v6(prefix, *client_v4);
                     client_route(addr).await;
+                    clients.insert(addr);
                     if let Some((iface, _)) = onlink.iter().find(|(_, n)| n.contains(&addr)) {
                         desired.insert(addr, iface.clone());
                     }
                 }
             }
+            remove_stale_client_routes(&clients).await;
         }
         let current = self.v6_proxy.peek(|m| m.clone());
         for (addr, iface) in &current {
@@ -1060,6 +1103,18 @@ mod tests {
 
     use super::*;
     use crate::tunnel::wg::{WgClientKind, WgConfig, WgSubnetClients, WgSubnetConfig};
+
+    #[test]
+    fn stale_client_routes_spare_current_clients_and_the_subnet() {
+        let routes = "2001:db8:abcd::a3b:2 metric 1024 pref medium\n\
+            2001:db8:abcd::a3b:3 metric 1024 pref medium\n\
+            2001:db8:abcd::/64 metric 256 pref medium\n";
+        let current = BTreeSet::from(["2001:db8:abcd::a3b:2".parse().unwrap()]);
+        assert_eq!(
+            stale_client_routes(routes, &current),
+            ["2001:db8:abcd::a3b:3".parse::<Ipv6Addr>().unwrap()]
+        );
+    }
 
     #[test]
     fn subnet_forward_rules_admit_only_flows_within_a_subnet() {
