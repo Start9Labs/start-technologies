@@ -424,10 +424,12 @@ sessionTimeout: Value.text({
 }),
 ```
 
-Two details worth knowing:
+Four details worth knowing:
 
 - **A pattern is anchored.** `[a-z]+` matches the whole value, not a substring — write it as though `^` and `$` were there, because they are added if you leave them off.
 - **Text-like fields require a non-empty string.** `Value.text`, `Value.textarea`, `Value.color` and `Value.datetime` reject `''`, including their dynamic variants. With `required: false`, submit `null` for an empty field; with `required: true`, missing values and `null` are rejected too. Each item in `List.text` or `List.dynamicText` must be a non-empty string.
+- **A select accepts only its own options, from any caller.** `Value.select` always requires a choice, so with no options to offer it rejects every submission. `Value.multiselect` with no options accepts only an empty list. At submission, the dynamic variants validate against the options generated when the action input was requested.
+- **A disabled option is accepted only when it is already the field's current value.** The current value is what the prefill function returned, with any `prefill` a task or caller supplied laid over it, or the field's `default` where neither sets one. A field disabled as a whole keeps its current value. A caller can supply a disabled option as `prefill`, so treat `disabled` as guidance and check in the handler anything the action must never accept.
 
 When the user has to accept a consequence before the action runs, add a `Value.acknowledgement`. It renders as a checkbox, starts unticked even when the action prefills its input, and the form does not submit until it is ticked; the validator accepts only `true`, so the rule holds on every other path too. It belongs at the top level of the action's `InputSpec`: building one nested in a `Value.object`, a union variant or a `List.obj` item throws. The form shows acknowledgements after every other field, whatever their position in the spec. A StartOS release older than the one this SDK version targets does not render the checkbox, and the validator rejects the submission.
 

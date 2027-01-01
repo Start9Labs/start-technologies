@@ -1,7 +1,8 @@
 import * as z from '../z'
 import { InitScript } from '../inits'
 import * as T from '../types'
-import { once } from '../util'
+import { deepMerge, once } from '../util'
+import { findDisabledInput, resolveLockedDefaults } from './disabledInput'
 import { InputSpec } from './input/builder'
 import { ExtractInputSpecType } from './input/builder/inputSpec'
 
@@ -82,7 +83,11 @@ class ActionImpl<
   readonly _INPUT: Type = null as any as Type
   private prevInputSpec: Record<
     string,
-    { spec: T.inputSpecTypes.InputSpec; validator: z.ZodType<Type> }
+    {
+      spec: T.inputSpecTypes.InputSpec
+      validator: z.ZodType<Type>
+      current: unknown
+    }
   > = {}
   constructor(
     readonly id: Id,
@@ -120,23 +125,29 @@ class ActionImpl<
     caller?: ActionCaller
   }): Promise<T.ActionInput> {
     const options = { ...rest, caller }
-    let spec = {}
-    if (this.inputSpec) {
-      const inputSpec = await callMaybeFn(this.inputSpec, options)
-      const built = await inputSpec?.build(options)
-      if (built) {
-        this.prevInputSpec[options.effects.eventId!] = built
-        spec = built.spec
+    const inputSpec =
+      this.inputSpec && (await callMaybeFn(this.inputSpec, options))
+    const built = await inputSpec?.build(options)
+    const value =
+      ((await this.getInputFn(options)) as
+        | Record<string, unknown>
+        | null
+        | undefined) || null
+    if (built) {
+      resolveLockedDefaults(built.spec)
+      const current = JSON.parse(JSON.stringify(value ?? {}))
+      this.prevInputSpec[options.effects.eventId!] = {
+        ...built,
+        // Any caller's prefill counts as current: `disabled` is guidance, not access control.
+        current: options.prefill
+          ? deepMerge(current, options.prefill)
+          : current,
       }
     }
     return {
       eventId: options.effects.eventId!,
-      spec,
-      value:
-        ((await this.getInputFn(options)) as
-          | Record<string, unknown>
-          | null
-          | undefined) || null,
+      spec: built?.spec ?? {},
+      value,
     }
   }
   async run(options: {
@@ -155,6 +166,12 @@ class ActionImpl<
       }
       input = await prevInputSpec.validator.parseAsync(options.input)
       spec = prevInputSpec.spec
+      const problem = findDisabledInput(
+        spec,
+        options.input,
+        prevInputSpec.current,
+      )
+      if (problem) throw new Error(problem)
     } else {
       input = options.input as Type
     }

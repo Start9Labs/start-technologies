@@ -28,6 +28,47 @@ export class FormService {
     return this.getFormGroup(spec, [], current)
   }
 
+  /** Leaves out every field that resets to its default. */
+  getResetValue(
+    spec: IST.InputSpec,
+    opening?: Record<string, any>,
+  ): Record<string, any> {
+    return Object.fromEntries(
+      Object.entries(spec).map(([key, field]) => [
+        key,
+        this.getResetEntry(field, opening?.[key]),
+      ]),
+    )
+  }
+
+  private getResetEntry(spec: IST.ValueSpec, opening: any): any {
+    switch (spec.type) {
+      case 'hidden':
+        return opening
+      case 'file':
+      case 'acknowledgement':
+        return undefined
+      case 'object':
+        return this.getResetValue(spec.spec, opening)
+      case 'multiselect': {
+        const { disabled, values } = spec
+        if (!Array.isArray(disabled)) return disabled ? opening : undefined
+        return Object.keys(values).filter(key =>
+          (disabled.includes(key) ? opening : spec.default).includes(key),
+        )
+      }
+      case 'union': {
+        const { selection, value } = opening
+        const variant = spec.variants[selection]
+        return variant && (isLocked(spec) || selection === spec.default)
+          ? { selection, value: this.getResetValue(variant.spec, value) }
+          : undefined
+      }
+      default:
+        return isLocked(spec) ? opening : undefined
+    }
+  }
+
   getUnionSelectSpec(
     spec: IST.ValueSpecUnion,
     selection: string | null,
@@ -162,6 +203,16 @@ export class FormService {
         return this.formBuilder.control(null)
     }
   }
+}
+
+/** Resetting must not choose a disabled default. */
+function isLocked({
+  disabled,
+  default: initial,
+}: Pick<IST.ValueSpecSelect, 'disabled'> & { default: unknown }): boolean {
+  return Array.isArray(disabled)
+    ? disabled.some(key => key === initial)
+    : !!disabled
 }
 
 function stringValidators(

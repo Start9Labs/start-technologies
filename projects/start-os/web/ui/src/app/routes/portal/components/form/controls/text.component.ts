@@ -34,7 +34,7 @@ import { HintPipe } from '../pipes/hint.pipe'
         [(ngModel)]="value"
         (blur)="control.onTouched()"
       />
-      @if (spec.generate) {
+      @if (spec.generate && !spec.disabled && !readOnly) {
         <button
           tuiIconButton
           type="button"
