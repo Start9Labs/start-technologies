@@ -718,6 +718,7 @@ mod tests {
     async fn backup_cifs_mounts_keep_the_requested_cache_policy() {
         let target = BackupTargetFS::Cifs(Cifs {
             hostname: "nas.local".into(),
+            port: None,
             path: "/backup".into(),
             username: "owner".into(),
             password: None,

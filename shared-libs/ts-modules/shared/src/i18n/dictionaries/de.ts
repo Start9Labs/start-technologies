@@ -1118,4 +1118,6 @@ export default {
   1327: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
   1328: 'Warten',
   1329: 'BIOS',
+  1330: 'Port',
+  1331: 'Optional. Für die Standard-SMB-Verbindung leer lassen.',
 } satisfies i18n

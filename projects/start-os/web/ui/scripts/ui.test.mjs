@@ -54,7 +54,8 @@ boundary(
     `export { sameUrl, registryUrl } from ${JSON.stringify(new URL('../../../../../shared-libs/ts-modules/shared/src/util/misc.util.ts', import.meta.url).href)};` +
     `import { sameUrl as defaultUrl } from ${JSON.stringify(new URL('../../../../../shared-libs/ts-modules/shared/src/util/misc.util.ts', import.meta.url).href)};` +
     `export { withAbortSignal } from ${JSON.stringify(new URL('../../../../../shared-libs/ts-modules/shared/src/util/with-abort.ts', import.meta.url).href)};` +
-    `export { escapeHtml } from ${JSON.stringify(new URL('../../../../../shared-libs/ts-modules/shared/src/util/escape-html.ts', import.meta.url).href)};`,
+    `export { escapeHtml } from ${JSON.stringify(new URL('../../../../../shared-libs/ts-modules/shared/src/util/escape-html.ts', import.meta.url).href)};` +
+    `export { CIFS_PORT_FIELD } from ${JSON.stringify(new URL('../../../../../shared-libs/ts-modules/shared/src/util/cifs-port.ts', import.meta.url).href)};`,
 )
 boundary(
   '@taiga-ui/core',
@@ -73,6 +74,7 @@ boundary(
     'TuiError',
     'TuiIcon',
     'TuiInput',
+    'TuiNumberFormat',
     'TuiTitle',
     'TuiGroup',
     'TuiCheckbox',
@@ -95,6 +97,7 @@ boundary(
     'TuiFiles',
     'TuiFade',
     'TuiChevron',
+    'TuiInputNumber',
     'TuiSelect',
     'TuiBlock',
     'TuiRadioList',
@@ -1537,38 +1540,6 @@ test('trusted signer matching ignores PEM whitespace but rejects unrelated keys 
   assert.deepEqual(trustedOsUpdateSigners([key], {}), [])
 })
 
-test('individual keys match PEM, Der64 and legacy base64url signers in both trust contexts', () => {
-  const pem =
-    '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAgpcI3hOExv1njCt+zJoYBartdyk4SKiqSIy3+9tcpOI=\n-----END PUBLIC KEY-----\n'
-  const der64 = 'MCowBQYDK2VwAyEAgpcI3hOExv1njCt+zJoYBartdyk4SKiqSIy3+9tcpOI='
-  const base64url =
-    'MCowBQYDK2VwAyEAgpcI3hOExv1njCt-zJoYBartdyk4SKiqSIy3-9tcpOI'
-  for (const [publicKey, signer] of [
-    [der64, pem],
-    [pem, der64],
-    [der64, base64url],
-  ]) {
-    const groups = {
-      publisher: {
-        name: 'Publisher',
-        publicKey,
-        marketplace: true,
-        os: true,
-      },
-    }
-    assert.deepEqual(trustedOsUpdateSigners([signer], groups), [publicKey])
-    for (const source of [
-      { s9pks: [['x86_64', { signatures: { [signer]: 'signature' } }]] },
-      { s9pks: [], signers: [signer] },
-    ]) {
-      assert.deepEqual(
-        matchingTrustedKeys(packageSigners(source), groups, 'marketplace'),
-        [{ id: 'publisher', name: 'Publisher', publicKey }],
-      )
-    }
-  }
-})
-
 test('an untrusted update is blocked even when another platform or asset lists a trusted signer', async t => {
   const f = fixture(t, '0.4.0.2')
   await f.load({
@@ -1819,6 +1790,7 @@ test('source editor keeps a CIFS volume name independent of its hostname', async
   assert.equal(edit.hostNamed(), false)
   assert.equal(edit.name(), 'Family files')
   edit.hostname.set('new-nas')
+  edit.port.set(4445)
   await edit.save(volumeA, client)
   assert.deepEqual(calls, [
     [
@@ -1826,6 +1798,7 @@ test('source editor keeps a CIFS volume name independent of its hostname', async
       {
         id: volumeA,
         hostname: 'new-nas',
+        port: { port: 4445 },
         path: '/files',
         username: 'reader',
         password: undefined,
@@ -1836,6 +1809,37 @@ test('source editor keeps a CIFS volume name independent of its hostname', async
   edit.name.set('Photos')
   await edit.save(volumeA, client)
   assert.deepEqual(calls[0], ['rename', { id: volumeA, name: 'Photos' }])
+})
+
+test('source editor omits an untouched CIFS port and explicitly resets a cleared port', async () => {
+  const entry = signal({
+    name: 'Family files',
+    source: {
+      kind: 'cifs',
+      hostname: 'nas',
+      port: 4445,
+      path: '/files',
+      username: 'reader',
+    },
+    availability: 'available',
+    available: 4096,
+    error: null,
+  })
+  const edit = sourceEdit(entry, { cifsNamedByHost: false })
+  const calls = []
+  const client = {
+    updateCifs: async params => calls.push(params),
+  }
+  edit.password.set('replacement')
+  await edit.save(volumeA, client)
+  assert.equal(calls.length, 1)
+  assert.equal(Object.hasOwn(calls[0], 'port'), false)
+
+  edit.password.set('')
+  edit.port.set(null)
+  await edit.save(volumeA, client)
+  assert.equal(calls.length, 2)
+  assert.deepEqual(calls[1].port, { port: null })
 })
 
 test('source editor requires a CIFS hostname independently of its volume name', () => {
@@ -2606,6 +2610,7 @@ test('volume sources map blank optional fields to their wire defaults', () => {
     cifsSource({
       name: 'A',
       hostname: 'nas',
+      port: null,
       path: 'share',
       username: null,
       password: null,
@@ -2613,6 +2618,7 @@ test('volume sources map blank optional fields to their wire defaults', () => {
     {
       kind: 'cifs',
       hostname: 'nas',
+      port: null,
       path: 'share',
       username: '',
       password: null,
@@ -2753,6 +2759,27 @@ test('local backup target deletion requires the typed-name dialog and external r
     kind: 'remove-target',
     params: { id: 'nasTarget' },
   })
+})
+
+test('backup target labels distinguish explicit ports on the same host', async () => {
+  const { targetName } =
+    await import('src/app/routes/portal/routes/system/routes/volumes/types')
+  const entry = {
+    name: 'Stored name',
+    source: { kind: 'cifs', hostname: 'nas', path: '/share' },
+  }
+  assert.equal(targetName(entry), 'nas')
+  assert.equal(
+    targetName({ ...entry, source: { ...entry.source, port: 4445 } }),
+    'nas:4445',
+  )
+  assert.equal(
+    targetName({
+      ...entry,
+      source: { ...entry.source, hostname: '2001:db8::1', port: 4445 },
+    }),
+    '[2001:db8::1]:4445',
+  )
 })
 
 test('the restore picker lists every server backup newest first and disables unusable ones', async t => {
@@ -3084,21 +3111,25 @@ test('production mocks support inspection, independent failed backups and new-lo
   )
   const cifs = await api.rpc.backup.target.cifs.add({
     hostname: 'nas.local',
+    port: 4445,
     path: '/archive',
     username: 'family',
     password: 'private-password',
   })
   const [cifsId] = Object.keys(cifs)
   assert.match(cifsId, /^[A-Z2-7]{32}$/)
+  assert.equal(cifs[cifsId].source.port, 4445)
   await api.rpc.backup.target.updateCifs({
     id: cifsId,
     hostname: 'new-nas.local',
+    port: { port: 1445 },
     path: '/new-archive',
     username: 'family',
   })
   assert.deepEqual(cache.value.value.backupTargets[cifsId].source, {
     kind: 'cifs',
     hostname: 'new-nas.local',
+    port: 1445,
     path: '/new-archive',
     username: 'family',
   })
@@ -3133,11 +3164,28 @@ test('production mocks support inspection, independent failed backups and new-lo
     source: {
       kind: 'cifs',
       hostname: 'nas.invalid',
+      port: 4445,
       path: '/share',
       username: 'private-user',
       password: 'private-password',
     },
   })
+  assert.equal(cache.value.value.sharedVolumes[remote].source.port, 4445)
+  for (const [port, stored] of [
+    [{ port: 1445 }, 1445],
+    [undefined, 1445],
+    [{ port: null }, undefined],
+  ]) {
+    await api.rpc.volumes.updateCifs({
+      id: remote,
+      hostname: 'nas.invalid',
+      port,
+      path: '/share',
+      username: 'private-user',
+    })
+    assert.equal(cache.value.value.sharedVolumes[remote].source.port, stored)
+  }
+
   const diskSource = { kind: 'disk', logicalname: '/dev/sdz1' }
   const disk = await api.rpc.volumes.create({
     name: 'External',
@@ -3303,6 +3351,38 @@ const { MarketplaceControlsComponent: Controls } =
   await import('src/app/routes/portal/routes/marketplace/components/controls.component')
 const { MarketplaceService } =
   await import('src/app/services/marketplace.service')
+
+test('individual keys match PEM, Der64 and legacy base64url signers in both trust contexts', () => {
+  const pem =
+    '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAgpcI3hOExv1njCt+zJoYBartdyk4SKiqSIy3+9tcpOI=\n-----END PUBLIC KEY-----\n'
+  const der64 = 'MCowBQYDK2VwAyEAgpcI3hOExv1njCt+zJoYBartdyk4SKiqSIy3+9tcpOI='
+  const base64url =
+    'MCowBQYDK2VwAyEAgpcI3hOExv1njCt-zJoYBartdyk4SKiqSIy3-9tcpOI'
+  for (const [publicKey, signer] of [
+    [der64, pem],
+    [pem, der64],
+    [der64, base64url],
+  ]) {
+    const groups = {
+      publisher: {
+        name: 'Publisher',
+        publicKey,
+        marketplace: true,
+        os: true,
+      },
+    }
+    assert.deepEqual(trustedOsUpdateSigners([signer], groups), [publicKey])
+    for (const source of [
+      { s9pks: [['x86_64', { signatures: { [signer]: 'signature' } }]] },
+      { s9pks: [], signers: [signer] },
+    ]) {
+      assert.deepEqual(
+        matchingTrustedKeys(packageSigners(source), groups, 'marketplace'),
+        [{ id: 'publisher', name: 'Publisher', publicKey }],
+      )
+    }
+  }
+})
 const pkg = {
   id: 'hello-world',
   version: '1.0.0:0',

@@ -22,9 +22,16 @@ export const VOLUME_STATUSES: Record<T.SharedVolumeAvailability, i18nKey> = {
 export const volumePath = (source: T.SharedVolumeSource) =>
   source.kind === 'local' ? '/' : `/${source.path.replace(/^\//, '')}`
 
-/** CIFS backup targets are named by their hostname. */
 export const targetName = ({
   name,
   source,
-}: Pick<T.SharedVolume, 'name' | 'source'>) =>
-  source.kind === 'cifs' ? source.hostname : name
+}: Pick<T.SharedVolume, 'name' | 'source'>) => {
+  if (source.kind !== 'cifs') return name
+  const { hostname, port } = source
+  if (port == null) return hostname
+  const host =
+    hostname.includes(':') && !hostname.startsWith('[')
+      ? `[${hostname}]`
+      : hostname
+  return `${host}:${port}`
+}

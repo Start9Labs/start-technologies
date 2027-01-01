@@ -15,7 +15,9 @@ pub mod source;
 #[cfg(target_os = "linux")]
 pub(crate) mod watch;
 use crate::context::{CliContext, RpcContext};
-use crate::disk::mount::filesystem::cifs::{Cifs, CifsUpdatePasswordArgs};
+use crate::disk::mount::filesystem::cifs::{
+    Cifs, CifsPortUpdate, CifsUpdatePasswordArgs, CifsUpdatePortArgs,
+};
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
 use crate::util::serde::HandlerExtSerde;
@@ -99,6 +101,8 @@ pub enum SharedVolumeSource {
     },
     Cifs {
         hostname: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<u16>,
         path: PathBuf,
         #[serde(default)]
         username: String,
@@ -609,6 +613,10 @@ pub struct UpdateCifsSharedVolumeParams {
     pub id: SharedVolumeId,
     #[arg(help = "help.arg.cifs-hostname")]
     pub hostname: String,
+    /// Omitted keeps the stored port.
+    #[arg(skip)]
+    #[serde(default)]
+    pub port: Option<CifsPortUpdate>,
     #[arg(help = "help.arg.cifs-path")]
     pub path: PathBuf,
     #[arg(help = "help.arg.cifs-username")]
@@ -632,6 +640,9 @@ pub struct CliUpdateCifsSharedVolumeParams {
     #[command(flatten)]
     #[serde(flatten)]
     pub password: CifsUpdatePasswordArgs,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub port: CifsUpdatePortArgs,
 }
 
 async fn cli_update_cifs(
@@ -643,11 +654,13 @@ async fn cli_update_cifs(
             CliUpdateCifsSharedVolumeParams {
                 mut update,
                 password,
+                port,
             },
         ..
     }: HandlerArgs<CliContext, CliUpdateCifsSharedVolumeParams>,
 ) -> Result<(), Error> {
     update.password = password.read()?;
+    update.port = port.update();
     context.call_fronted(parent_method, method, &update).await
 }
 
@@ -656,6 +669,7 @@ pub async fn update_cifs(
     UpdateCifsSharedVolumeParams {
         id,
         hostname,
+        port,
         path,
         username,
         password,
@@ -669,12 +683,15 @@ pub async fn update_cifs(
                 .as_idx(&id)
                 .or_not_found(&id)?
                 .de()?;
-            if !matches!(volume.source, SharedVolumeSource::Cifs { .. }) {
+            let SharedVolumeSource::Cifs {
+                port: stored_port, ..
+            } = volume.source
+            else {
                 return Err(Error::new(
                     eyre!(t!("shared-volumes.not-cifs")),
                     ErrorKind::InvalidRequest,
                 ));
-            }
+            };
             let mut credentials = db
                 .as_private()
                 .as_shared_volume_credentials()
@@ -685,6 +702,7 @@ pub async fn update_cifs(
             credentials.update_password(password);
             let (source, credentials) = source::prepare_cifs_source(Cifs {
                 hostname,
+                port: CifsPortUpdate::apply(port, stored_port),
                 path,
                 username,
                 password: credentials.password,
@@ -1039,6 +1057,25 @@ mod tests {
         assert!(params.password.keep_password);
         assert_eq!(params.update.password, None);
         assert_eq!(params.update.id, id);
+    }
+
+    #[test]
+    fn update_cifs_keeps_an_omitted_port_and_rejects_an_empty_port_update() {
+        let mut params = serde_json::json!({
+            "id": SharedVolumeId::new(),
+            "hostname": "nas",
+            "path": "/share",
+            "username": "media",
+        });
+        let parse = |params: &serde_json::Value| {
+            serde_json::from_value::<UpdateCifsSharedVolumeParams>(params.clone())
+                .map(|params| params.port.map(|update| update.port))
+        };
+        assert_eq!(parse(&params).unwrap(), None);
+        params["port"] = serde_json::json!({});
+        assert!(parse(&params).is_err());
+        params["port"] = serde_json::json!({ "port": null });
+        assert_eq!(parse(&params).unwrap(), Some(None));
     }
 
     #[test]

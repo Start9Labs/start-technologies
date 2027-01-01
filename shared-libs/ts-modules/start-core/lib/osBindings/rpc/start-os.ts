@@ -146,6 +146,11 @@ export type CheckPortRes = z.output<typeof schemas.CheckPortRes>
 export type CheckPortV6Res = z.output<typeof schemas.CheckPortV6Res>
 export type CifsInput = z.input<typeof schemas.Cifs>
 export type CifsAddParamsInput = z.input<typeof schemas.CifsAddParams>
+
+/**
+ * An absent update keeps the stored port.
+ */
+export type CifsPortUpdateInput = z.input<typeof schemas.CifsPortUpdate>
 export type ConnectRegistryParamsInput = z.input<
   typeof schemas.ConnectRegistryParams
 >

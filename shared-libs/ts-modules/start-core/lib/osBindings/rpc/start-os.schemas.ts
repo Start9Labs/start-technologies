@@ -198,11 +198,13 @@ export const CheckPortV6Res: z.ZodObject<{
 })
 export const Cifs: z.ZodObject<{
   hostname: z.ZodString
+  port: z.ZodOptional<z.ZodNullable<z.ZodInt>>
   path: z.ZodString
   username: z.ZodString
   password: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   hostname: z.string(),
+  port: z.int().nullable().optional(),
   path: z.string(),
   username: z.string(),
   password: z
@@ -214,11 +216,16 @@ export const Cifs: z.ZodObject<{
 })
 export const CifsAddParams: z.ZodObject<{
   hostname: z.ZodString
+  port: z.ZodDefault<z.ZodNullable<z.ZodInt>>
   path: z.ZodString
   username: z.ZodString
   password: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   hostname: z.string(),
+  port: z
+    .int()
+    .nullable()
+    .default(() => null),
   path: z.string(),
   username: z.string(),
   password: z
@@ -227,6 +234,26 @@ export const CifsAddParams: z.ZodObject<{
     .default(() => null),
 }).meta({
   id: 'CifsAddParams',
+})
+
+/**
+ * An absent update keeps the stored port.
+ */
+export const CifsPortUpdate: z.ZodObject<{
+  /**
+   * Required; null selects the default SMB connection.
+   */
+  port: z.ZodNullable<z.ZodInt>
+}> = /* @__PURE__ */ object({
+  /**
+   * Required; null selects the default SMB connection.
+   */
+  port: z.int().nullable().meta({
+    description: 'Required; null selects the default SMB connection.',
+  }),
+}).meta({
+  id: 'CifsPortUpdate',
+  description: 'An absent update keeps the stored port.',
 })
 export const ConnectRegistryParams: z.ZodObject<{
   url: z.ZodString
@@ -1999,12 +2026,22 @@ export const CifsRemoveParams: z.ZodObject<{ id: typeof BackupTargetId }> =
 export const CifsUpdateParams: z.ZodObject<{
   id: typeof BackupTargetId
   hostname: z.ZodString
+  /**
+   * Required; null selects the default SMB connection.
+   */
+  port: z.ZodNullable<z.ZodInt>
   path: z.ZodString
   username: z.ZodString
   password: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   id: BackupTargetId,
   hostname: z.string(),
+  /**
+   * Required; null selects the default SMB connection.
+   */
+  port: z.int().nullable().meta({
+    description: 'Required; null selects the default SMB connection.',
+  }),
   path: z.string(),
   username: z.string(),
   password: z
@@ -3316,6 +3353,7 @@ export const SharedVolumeSource: z.ZodUnion<
       z.ZodObject<{ kind: z.ZodLiteral<'cifs'> }>,
       z.ZodObject<{
         hostname: z.ZodString
+        port: z.ZodOptional<z.ZodNullable<z.ZodInt>>
         path: z.ZodString
         username: z.ZodDefault<z.ZodString>
       }>
@@ -3351,6 +3389,7 @@ export const SharedVolumeSource: z.ZodUnion<
       object({ kind: z.literal('cifs') }),
       object({
         hostname: z.string(),
+        port: z.int().nullable().optional(),
         path: z.string(),
         username: z.string().default(() => ''),
       }),
@@ -3568,6 +3607,10 @@ export const UnsetGatewaySecureParams: z.ZodObject<{
 export const UpdateCifsSharedVolumeParams: z.ZodObject<{
   id: typeof SharedVolumeId
   hostname: z.ZodString
+  /**
+   * Omitted keeps the stored port.
+   */
+  port: z.ZodDefault<z.ZodNullable<typeof CifsPortUpdate>>
   path: z.ZodString
   username: z.ZodString
   /**
@@ -3577,6 +3620,14 @@ export const UpdateCifsSharedVolumeParams: z.ZodObject<{
 }> = /* @__PURE__ */ object({
   id: SharedVolumeId,
   hostname: z.string(),
+  /**
+   * Omitted keeps the stored port.
+   */
+  port: CifsPortUpdate.nullable()
+    .default(() => null)
+    .meta({
+      description: 'Omitted keeps the stored port.',
+    }),
   path: z.string(),
   username: z.string(),
   /**
@@ -3595,6 +3646,10 @@ export const UpdateCifsSharedVolumeParams: z.ZodObject<{
 export const UpdateCifsTargetParams: z.ZodObject<{
   id: typeof BackupTargetId
   hostname: z.ZodString
+  /**
+   * Omitted keeps the stored port.
+   */
+  port: z.ZodDefault<z.ZodNullable<typeof CifsPortUpdate>>
   path: z.ZodString
   username: z.ZodString
   /**
@@ -3604,6 +3659,14 @@ export const UpdateCifsTargetParams: z.ZodObject<{
 }> = /* @__PURE__ */ object({
   id: BackupTargetId,
   hostname: z.string(),
+  /**
+   * Omitted keeps the stored port.
+   */
+  port: CifsPortUpdate.nullable()
+    .default(() => null)
+    .meta({
+      description: 'Omitted keeps the stored port.',
+    }),
   path: z.string(),
   username: z.string(),
   /**

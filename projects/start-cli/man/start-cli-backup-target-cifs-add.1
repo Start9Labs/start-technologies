@@ -4,10 +4,13 @@
 .SH NAME
 start\-cli\-backup\-target\-cifs\-add \- Add a new backup target
 .SH SYNOPSIS
-\fBstart\-cli backup target cifs add\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIHOSTNAME\fR> <\fIPATH\fR> <\fIUSERNAME\fR>
+\fBstart\-cli backup target cifs add\fR [\fB\-\-port\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIHOSTNAME\fR> <\fIPATH\fR> <\fIUSERNAME\fR>
 .SH DESCRIPTION
 Add a new backup target
 .SH OPTIONS
+.TP
+\fB\-\-port\fR \fI<PORT>\fR
+CIFS server port (default 445, falling back to 139)
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

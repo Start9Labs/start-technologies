@@ -31,11 +31,13 @@ export const CapabilityVerdict: z.ZodObject<{
 })
 export const Cifs: z.ZodObject<{
   hostname: z.ZodString
+  port: z.ZodOptional<z.ZodNullable<z.ZodInt>>
   path: z.ZodString
   username: z.ZodString
   password: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   hostname: z.string(),
+  port: z.int().nullable().optional(),
   path: z.string(),
   username: z.string(),
   password: z
@@ -725,11 +727,16 @@ export const SetupProgress: z.ZodObject<{
 })
 export const VerifyCifsParams: z.ZodObject<{
   hostname: z.ZodString
+  port: z.ZodDefault<z.ZodNullable<z.ZodInt>>
   path: z.ZodString
   username: z.ZodString
   password: z.ZodDefault<z.ZodNullable<typeof PasswordType>>
 }> = /* @__PURE__ */ object({
   hostname: z.string(),
+  port: z
+    .int()
+    .nullable()
+    .default(() => null),
   path: z.string(),
   username: z.string(),
   password: PasswordType.nullable().default(() => null),

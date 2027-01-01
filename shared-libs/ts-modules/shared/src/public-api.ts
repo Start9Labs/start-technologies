@@ -59,6 +59,7 @@ export * from './types/workspace-config'
 
 export * from './tokens/relative-url'
 
+export * from './util/cifs-port'
 export * from './util/convert-ansi'
 export * from './util/error-message'
 export * from './util/escape-html'

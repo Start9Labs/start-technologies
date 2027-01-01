@@ -7,10 +7,15 @@ import {
   Signal,
 } from '@angular/core'
 import { FormsModule } from '@angular/forms'
-import { ConvertBytesPipe, i18nPipe } from '@start9labs/shared'
+import { CIFS_PORT_FIELD, ConvertBytesPipe, i18nPipe } from '@start9labs/shared'
 import { T } from '@start9labs/start-core'
-import { TuiIcon, TuiInput } from '@taiga-ui/core'
-import { TuiPassword, TuiTextarea, TuiTooltip } from '@taiga-ui/kit'
+import { TuiIcon, TuiInput, TuiNumberFormat } from '@taiga-ui/core'
+import {
+  TuiInputNumber,
+  TuiPassword,
+  TuiTextarea,
+  TuiTooltip,
+} from '@taiga-ui/kit'
 
 import { ApiClient } from 'src/app/services/api/api.types'
 import { VOLUME_STATUSES, VOLUME_TYPES } from './types'
@@ -35,6 +40,9 @@ export function sourceEdit(
   )
   const name = linkedSignal(storedName)
   const hostname = linkedSignal(() => cifs()?.hostname ?? '')
+  const storedPort = computed(() => cifs()?.port ?? null)
+  const port = linkedSignal(storedPort)
+  const portChanged = computed(() => port() !== storedPort())
   const path = linkedSignal(() => cifs()?.path ?? '')
   const username = linkedSignal(() => cifs()?.username ?? '')
   const password = signal('')
@@ -44,6 +52,7 @@ export function sourceEdit(
     () =>
       !!cifs() &&
       (hostname().trim() !== cifs()?.hostname ||
+        portChanged() ||
         path().trim() !== cifs()?.path ||
         username().trim() !== (cifs()?.username ?? '') ||
         !!password()),
@@ -54,6 +63,7 @@ export function sourceEdit(
     hostNamed,
     name,
     hostname,
+    port,
     path,
     username,
     password,
@@ -69,6 +79,7 @@ export function sourceEdit(
         await client.updateCifs({
           id,
           hostname: hostname().trim(),
+          ...(portChanged() ? { port: { port: port() } } : {}),
           path: path().trim(),
           username: username().trim(),
           password: password() || undefined,
@@ -151,6 +162,17 @@ export type SourceEdit = ReturnType<typeof sourceEdit>
               (ngModelChange)="state.hostname.set($event)"
             />
           </tui-textfield>
+          <tui-textfield [tuiNumberFormat]="portField.numberFormat">
+            <label tuiLabel>{{ portField.label | i18n }}</label>
+            <input
+              tuiInputNumber
+              [placeholder]="portField.placeholder"
+              [min]="portField.min"
+              [max]="portField.max"
+              [(ngModel)]="state.port"
+            />
+            <tui-icon [tuiTooltip]="portField.hint | i18n" />
+          </tui-textfield>
           <tui-textfield>
             <label tuiLabel>{{ 'Path' | i18n }}</label>
             <input
@@ -231,6 +253,8 @@ export type SourceEdit = ReturnType<typeof sourceEdit>
     FormsModule,
     TuiIcon,
     TuiInput,
+    TuiInputNumber,
+    TuiNumberFormat,
     TuiPassword,
     TuiTextarea,
     TuiTooltip,
@@ -238,6 +262,7 @@ export type SourceEdit = ReturnType<typeof sourceEdit>
   ],
 })
 export class SourceFields {
+  protected readonly portField = CIFS_PORT_FIELD
   protected readonly types = VOLUME_TYPES
   protected readonly statuses = VOLUME_STATUSES
 

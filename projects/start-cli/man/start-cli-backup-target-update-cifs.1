@@ -4,13 +4,19 @@
 .SH NAME
 start\-cli\-backup\-target\-update\-cifs \- Update the connection details of a CIFS backup target
 .SH SYNOPSIS
-\fBstart\-cli backup target update\-cifs\fR [\fB\-\-keep\-password\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR> <\fIHOSTNAME\fR> <\fIPATH\fR> <\fIUSERNAME\fR>
+\fBstart\-cli backup target update\-cifs\fR [\fB\-\-keep\-password\fR] [\fB\-\-port\fR] [\fB\-\-default\-port\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR> <\fIHOSTNAME\fR> <\fIPATH\fR> <\fIUSERNAME\fR>
 .SH DESCRIPTION
 Update the connection details of a CIFS backup target
 .SH OPTIONS
 .TP
 \fB\-\-keep\-password\fR
 Keep the stored password instead of prompting for one
+.TP
+\fB\-\-port\fR \fI<PORT>\fR
+New CIFS server port; omit to keep the current one
+.TP
+\fB\-\-default\-port\fR
+Use the default SMB port (445, falling back to 139)
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

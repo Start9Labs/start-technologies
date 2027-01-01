@@ -356,6 +356,7 @@ mod tests {
     fn network_activity_reuses_pending_checks_but_device_replacement_restarts_them() {
         let cifs = SharedVolumeSource::Cifs {
             hostname: "nas".into(),
+            port: None,
             path: "/share".into(),
             username: "user".into(),
         };
@@ -399,6 +400,7 @@ mod tests {
             let definition = source::SourceDefinition::new(
                 SharedVolumeSource::Cifs {
                     hostname: "nas".into(),
+                    port: None,
                     path: "/share".into(),
                     username: "user".into(),
                 },
@@ -473,6 +475,7 @@ mod tests {
             definition: source::SourceDefinition::new(
                 SharedVolumeSource::Cifs {
                     hostname: "nas".into(),
+                    port: None,
                     path: "/share".into(),
                     username: "user".into(),
                 },
