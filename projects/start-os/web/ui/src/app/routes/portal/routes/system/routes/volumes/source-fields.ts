@@ -57,6 +57,7 @@ export function sourceEdit(
     path,
     username,
     password,
+    cifsChanged,
     changed: computed(() => renamed() || cifsChanged()),
     invalid: computed(
       () =>

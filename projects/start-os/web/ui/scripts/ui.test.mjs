@@ -8,6 +8,8 @@ import {
   createEnvironmentInjector,
   runInInjectionContext,
   signal,
+  ɵChangeDetectionScheduler,
+  ɵINJECTOR_SCOPE,
 } from '@angular/core'
 import { FormBuilder, NonNullableFormBuilder, Validators } from '@angular/forms'
 import {
@@ -1678,6 +1680,8 @@ const { FormDialogService } =
   await import('src/app/services/form-dialog.service')
 const { sourceEdit } =
   await import('src/app/routes/portal/routes/system/routes/volumes/source-fields')
+const { VolumeManage } =
+  await import('src/app/routes/portal/routes/system/routes/volumes/manage')
 const { AddSourceService } =
   await import('src/app/routes/portal/routes/system/routes/volumes/add')
 const { default: Backups } =
@@ -1967,7 +1971,12 @@ test('mock disk sources capture physical drive metadata independently of later i
   assert.equal(source.drive.label, 'T7')
 })
 
-function volumeFixture(t, packageData = {}, disks = VolumeMock.Disks) {
+function volumeFixture(
+  t,
+  packageData = {},
+  disks = VolumeMock.Disks,
+  id = 'target',
+) {
   const source = new Subject()
   const cache = new BehaviorSubject({
     id: 1,
@@ -2107,6 +2116,10 @@ function volumeFixture(t, packageData = {}, disks = VolumeMock.Disks) {
           requests.push({ kind: 'create-volume', params })
           return volumeA
         },
+        rename: async params =>
+          requests.push({ kind: 'rename-volume', params }),
+        updateCifs: async params =>
+          requests.push({ kind: 'update-cifs', params }),
         inspect: async () => ({
           availability: 'available',
           available: 0,
@@ -2119,6 +2132,8 @@ function volumeFixture(t, packageData = {}, disks = VolumeMock.Disks) {
     },
   }
   const injector = createEnvironmentInjector([
+    { provide: ɵINJECTOR_SCOPE, useValue: 'root' },
+    { provide: ɵChangeDetectionScheduler, useValue: { notify() {} } },
     AddSourceService,
     BackupService,
     { provide: TUI_BREAKPOINT, useValue: () => 'desktopLarge' },
@@ -2165,6 +2180,9 @@ function volumeFixture(t, packageData = {}, disks = VolumeMock.Disks) {
       useValue: {
         async run(fn, message) {
           taskCalls.push(message)
+          return this.runInline(fn)
+        },
+        async runInline(fn) {
           try {
             await fn()
             return true
@@ -2212,7 +2230,7 @@ function volumeFixture(t, packageData = {}, disks = VolumeMock.Disks) {
           },
         },
         data: {
-          id: 'target',
+          id,
           create: params => api.rpc.volumes.create(params),
           targetId: 'target',
           serverId: 'server',
@@ -2633,6 +2651,83 @@ test('the volumes page re-checks only volumes whose last check is stale', async 
   assert.deepEqual(requested, [volumeB])
   assert.deepEqual(f.errors, [error])
   assert.deepEqual(f.taskCalls, [])
+})
+
+test('a check of a volume removed while it runs reports nothing', async t => {
+  const f = volumeFixture(t)
+  f.api.rpc.volumes.inspect = async () => {
+    throw Object.assign(new Error('Not found'), { code: 6 })
+  }
+  f.make(SystemVolumes)
+  await tick()
+  assert.deepEqual(f.errors, [])
+})
+
+test('the volumes page checks a volume as soon as it is added', async t => {
+  const f = volumeFixture(t)
+  const requested = []
+  f.api.rpc.volumes.inspect = async ({ id }) => {
+    requested.push(id)
+  }
+  const model = f.make(SystemVolumes)
+  await tick()
+  f.decisions.push('cifs')
+  f.formValues.push({
+    name: 'Media',
+    hostname: 'nas',
+    path: 'media',
+    username: 'reader',
+    password: 'secret',
+  })
+  model.add()
+  await tick()
+  assert.deepEqual(f.requests, [
+    {
+      kind: 'create-volume',
+      params: {
+        name: 'Media',
+        source: {
+          kind: 'cifs',
+          hostname: 'nas',
+          path: 'media',
+          username: 'reader',
+          password: 'secret',
+        },
+      },
+    },
+  ])
+  assert.deepEqual(requested, [volumeB, volumeA])
+  assert.deepEqual(f.taskCalls, ['Saving'])
+})
+
+test('managing a volume checks it after new CIFS details are saved, not after a rename', async t => {
+  const f = volumeFixture(t, {}, VolumeMock.Disks, volumeB)
+  const requested = []
+  f.api.rpc.volumes.inspect = async ({ id }) => {
+    requested.push(id)
+  }
+  const renamed = f.make(VolumeManage)
+  renamed.edit.name.set('Tunes')
+  await renamed.save()
+  assert.deepEqual(requested, [])
+  const edited = f.make(VolumeManage)
+  edited.edit.password.set('replacement')
+  await edited.save()
+  assert.deepEqual(f.requests, [
+    { kind: 'rename-volume', params: { id: volumeB, name: 'Tunes' } },
+    {
+      kind: 'update-cifs',
+      params: {
+        id: volumeB,
+        hostname: 'nas.invalid',
+        path: '/music',
+        username: '',
+        password: 'replacement',
+      },
+    },
+  ])
+  assert.deepEqual(requested, [volumeB])
+  assert.equal(f.completed, 2)
 })
 
 test('local volume deletion requires the typed-name dialog and external removal a plain confirm', async t => {
@@ -3162,11 +3257,11 @@ test('production mocks support inspection, independent failed backups and new-lo
   })
   assert.match(local, /^[A-Z2-7]{32}$/)
   assert.match(remote, /^[A-Z2-7]{32}$/)
+  assert.equal(cache.value.value.sharedVolumes[remote].availability, 'unknown')
   assert.equal(
-    cache.value.value.sharedVolumes[remote].availability,
+    cache.value.value.sharedVolumes[disk].availability,
     'unavailable',
   )
-  assert.match(cache.value.value.sharedVolumes[remote].error, /mount error/)
   assert.doesNotMatch(
     JSON.stringify(cache.value.value.sharedVolumes),
     /private-password/,
@@ -3175,6 +3270,10 @@ test('production mocks support inspection, independent failed backups and new-lo
     (await api.rpc.volumes.inspect({ id: remote })).availability,
     'unavailable',
   )
+  assert.match(cache.value.value.sharedVolumes[remote].error, /mount error/)
+  await assert.rejects(api.rpc.volumes.inspect({ id: 'missing' }), {
+    code: 6,
+  })
   await api.rpc.volumes.rename({ id: local, name: 'Renamed photos' })
   Mock.BackupInfo.sharedVolumeBackups[remote] = {
     name: 'Previous remote copy',

@@ -974,7 +974,7 @@ export class MockApiService extends ApiService implements StartupApiService {
           value: volume,
         },
       ])
-      this.queueSourceCheck('sharedVolumes', id)
+      if (source.kind !== 'cifs') this.queueSourceCheck('sharedVolumes', id)
       return id
     },
     'volumes.update-cifs': async ({ id, hostname, path, username }) => {
@@ -995,7 +995,8 @@ export class MockApiService extends ApiService implements StartupApiService {
           },
         },
       ])
-      this.queueSourceCheck('sharedVolumes', id)
+      if (Object.keys(volume.grants).length)
+        this.queueSourceCheck('sharedVolumes', id)
       return null
     },
     'volumes.rename': async ({ id, name }) => {
@@ -3171,7 +3172,7 @@ export class MockApiService extends ApiService implements StartupApiService {
     const volume: { source: T.SharedVolumeSource } | undefined = this.mockData(
       `/${collection}`,
     )[id]
-    if (!volume) throw new Error('Not found')
+    if (!volume) throw Object.assign(new Error('Not found'), { code: 6 })
     const prefix =
       'The volume source is unavailable. Check the source, network and credentials.: '
     const { source } = volume
