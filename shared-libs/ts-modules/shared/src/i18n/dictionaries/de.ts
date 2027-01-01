@@ -1118,4 +1118,10 @@ export default {
   1327: 'Die Uhr dieses Geräts stimmt nicht mehr mit der des Servers überein; versuchen Sie es erneut',
   1328: 'Warten',
   1329: 'BIOS',
+  1330: 'Schwachstellen',
+  1331: 'Angreifbar, wenn',
+  1332: 'Auswirkung',
+  1333: 'Es wird empfohlen, diesen Dienst anzuhalten, bis er auf eine korrigierte Version aktualisiert ist.',
+  1334: 'Diese StartOS-Version hat eine bekannte Schwachstelle',
+  1335: 'Diese Version hat eine bekannte Schwachstelle',
 } satisfies i18n

@@ -26,6 +26,8 @@ What StartOS defends against. The positions shared by every product, and the mea
   - obtain a new [shared-volume mount](docs/src/shared-volumes.md#grant-service-access) without an owner grant to the calling service, or exceed the granted source or access mode. Revocation does not guarantee that previously opened handles stop working.
 - **A malicious website in the owner's browser.** Cross-site requests, DNS rebinding and other browser-borne attacks must not act on the server or its services with the owner's authority.
 - **A registry.** Registries carry some trust: they choose what to list and which keys to offer. A registry must not be able to get an archive installed that no trusted key signed, or one whose package id or version differs from what the owner chose to install, and a mirror or CDN serving an asset cannot alter it without failing its signed commitment.
+  StartOS shows an advisory only when a key trusted for packages or StartOS updates, as appropriate,
+  signed its subject, ID and specification.
 - **A malicious backup target.** A backup target, or whoever controls the share or disk, must not be able to do anything besides roll a backup back to an earlier genuine state or make it unavailable. It must not read backup contents, alter what a restore produces, or learn the master password from what the backup stores beyond an offline guess against its password hash.
 - **Network privacy the product promises.** An onion service does not reveal the server's address, and an outbound gateway carries the traffic routed through it.
 
