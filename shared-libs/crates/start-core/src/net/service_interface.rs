@@ -75,6 +75,15 @@ impl HostnameInfo {
         }
     }
 
+    /// Whether a subdomain can be prefixed to this name: a public or private
+    /// domain other than the bridge name.
+    pub fn takes_subdomains(&self) -> bool {
+        matches!(
+            self.metadata,
+            HostnameMetadata::PublicDomain { .. } | HostnameMetadata::PrivateDomain { .. }
+        ) && self.hostname != crate::net::forward::START9_BRIDGE_HOSTNAME
+    }
+
     /// If this address is an IPv6 **global unicast** address (a GUA — not
     /// loopback / ULA / link-local), return it as a `SocketAddrV6`. GUAs are the
     /// only addresses that carry the Disabled / LAN / LAN+WAN tri-state.
@@ -228,6 +237,10 @@ pub struct AddressInfo {
     pub scheme: Option<InternedString>,
     pub ssl_scheme: Option<InternedString>,
     pub suffix: String,
+    /// Prefixed to the host's domain names. Requires a wildcard host; IP and
+    /// mDNS addresses cannot carry it.
+    #[serde(default)]
+    pub subdomain: Option<InternedString>,
 }
 
 rpc_toolkit::reflect_ts!(AddressInfo);

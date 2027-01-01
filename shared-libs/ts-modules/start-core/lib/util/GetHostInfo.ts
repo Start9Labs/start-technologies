@@ -145,6 +145,7 @@ export class GetBridgeAddress<
         scheme: null,
         sslScheme: null,
         suffix: '',
+        subdomain: null,
       }).bridge.filter({
         kind: 'domain',
         predicate: a => ssl === undefined || a.ssl === ssl,

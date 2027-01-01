@@ -491,6 +491,15 @@ export const mockPatchData: DataModel = {
           contact: ['mailto:support@start9.com'],
         },
       },
+      importedCertificates: {
+        'Home wildcard': {
+          'AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89':
+            {
+              names: ['*.home.example.com', 'home.example.com'],
+              notAfter: '2027-06-01T00:00:00Z',
+            },
+        },
+      },
       host: {
         bindings: {
           80: {
@@ -602,6 +611,9 @@ export const mockPatchData: DataModel = {
         privateDomains: {
           'my-server.home': ['eth0'],
         },
+        certProviders: {},
+        wildcard: false,
+        domainConflicts: {},
         portForwards: [
           {
             src: '203.0.113.45:443',
@@ -1219,6 +1231,7 @@ export const mockPatchData: DataModel = {
                     scheme: 'http',
                     sslScheme: 'https',
                     suffix: '',
+                    subdomain: null,
                   },
                 },
                 connect: {
@@ -1236,6 +1249,7 @@ export const mockPatchData: DataModel = {
                     scheme: 'lndconnect',
                     sslScheme: 'lndconnect',
                     suffix: Mock.UNENCODABLE_QUERY,
+                    subdomain: null,
                   },
                 },
                 'admin-ui': {
@@ -1252,6 +1266,7 @@ export const mockPatchData: DataModel = {
                     scheme: 'http',
                     sslScheme: 'https',
                     suffix: '/admin',
+                    subdomain: null,
                   },
                 },
               },
@@ -1328,12 +1343,17 @@ export const mockPatchData: DataModel = {
           publicDomains: {
             'bitcoin.example.com': {
               gateway: 'eth0',
-              acme: 'https://acme-v02.api.letsencrypt.org/directory',
             },
           },
           privateDomains: {
             'my-bitcoin.home': ['wlan0'],
           },
+          certProviders: {
+            'bitcoin.example.com':
+              'https://acme-v02.api.letsencrypt.org/directory',
+          },
+          wildcard: false,
+          domainConflicts: {},
           portForwards: [
             {
               src: '203.0.113.45:443',
@@ -1428,6 +1448,7 @@ export const mockPatchData: DataModel = {
                     scheme: 'http',
                     sslScheme: 'https',
                     suffix: '',
+                    subdomain: null,
                   },
                 },
               },
@@ -1436,6 +1457,9 @@ export const mockPatchData: DataModel = {
           bindingRanges: {},
           publicDomains: {},
           privateDomains: {},
+          certProviders: {},
+          wildcard: false,
+          domainConflicts: {},
           portForwards: [],
         },
         cdefghi: {
@@ -1476,6 +1500,7 @@ export const mockPatchData: DataModel = {
                     scheme: 'bitcoin',
                     sslScheme: null,
                     suffix: '',
+                    subdomain: null,
                   },
                 },
               },
@@ -1484,6 +1509,9 @@ export const mockPatchData: DataModel = {
           bindingRanges: {},
           publicDomains: {},
           privateDomains: {},
+          certProviders: {},
+          wildcard: false,
+          domainConflicts: {},
           portForwards: [],
         },
       },

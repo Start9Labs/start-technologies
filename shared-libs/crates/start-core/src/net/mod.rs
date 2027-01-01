@@ -1,6 +1,7 @@
 use rpc_toolkit::{Context, HandlerExt, ParentHandler};
 
 pub mod acme;
+pub mod certificate;
 pub mod dns;
 pub mod dns_update;
 pub mod domain_redirect;
@@ -26,6 +27,7 @@ pub mod utils;
 pub mod vhost;
 pub mod web_server;
 pub mod wifi;
+pub mod wildcard;
 
 /// `ip rule` priorities; policy-routing.md derives every order asserted below.
 const TUNNEL_REPLY_RULE_PRIORITY: u32 = 48;
@@ -176,6 +178,10 @@ pub fn net_api<C: Context>() -> ParentHandler<C> {
         .subcommand(
             "acme",
             acme::acme_api::<C>().with_about("about.setup-acme-certificate"),
+        )
+        .subcommand(
+            "certificate",
+            certificate::certificate_api::<C>().with_about("about.manage-imported-certificates"),
         )
         .subcommand(
             "dns",

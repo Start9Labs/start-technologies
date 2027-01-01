@@ -5,13 +5,12 @@ import {
   i18nPipe,
   TaskService,
 } from '@start9labs/shared'
-import { ISB, utils } from '@start9labs/start-core'
+import { ISB, IST, T, utils } from '@start9labs/start-core'
 import { TuiButton, TuiIcon } from '@taiga-ui/core'
 import { PatchDB } from 'patch-db-client'
 import { firstValueFrom } from 'rxjs'
 import {
   FormComponent,
-  FormContext,
   FormNote,
 } from 'src/app/routes/portal/components/form.component'
 import { PlaceholderComponent } from 'src/app/routes/portal/components/placeholder.component'
@@ -19,7 +18,12 @@ import { TableComponent } from 'src/app/routes/portal/components/table.component
 import { ApiService } from 'src/app/services/api/embassy-api.service'
 import { FormDialogService } from 'src/app/services/form-dialog.service'
 import { DataModel } from 'src/app/services/patch-db/data-model'
-import { toAuthorityName } from 'src/app/utils/acme'
+import {
+  certProviderFromChoice,
+  certProviderOptions,
+  isAcmeProvider,
+  privateCertProviderChoices,
+} from 'src/app/utils/acme'
 import { configBuilderToSpec } from 'src/app/utils/configBuilderToSpec'
 import {
   GatewayAddressGroup,
@@ -122,7 +126,7 @@ export class GatewayComponent {
     null,
     'Access',
     'Type',
-    ...(this.showCert() ? ['Certificate Authority' as const] : []),
+    ...(this.showCert() ? ['Certificate provider' as const] : []),
     'Transport',
     'URL',
     null,
@@ -146,29 +150,46 @@ export class GatewayComponent {
   }
 
   async addPrivateDomain() {
-    this.formDialog.open<FormContext<{ fqdn: string }>>(FormComponent, {
+    const iface = this.value()
+    const network = await firstValueFrom(
+      this.patch.watch$('serverInfo', 'network'),
+    )
+
+    const addSpec = ISB.InputSpec.of({
+      fqdn: ISB.Value.text({
+        name: this.i18n.transform('Domain'),
+        description: this.i18n.transform(
+          'Enter a fully qualified domain name. Since the domain is for private use, it can be any domain you want, even one you do not control.',
+        ),
+        required: true,
+        default: null,
+        patterns: [utils.Patterns.domain],
+      }).map(f => f.toLowerCase()),
+      ...(iface?.anyAddSsl
+        ? {
+            certProvider: this.certProviderSpec(
+              privateCertProviderChoices(
+                network,
+                this.i18n.transform(
+                  'Keep the current provider (Root CA for a new domain)',
+                )!,
+              ),
+            ),
+          }
+        : {}),
+    })
+
+    this.formDialog.open(FormComponent, {
       label: 'New private domain',
       size: 's',
       data: {
-        spec: await configBuilderToSpec(
-          ISB.InputSpec.of({
-            fqdn: ISB.Value.text({
-              name: this.i18n.transform('Domain'),
-              description: this.i18n.transform(
-                'Enter a fully qualified domain name. Since the domain is for private use, it can be any domain you want, even one you do not control.',
-              ),
-              required: true,
-              default: null,
-              patterns: [utils.Patterns.domain],
-            }).map(f => f.toLowerCase()),
-          }),
-        ),
+        spec: await configBuilderToSpec(addSpec),
         note: this.getSharedHostNote(),
         buttons: [
           {
             text: this.i18n.transform('Save')!,
-            handler: async (value: { fqdn: string }) =>
-              this.savePrivateDomain(value.fqdn),
+            handler: async (input: typeof addSpec._TYPE) =>
+              this.savePrivateDomain(input.fqdn, input.certProvider),
           },
         ],
       },
@@ -183,16 +204,6 @@ export class GatewayComponent {
       this.patch.watch$('serverInfo', 'network'),
     )
 
-    const authorities = Object.keys(network.acme).reduce<
-      Record<string, string>
-    >(
-      (obj, url) => ({
-        ...obj,
-        [url]: toAuthorityName(url),
-      }),
-      { local: toAuthorityName(null) },
-    )
-
     const addSpec = ISB.InputSpec.of({
       fqdn: ISB.Value.text({
         name: this.i18n.transform('Domain'),
@@ -205,13 +216,9 @@ export class GatewayComponent {
       }).map(f => f.toLowerCase()),
       ...(iface.anyAddSsl
         ? {
-            authority: ISB.Value.select({
-              name: this.i18n.transform('Certificate Authority'),
-              description: this.i18n.transform(
-                'Select a Certificate Authority to issue SSL/TLS certificates for this domain',
-              ),
-              values: authorities,
+            certProvider: this.certProviderSpec({
               default: Object.keys(network.acme)[0] || 'local',
+              values: certProviderOptions(network),
             }),
           }
         : {}),
@@ -227,36 +234,43 @@ export class GatewayComponent {
           {
             text: this.i18n.transform('Save')!,
             handler: (input: typeof addSpec._TYPE) =>
-              this.savePublicDomain(input.fqdn, input.authority),
+              this.savePublicDomain(input.fqdn, input.certProvider),
           },
         ],
       },
     })
   }
 
-  private async savePrivateDomain(fqdn: string): Promise<boolean> {
+  private async savePrivateDomain(
+    fqdn: string,
+    selected?: string,
+  ): Promise<boolean> {
+    const certProvider = certProviderFromChoice(selected)
     const iface = this.value()
     const gatewayId = this.gatewayGroup().gatewayId
 
     return this.tasks.run(async () => {
-      let configured: boolean
-      if (this.packageId()) {
-        configured = await this.api.rpc.package.host.address.domain.private.add(
-          {
+      const res = this.packageId()
+        ? await this.api.rpc.package.host.address.domain.private.add({
             fqdn,
             gateway: gatewayId,
+            certProvider,
             package: this.packageId(),
             host: iface?.addressInfo.hostId || '',
-          },
-        )
-      } else {
-        configured = await this.api.rpc.server.host.address.domain.private.add({
-          fqdn,
-          gateway: gatewayId,
-        })
-      }
+          })
+        : await this.api.rpc.server.host.address.domain.private.add({
+            fqdn,
+            gateway: gatewayId,
+            certProvider,
+          })
 
-      await this.domainHealth.checkPrivateDomain(gatewayId, fqdn, configured)
+      const hostname = utils.interfaceDomainName(iface?.addressInfo, fqdn)
+      await this.domainHealth.checkPrivateDomain(
+        gatewayId,
+        hostname,
+        isAcmeProvider(res.certProvider) ? res.certProvider : null,
+        hostname === fqdn ? res : undefined,
+      )
     }, 'Saving')
   }
 
@@ -272,16 +286,28 @@ export class GatewayComponent {
     }
   }
 
+  private certProviderSpec(
+    choices: Pick<IST.ValueSpecSelect, 'default' | 'values'>,
+  ) {
+    return ISB.Value.select({
+      name: this.i18n.transform('Certificate provider'),
+      description: this.i18n.transform(
+        'Select who issues the SSL/TLS certificates for this domain: the root CA of this server, a Certificate Authority, or certificates you imported',
+      ),
+      ...choices,
+    })
+  }
+
   private async savePublicDomain(
     fqdn: string,
-    authority?: 'local' | string,
+    certProvider?: T.CertProvider,
   ): Promise<boolean> {
     const iface = this.value()
     const gatewayId = this.gatewayGroup().gatewayId
     const params = {
       fqdn,
       gateway: gatewayId,
-      acme: !authority || authority === 'local' ? null : authority,
+      certProvider,
       internalPort: iface?.addressInfo.internalPort || 80,
     }
 
@@ -302,14 +328,19 @@ export class GatewayComponent {
           res = await this.api.rpc.server.host.address.domain.public.add(params)
         }
 
+        const hostname = utils.interfaceDomainName(iface?.addressInfo, fqdn)
         await this.domainHealth.checkPublicDomain(
-          fqdn,
+          hostname,
           gatewayId,
-          res,
+          hostname === fqdn ? res : res.port.port,
           this.count(),
           {
             packageId: this.packageId(),
             addSsl: iface?.addSsl ?? false,
+            acme:
+              iface?.addSsl && certProvider && isAcmeProvider(certProvider)
+                ? certProvider
+                : null,
             watch,
           },
         )

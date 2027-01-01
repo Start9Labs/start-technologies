@@ -16,6 +16,7 @@ export class Origin {
     path,
     query: search,
     schemeOverride,
+    subdomain,
   }: BuildOptions): AddressInfo {
     const qpEntries = Object.entries(search)
       .map(
@@ -32,6 +33,7 @@ export class Origin {
       sslScheme: schemeOverride ? schemeOverride.ssl : this.sslScheme,
       suffix: `${path}${qp}`,
       username,
+      subdomain: subdomain ?? null,
     }
   }
 
@@ -56,6 +58,7 @@ export class Origin {
         schemeOverride,
         masked,
         preferredLauncherAddress,
+        subdomain,
       } = serviceInterface.options
 
       const addressInfo = this.build({
@@ -63,6 +66,7 @@ export class Origin {
         path,
         query: search,
         schemeOverride,
+        subdomain,
       })
 
       await serviceInterface.options.effects.exportServiceInterface({
@@ -87,4 +91,5 @@ type BuildOptions = {
   username: string | null
   path: string
   query: Record<string, string>
+  subdomain?: string | null
 }

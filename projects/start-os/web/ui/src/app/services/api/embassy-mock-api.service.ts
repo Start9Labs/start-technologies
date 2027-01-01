@@ -673,6 +673,11 @@ export class MockApiService extends ApiService implements StartupApiService {
         openInternally: false,
       }
     },
+    'net.acme.check-private-domain': async () => {
+      await pauseFor(2000)
+
+      return this.mockPrivateAcmeChecks({ certProvider: 'acme' })!
+    },
     'net.acme.check-challenge': async params => {
       await pauseFor(2000)
 
@@ -1860,21 +1865,25 @@ export class MockApiService extends ApiService implements StartupApiService {
     'server.host.address.domain.public.add': async params => {
       await pauseFor(2000)
 
+      const hostPath = '/serverInfo/network/host'
       const patch: Operation<any>[] = [
         {
           op: PatchOp.ADD,
-          path: `/serverInfo/network/host/publicDomains`,
-          value: {
-            [params.fqdn]: { gateway: params.gateway, acme: params.acme },
-          },
+          path: `${hostPath}/publicDomains/${params.fqdn}`,
+          value: { gateway: params.gateway },
         },
         {
           op: PatchOp.ADD,
-          path: `/serverInfo/network/host/bindings/80/addresses/available/-`,
+          path: `${hostPath}/certProviders/${params.fqdn}`,
+          value: this.mockDomainProvider(hostPath, params),
+        },
+        {
+          op: PatchOp.ADD,
+          path: `${hostPath}/bindings/80/addresses/available/-`,
           value: {
             ssl: true,
             public: true,
-            host: params.fqdn,
+            hostname: params.fqdn,
             port: 443,
             metadata: { kind: 'public-domain', gateway: params.gateway },
           },
@@ -1911,27 +1920,38 @@ export class MockApiService extends ApiService implements StartupApiService {
     'server.host.address.domain.private.add': async params => {
       await pauseFor(2000)
 
+      const hostPath = '/serverInfo/network/host'
+      const certProvider = this.mockDomainProvider(hostPath, params)
       const patch: Operation<any>[] = [
         {
           op: PatchOp.ADD,
-          path: `/serverInfo/network/host/privateDomains/${params.fqdn}`,
-          value: ['eth0'],
+          path: `${hostPath}/privateDomains/${params.fqdn}`,
+          value: [params.gateway],
         },
         {
           op: PatchOp.ADD,
-          path: `/serverInfo/network/host/bindings/80/addresses/available/-`,
+          path: `${hostPath}/certProviders/${params.fqdn}`,
+          value: certProvider,
+        },
+        {
+          op: PatchOp.ADD,
+          path: `${hostPath}/bindings/80/addresses/available/-`,
           value: {
             ssl: true,
             public: false,
-            host: params.fqdn,
+            hostname: params.fqdn,
             port: 443,
-            metadata: { kind: 'private-domain', gateways: ['eth0'] },
+            metadata: { kind: 'private-domain', gateways: [params.gateway] },
           },
         },
       ]
       this.mockRevision(patch)
 
-      return false
+      return {
+        dns: false,
+        certProvider,
+        acme: this.mockPrivateAcmeChecks({ certProvider }),
+      }
     },
     'server.host.address.domain.private.remove': async params => {
       await pauseFor(2000)
@@ -1981,21 +2001,25 @@ export class MockApiService extends ApiService implements StartupApiService {
     'package.host.address.domain.public.add': async params => {
       await pauseFor(2000)
 
+      const hostPath = this.mockHostPath(params.package, params.host)
       const patch: Operation<any>[] = [
         {
           op: PatchOp.ADD,
-          path: `${this.mockHostPath(params.package, params.host)}/publicDomains`,
-          value: {
-            [params.fqdn]: { gateway: params.gateway, acme: params.acme },
-          },
+          path: `${hostPath}/publicDomains/${params.fqdn}`,
+          value: { gateway: params.gateway },
         },
         {
           op: PatchOp.ADD,
-          path: `${this.mockHostPath(params.package, params.host)}/bindings/80/addresses/available/-`,
+          path: `${hostPath}/certProviders/${params.fqdn}`,
+          value: this.mockDomainProvider(hostPath, params),
+        },
+        {
+          op: PatchOp.ADD,
+          path: `${hostPath}/bindings/80/addresses/available/-`,
           value: {
             ssl: true,
             public: true,
-            host: params.fqdn,
+            hostname: params.fqdn,
             port: 443,
             metadata: { kind: 'public-domain', gateway: params.gateway },
           },
@@ -2032,27 +2056,38 @@ export class MockApiService extends ApiService implements StartupApiService {
     'package.host.address.domain.private.add': async params => {
       await pauseFor(2000)
 
+      const hostPath = this.mockHostPath(params.package, params.host)
+      const certProvider = this.mockDomainProvider(hostPath, params)
       const patch: Operation<any>[] = [
         {
           op: PatchOp.ADD,
-          path: `${this.mockHostPath(params.package, params.host)}/privateDomains/${params.fqdn}`,
-          value: ['eth0'],
+          path: `${hostPath}/privateDomains/${params.fqdn}`,
+          value: [params.gateway],
         },
         {
           op: PatchOp.ADD,
-          path: `${this.mockHostPath(params.package, params.host)}/bindings/80/addresses/available/-`,
+          path: `${hostPath}/certProviders/${params.fqdn}`,
+          value: certProvider,
+        },
+        {
+          op: PatchOp.ADD,
+          path: `${hostPath}/bindings/80/addresses/available/-`,
           value: {
             ssl: true,
             public: false,
-            host: params.fqdn,
+            hostname: params.fqdn,
             port: 443,
-            metadata: { kind: 'private-domain', gateways: ['eth0'] },
+            metadata: { kind: 'private-domain', gateways: [params.gateway] },
           },
         },
       ]
       this.mockRevision(patch)
 
-      return false
+      return {
+        dns: false,
+        certProvider,
+        acme: this.mockPrivateAcmeChecks({ certProvider }),
+      }
     },
     'package.host.address.domain.private.remove': async params => {
       await pauseFor(2000)
@@ -2372,6 +2407,43 @@ export class MockApiService extends ApiService implements StartupApiService {
 
   //   return null
   // }
+
+  private mockDomainProvider(
+    hostPath: string,
+    {
+      fqdn,
+      certProvider,
+    }: { fqdn: string; certProvider?: T.CertProvider | null },
+  ): T.CertProvider {
+    return (
+      certProvider ??
+      this.mockData(`${hostPath}/certProviders/${fqdn}`) ??
+      'local'
+    )
+  }
+
+  private mockPrivateAcmeChecks({
+    certProvider,
+  }: {
+    certProvider?: T.CertProvider | null
+  }): T.PrivateAcmeChecks | null {
+    if (!certProvider?.includes('://') && certProvider !== 'acme') return null
+    return {
+      dns: { ipv4: null, ipv6: null },
+      challenge: {
+        eth0: {
+          port: {
+            ip: '0.0.0.0',
+            port: 443,
+            openExternally: false,
+            openInternally: false,
+            hairpinning: false,
+          },
+          portV6: null,
+        },
+      },
+    }
+  }
 
   // `start-os` is the server: its host lives in serverInfo, not packageData
   private mockHostPath(pkg: string, host: string): string {

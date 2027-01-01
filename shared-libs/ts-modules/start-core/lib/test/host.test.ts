@@ -141,6 +141,7 @@ describe('MultiHost.bindPort HTTP proxy configuration', () => {
       expect(bind).toHaveBeenCalledWith({
         id: 'service',
         internalPort: 8080,
+        wildcard: false,
         preferredExternalPort: port,
         transport: ['tcp'],
         secure,
@@ -240,6 +241,7 @@ describe('MultiHost.bindPort HTTP proxy configuration', () => {
     expect(bind).toHaveBeenCalledWith({
       id: 'service',
       internalPort: 8080,
+      wildcard: false,
       preferredExternalPort: 8080,
       secure: { ssl: true },
       addSsl: { preferredExternalPort: 8443, alpn: null },
@@ -294,6 +296,7 @@ describe('MultiHost.bindPort HTTP proxy configuration', () => {
     expect(bind).toHaveBeenCalledWith({
       id: 'service',
       internalPort: 8080,
+      wildcard: false,
       preferredExternalPort: 8443,
       transport: ['tcp'],
       secure: { ssl: true },
@@ -317,6 +320,7 @@ describe('MultiHost.bindPort HTTP proxy configuration', () => {
       expect(bind).toHaveBeenCalledWith({
         id: 'service',
         internalPort: 8080,
+        wildcard: false,
         preferredExternalPort: port,
         transport,
         secure: { ssl: false },
@@ -327,6 +331,7 @@ describe('MultiHost.bindPort HTTP proxy configuration', () => {
       expect(bind).toHaveBeenLastCalledWith({
         id: 'service',
         internalPort: 8080,
+        wildcard: false,
         preferredExternalPort: port,
         transport,
         secure: { ssl: false },
@@ -349,6 +354,7 @@ describe('MultiHost.bindPort HTTP proxy configuration', () => {
       expect(bind).toHaveBeenCalledWith({
         id: 'service',
         internalPort: 8080,
+        wildcard: false,
         preferredExternalPort: 8080,
         secure,
         addSsl: null,
@@ -368,6 +374,7 @@ describe('MultiHost.bindPort HTTP proxy configuration', () => {
     expect(bind).toHaveBeenCalledWith({
       id: 'service',
       internalPort: 8080,
+      wildcard: false,
       preferredExternalPort: 8080,
       secure: null,
       addSsl: { preferredExternalPort: 8443, alpn: null },
@@ -399,4 +406,31 @@ describe('MultiHost.bindPort HTTP proxy configuration', () => {
     // @ts-expect-error DNS SSL options have no HTTP auth.
     accept({ protocol: 'dns', addSsl: { auth: null } })
   })
+})
+
+describe('MultiHost wildcard', () => {
+  test.each([
+    [{}, false],
+    [{ wildcard: true }, true],
+  ] as const)(
+    'a host created with %j binds wildcard %s',
+    async (opts, wildcard) => {
+      const bind = jest.fn(async () => null)
+      const host = new MultiHost({
+        effects: { bind } as unknown as Effects,
+        id: 'service',
+        ...opts,
+      })
+      await host.bindPort(8080, { protocol: 'http' })
+      await host.bindPort(9000, { protocol: null, preferredExternalPort: 9000 })
+      expect(bind).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ wildcard }),
+      )
+      expect(bind).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ wildcard }),
+      )
+    },
+  )
 })

@@ -22,7 +22,7 @@ import { DomainHealthService } from './domain-health.service'
           tuiSwitch
           size="s"
           [showIcons]="false"
-          [disabled]="toggling()"
+          [disabled]="toggling() || !!address.conflicts.length"
           [ngModel]="address.enabled"
           (ngModelChange)="onToggleEnabled()"
         />
@@ -117,6 +117,18 @@ import { DomainHealthService } from './domain-health.service'
                 {{ address.url }}
               }
             </span>
+          }
+          @if (address.conflicts.length) {
+            <tui-icon
+              class="g-warning"
+              icon="@tui.triangle-alert"
+              [tuiTooltip]="
+                ('Off while another address holds a name under this wildcard domain. Remove this domain or the other name.'
+                  | i18n) +
+                ' ' +
+                address.conflicts.join(', ')
+              "
+            />
           }
           @if (address.allIpsDisabled) {
             <tui-icon
@@ -290,14 +302,13 @@ export class GatewayItemComponent {
   readonly showCert = input(false)
   readonly transportLabel = utils.transportLabel
   readonly urlParts = computed(() => {
-    const { url, hostnameInfo } = this.address()
-    const { hostname } = hostnameInfo
-    const idx = url.indexOf(hostname)
-    if (idx === -1) return null
+    const { url, servedHostname: hostname } = this.address()
+    const start = url.indexOf(hostname)
+    if (start === -1) return null
     return {
-      prefix: url.slice(0, idx),
+      prefix: url.slice(0, start),
       hostname,
-      suffix: url.slice(idx + hostname.length),
+      suffix: url.slice(start + hostname.length),
     }
   })
 

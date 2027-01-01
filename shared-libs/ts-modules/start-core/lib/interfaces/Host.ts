@@ -128,12 +128,21 @@ export type BindPortRangeOptions = {
   numberOfPorts: number
 }
 
+export type MultiHostOptions = {
+  /**
+   * Routes every name one label below this host's domains to it, such as
+   * `app.example.com` for `example.com`. No other host may hold such a name.
+   * Interfaces on a wildcard host may set a `subdomain`.
+   */
+  wildcard?: boolean
+}
+
 export class MultiHost {
   constructor(
     readonly options: {
       effects: Effects
       id: string
-    },
+    } & MultiHostOptions,
   ) {}
 
   /**
@@ -318,6 +327,7 @@ export class MultiHost {
     const binderOptions = {
       id: this.options.id,
       internalPort,
+      wildcard: this.options.wildcard ?? false,
       ...bindOptions,
       proxy: resolveProxyOptions(null, options.proxy),
     }
@@ -352,6 +362,7 @@ export class MultiHost {
     await this.options.effects.bind({
       id: this.options.id,
       internalPort,
+      wildcard: this.options.wildcard ?? false,
       preferredExternalPort,
       transport: options.transport ?? [...protoInfo.transport],
       addSsl,

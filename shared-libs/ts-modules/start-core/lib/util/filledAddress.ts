@@ -239,18 +239,62 @@ const negate =
   (a: A) =>
     !fn(a)
 const unique = <A>(values: A[]) => Array.from(new Set(values))
+/** Whether the host serves the interface at this address. */
+export const addressServesInterface = (
+  host: Pick<Host, 'wildcard'>,
+  { subdomain }: AddressInfo,
+  hostname: HostnameInfo,
+): boolean => !subdomain || (host.wildcard && takesSubdomains(hostname))
+
+function takesSubdomains(h: HostnameInfo): boolean {
+  return (
+    (h.metadata.kind === 'public-domain' ||
+      h.metadata.kind === 'private-domain') &&
+    !isBridge(h)
+  )
+}
+
+/** Names that block this interface's TLS route or subdomain URL. */
+export function interfaceAddressConflicts(
+  host: Pick<Host, 'domainConflicts'>,
+  { subdomain }: AddressInfo,
+  hostname: HostnameInfo,
+): string[] {
+  return (hostname.ssl || subdomain) && takesSubdomains(hostname)
+    ? (host.domainConflicts?.[hostname.hostname] ?? [])
+    : []
+}
+
+/** The hostname served at a configured domain, including the interface's subdomain. */
+export function interfaceDomainName(
+  address: Pick<AddressInfo, 'subdomain'> | undefined,
+  domain: string,
+): string {
+  return address?.subdomain ? `${address.subdomain}.${domain}` : domain
+}
+
+/** The interface's hostname at an address it serves. */
+export function interfaceHostname(
+  address: AddressInfo,
+  hostname: HostnameInfo,
+): string {
+  return takesSubdomains(hostname)
+    ? interfaceDomainName(address, hostname.hostname)
+    : hostname.hostname
+}
+
+/** The interface's URL at an address it serves; see {@link addressServesInterface}. */
 export const addressHostToUrl = (
-  { scheme, sslScheme, username, suffix }: AddressInfo,
+  address: AddressInfo,
   hostname: HostnameInfo,
 ): UrlString => {
+  const { scheme, sslScheme, username, suffix } = address
   const effectiveScheme = hostname.ssl ? sslScheme : scheme
-  let host: string
+  let host = interfaceHostname(address, hostname)
   if (hostname.metadata.kind === 'ipv6') {
-    host = IPV6_LINK_LOCAL.contains(hostname.hostname)
-      ? `[${hostname.hostname}%${hostname.metadata.scopeId}]`
-      : `[${hostname.hostname}]`
-  } else {
-    host = hostname.hostname
+    host = IPV6_LINK_LOCAL.contains(host)
+      ? `[${host}%${hostname.metadata.scopeId}]`
+      : `[${host}]`
   }
   let portStr = ''
   if (hostname.port !== null) {
@@ -455,7 +499,13 @@ export const filledAddress = (
 ): FilledAddressInfo => {
   const toUrl = addressHostToUrl.bind(null, addressInfo)
   const binding = host.bindings[addressInfo.internalPort]
-  const hostnames = binding ? getEnabledAddresses(binding.addresses) : []
+  const hostnames = binding
+    ? getEnabledAddresses(binding.addresses).filter(
+        h =>
+          addressServesInterface(host, addressInfo, h) &&
+          !interfaceAddressConflicts(host, addressInfo, h).length,
+      )
+    : []
 
   function filledAddressFromHostnames<F extends Filter>(
     hostnames: HostnameInfo[],

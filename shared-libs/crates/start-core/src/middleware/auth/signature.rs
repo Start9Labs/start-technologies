@@ -1027,6 +1027,7 @@ mod tests {
                 scheme: Some("http".into()),
                 ssl_scheme: Some("https".into()),
                 suffix: String::new(),
+                subdomain: None,
             },
             interface_type: ServiceInterfaceType::Ui,
             preferred_launcher_address: None,

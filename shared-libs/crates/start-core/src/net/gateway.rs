@@ -996,7 +996,16 @@ pub async fn check_port(
 /// `port` on `gateway`. `None` when the gateway has no GUA.
 pub async fn check_port_v6(
     ctx: RpcContext,
+    params: CheckPortParams,
+) -> Result<Option<CheckPortV6Res>, Error> {
+    check_port_on_gua(ctx, params, None).await
+}
+
+/// When specified, the GUA must belong to the gateway.
+pub(super) async fn check_port_on_gua(
+    ctx: RpcContext,
     CheckPortParams { port, gateway }: CheckPortParams,
+    requested: Option<Ipv6Addr>,
 ) -> Result<Option<CheckPortV6Res>, Error> {
     let db = ctx.db.peek().await;
     let base_urls = db.as_public().as_server_info().as_echoip_urls().de()?;
@@ -1015,35 +1024,38 @@ pub async fn check_port_v6(
             ErrorKind::NotFound,
         )
     })?;
+    let Some(gua) = gateway_gua(ip_info, requested) else {
+        return Ok(None);
+    };
     check_gua_port(
         &gateway,
-        ip_info,
+        gua,
         port,
         &base_urls,
         &ctx.net_controller.port_map,
     )
     .await
+    .map(Some)
 }
 
-/// Probe the box's IPv6 GUA reachability at `port` on `gateway`, if it has one.
-/// v6 is NAT-free — the GUA is the box's own address — so "external" reachability
-/// is just whether the upstream firewall lets an inbound connection through; there
-/// is no hairpinning. An open PCP pinhole is taken as reachable; otherwise the
-/// echoip backends (which support v6) probe the GUA from outside.
+fn gateway_gua(ip_info: &IpInfo, requested: Option<Ipv6Addr>) -> Option<Ipv6Addr> {
+    ip_info
+        .subnets
+        .iter()
+        .find_map(|subnet| match subnet.addr() {
+            IpAddr::V6(ip) if !ipv6_is_local(ip) && requested.is_none_or(|r| r == ip) => Some(ip),
+            _ => None,
+        })
+}
+
+/// An open PCP pinhole counts as externally reachable without an echoip probe.
 async fn check_gua_port(
     gateway: &GatewayId,
-    ip_info: &IpInfo,
+    gua: Ipv6Addr,
     port: u16,
     base_urls: &[Url],
     port_map: &crate::net::port_map::PortMapController,
-) -> Result<Option<CheckPortV6Res>, Error> {
-    let Some(gua) = ip_info.subnets.iter().find_map(|s| match s.addr() {
-        IpAddr::V6(v6) if !ipv6_is_local(v6) => Some(v6),
-        _ => None,
-    }) else {
-        return Ok(None);
-    };
-
+) -> Result<CheckPortV6Res, Error> {
     let open_internally = tokio::time::timeout(
         Duration::from_secs(5),
         tokio::net::TcpStream::connect(SocketAddr::new(IpAddr::V6(gua), port)),
@@ -1057,11 +1069,11 @@ async fn check_gua_port(
     )
     .await
     {
-        return Ok(Some(CheckPortV6Res {
+        return Ok(CheckPortV6Res {
             ip: gua,
             open_externally: true,
             open_internally,
-        }));
+        });
     }
 
     let client = reqwest::Client::builder();
@@ -1093,11 +1105,11 @@ async fn check_gua_port(
         }
     }
 
-    Ok(Some(CheckPortV6Res {
+    Ok(CheckPortV6Res {
         ip: gua,
         open_externally,
         open_internally,
-    }))
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -4479,6 +4491,24 @@ mod echoip_http_tests {
             }
         });
         (url, server.into())
+    }
+
+    #[test]
+    fn a_named_gua_probe_uses_the_requested_address_on_its_gateway() {
+        let info = IpInfo {
+            subnets: ["2001:db8::1/64", "2001:db8::2/64", "fd00::1/64"]
+                .into_iter()
+                .map(|subnet| subnet.parse::<IpNet>().unwrap())
+                .collect(),
+            ..Default::default()
+        };
+        let second = "2001:db8::2".parse().unwrap();
+        assert_eq!(gateway_gua(&info, Some(second)), Some(second));
+        assert_eq!(
+            gateway_gua(&info, Some("2001:db8::3".parse().unwrap())),
+            None
+        );
+        assert_eq!(gateway_gua(&info, Some("fd00::1".parse().unwrap())), None);
     }
 
     #[tokio::test]

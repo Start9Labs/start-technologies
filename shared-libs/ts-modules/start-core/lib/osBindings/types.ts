@@ -60,6 +60,20 @@ export type CapabilityVerdict = z.output<typeof schemas.CapabilityVerdict>
 export type CapabilityVerdictInput = z.input<typeof schemas.CapabilityVerdict>
 export type Celsius = z.output<typeof schemas.Celsius>
 export type CelsiusInput = z.input<typeof schemas.Celsius>
+
+/**
+ * Where a domain's certificate comes from: `local` for the server's root CA,
+ * an ACME directory URL (or `letsencrypt` / `letsencrypt-staging`), or the
+ * name certificates were imported under.
+ */
+export type CertProvider = z.output<typeof schemas.CertProvider>
+
+/**
+ * Where a domain's certificate comes from: `local` for the server's root CA,
+ * an ACME directory URL (or `letsencrypt` / `letsencrypt-staging`), or the
+ * name certificates were imported under.
+ */
+export type CertProviderInput = z.input<typeof schemas.CertProvider>
 export type CheckPortRes = z.output<typeof schemas.CheckPortRes>
 export type CheckPortResInput = z.input<typeof schemas.CheckPortRes>
 
@@ -196,6 +210,18 @@ export type ImageId = z.output<typeof schemas.ImageId>
 export type ImageIdInput = z.input<typeof schemas.ImageId>
 export type ImageMetadata = z.output<typeof schemas.ImageMetadata>
 export type ImageMetadataInput = z.input<typeof schemas.ImageMetadata>
+
+/**
+ * What the operator sees of an imported certificate.
+ */
+export type ImportedCertificate = z.output<typeof schemas.ImportedCertificate>
+
+/**
+ * What the operator sees of an imported certificate.
+ */
+export type ImportedCertificateInput = z.input<
+  typeof schemas.ImportedCertificate
+>
 
 /**
  * An AES-256-CTR keystream with a 128-bit big-endian counter starting at `iv`.
@@ -754,6 +780,12 @@ export type CheckDnsParams = z.output<typeof schemas.CheckDnsParams>
 export type CheckDnsParamsInput = z.input<typeof schemas.CheckDnsParams>
 export type CheckPortParams = z.output<typeof schemas.CheckPortParams>
 export type CheckPortParamsInput = z.input<typeof schemas.CheckPortParams>
+export type CheckPrivateDomainParams = z.output<
+  typeof schemas.CheckPrivateDomainParams
+>
+export type CheckPrivateDomainParamsInput = z.input<
+  typeof schemas.CheckPrivateDomainParams
+>
 export type CifsRemoveParams = z.output<typeof schemas.CifsRemoveParams>
 export type CifsRemoveParamsInput = z.input<typeof schemas.CifsRemoveParams>
 export type CifsUpdateParams = z.output<typeof schemas.CifsUpdateParams>
@@ -956,6 +988,12 @@ export type HostnameMetadata = z.output<typeof schemas.HostnameMetadata>
 export type HostnameMetadataInput = z.input<typeof schemas.HostnameMetadata>
 export type ImageSource = z.output<typeof schemas.ImageSource>
 export type ImageSourceInput = z.input<typeof schemas.ImageSource>
+export type ImportCertificateParams = z.output<
+  typeof schemas.ImportCertificateParams
+>
+export type ImportCertificateParamsInput = z.input<
+  typeof schemas.ImportCertificateParams
+>
 export type InfoParams = z.output<typeof schemas.InfoParams>
 export type InfoParamsInput = z.input<typeof schemas.InfoParams>
 export type InitAcmeParams = z.output<typeof schemas.InitAcmeParams>
@@ -1136,6 +1174,12 @@ export type RemoveAcmeParams = z.output<typeof schemas.RemoveAcmeParams>
 export type RemoveAcmeParamsInput = z.input<typeof schemas.RemoveAcmeParams>
 export type RemoveAdminParams = z.output<typeof schemas.RemoveAdminParams>
 export type RemoveAdminParamsInput = z.input<typeof schemas.RemoveAdminParams>
+export type RemoveCertificateParams = z.output<
+  typeof schemas.RemoveCertificateParams
+>
+export type RemoveCertificateParamsInput = z.input<
+  typeof schemas.RemoveCertificateParams
+>
 export type RemoveKeyParams = z.output<typeof schemas.RemoveKeyParams>
 export type RemoveKeyParamsInput = z.input<typeof schemas.RemoveKeyParams>
 export type RemoveMirrorParams = z.output<typeof schemas.RemoveMirrorParams>
@@ -1464,6 +1508,20 @@ export type PackagePlugin = z.output<typeof schemas.PackagePlugin>
 export type PackagePluginInput = z.input<typeof schemas.PackagePlugin>
 export type PartitionInfo = z.output<typeof schemas.PartitionInfo>
 export type PartitionInfoInput = z.input<typeof schemas.PartitionInfo>
+
+/**
+ * An ACME authority validates a private domain over the internet: public DNS
+ * must name a gateway's WAN IP, and that gateway must forward the challenge
+ * port to this server.
+ */
+export type PrivateAcmeChecks = z.output<typeof schemas.PrivateAcmeChecks>
+
+/**
+ * An ACME authority validates a private domain over the internet: public DNS
+ * must name a gateway's WAN IP, and that gateway must forward the challenge
+ * port to this server.
+ */
+export type PrivateAcmeChecksInput = z.input<typeof schemas.PrivateAcmeChecks>
 export type Progress = z.output<typeof schemas.Progress>
 export type ProgressInput = z.input<typeof schemas.Progress>
 export type ProxyOptions = z.output<typeof schemas.ProxyOptions>
@@ -1544,6 +1602,10 @@ export type WifiListInfo = z.output<typeof schemas.WifiListInfo>
 export type WifiListInfoInput = z.input<typeof schemas.WifiListInfo>
 export type ActionResult = z.output<typeof schemas.ActionResult>
 export type ActionResultInput = z.input<typeof schemas.ActionResult>
+export type AddPrivateDomainRes = z.output<typeof schemas.AddPrivateDomainRes>
+export type AddPrivateDomainResInput = z.input<
+  typeof schemas.AddPrivateDomainRes
+>
 export type AddSslOptions = z.output<typeof schemas.AddSslOptions>
 export type AddSslOptionsInput = z.input<typeof schemas.AddSslOptions>
 

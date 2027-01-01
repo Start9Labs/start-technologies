@@ -55,6 +55,7 @@ const host = (available: T.HostnameInfo[]): T.Host =>
           disabled: [],
           guaWan: [],
           lanEnabled: [],
+          heldOff: [],
           available,
         },
         interfaces: {
@@ -72,6 +73,7 @@ const host = (available: T.HostnameInfo[]): T.Host =>
               scheme: 'http',
               sslScheme: 'https',
               suffix: '',
+              subdomain: null,
             },
           },
         },
@@ -80,6 +82,9 @@ const host = (available: T.HostnameInfo[]): T.Host =>
     bindingRanges: {},
     publicDomains: {},
     privateDomains: {},
+    certProviders: {},
+    wildcard: false,
+    domainConflicts: {},
     portForwards: [],
   }) as unknown as T.Host
 

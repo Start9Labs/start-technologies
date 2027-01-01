@@ -9,7 +9,6 @@ use axum::middleware::Next;
 use axum::response::Response;
 use http::Uri;
 use http::uri::{Authority, Scheme};
-use imbl_value::InternedString;
 
 use crate::GatewayId;
 use crate::context::RpcContext;
@@ -108,15 +107,13 @@ fn package_service_tls_port(
     gateway: &GatewayId,
     name: &str,
 ) -> Result<Option<u16>, Error> {
-    let key = InternedString::from(name);
     for (_, package) in db.as_public().as_package_data().as_entries()? {
         for (_, host) in package.as_hosts().as_entries()? {
-            if !host.as_private_domains().contains_key(&key)?
-                && !host.as_public_domains().contains_key(&key)?
-            {
+            let Some(domain) = host.domain_serving(name)? else {
                 continue;
-            }
-            if let Some(port) = browser_https_port(host.as_bindings().de()?.values(), gateway, name)
+            };
+            if let Some(port) =
+                browser_https_port(host.as_bindings().de()?.values(), gateway, &domain)
             {
                 return Ok(Some(port));
             }
@@ -216,6 +213,7 @@ mod test {
                 scheme: plain_scheme(ssl_scheme).map(InternedString::intern),
                 ssl_scheme: ssl_scheme.map(InternedString::intern),
                 suffix: String::new(),
+                subdomain: None,
             },
             interface_type: kind,
             preferred_launcher_address: None,
@@ -404,6 +402,7 @@ mod test {
             "bindingRanges": {},
             "publicDomains": {},
             "privateDomains": { domain: ["eth0"] },
+            "wildcard": false,
             "portForwards": [],
         })
     }
@@ -423,6 +422,7 @@ mod test {
             "bindingRanges": {},
             "publicDomains": {},
             "privateDomains": {},
+            "wildcard": false,
             "portForwards": [],
         })
     }

@@ -13,7 +13,7 @@ use crate::db::model::public::{
     GatewayType, IpInfo, NetworkInfo, NetworkInterfaceInfo, NetworkInterfaceType,
 };
 use crate::mcp::{EFFECT, Effect};
-use crate::net::host::all_hosts;
+use crate::net::host::{all_hosts, reconcile_domain_conflicts};
 use crate::prelude::*;
 
 pub(crate) const INBOUND_GATEWAY_MARKER: &str = "# inbound: yes";
@@ -264,8 +264,7 @@ pub async fn remove_tunnel(
                 })?;
                 host.update_addresses(&hostname, &gateways, &ports)?;
             }
-
-            Ok(())
+            reconcile_domain_conflicts(db)
         })
         .await
         .result?;
@@ -293,8 +292,7 @@ pub async fn remove_tunnel(
                 })?;
                 host.update_addresses(&hostname, &gateways, &ports)?;
             }
-
-            Ok(())
+            reconcile_domain_conflicts(db)
         })
         .await
         .result?;

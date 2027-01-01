@@ -2890,6 +2890,21 @@ backup.volume.volumes:
   fr_FR: "Volumes"
   pl_PL: "Woluminy"
 
+# service/effects/net/interface.rs
+net.interface.subdomain-invalid:
+  en_US: "\"%{subdomain}\" is not a valid subdomain: use one DNS label of lowercase letters, digits and hyphens"
+  de_DE: "„%{subdomain}“ ist keine gültige Subdomain: Verwenden Sie ein einzelnes DNS-Label aus Kleinbuchstaben, Ziffern und Bindestrichen"
+  es_ES: "«%{subdomain}» no es un subdominio válido: use una sola etiqueta DNS con letras minúsculas, dígitos y guiones"
+  fr_FR: "« %{subdomain} » n'est pas un sous-domaine valide : utilisez un seul libellé DNS composé de lettres minuscules, de chiffres et de tirets"
+  pl_PL: "„%{subdomain}” nie jest prawidłową subdomeną: użyj jednej etykiety DNS z małych liter, cyfr i łączników"
+
+net.interface.subdomain-requires-wildcard:
+  en_US: "an interface subdomain requires a wildcard host"
+  de_DE: "eine Schnittstellen-Subdomain erfordert einen Wildcard-Host"
+  es_ES: "un subdominio de interfaz requiere un host comodín"
+  fr_FR: "un sous-domaine d'interface nécessite un hôte générique"
+  pl_PL: "subdomena interfejsu wymaga hosta wieloznacznego"
+
 # service/effects/net/plugin.rs
 net.plugin.manifest-missing-plugin:
   en_US: "manifest does not declare the \"%{plugin}\" plugin"
@@ -2905,13 +2920,105 @@ net.plugin.binding-not-found:
   fr_FR: "liaison introuvable : %{binding}"
   pl_PL: "powiązanie nie znalezione: %{binding}"
 
+# net/certificate.rs
+net.certificate.expired:
+  en_US: "the certificate is expired or not yet valid"
+  de_DE: "das Zertifikat ist abgelaufen oder noch nicht gültig"
+  es_ES: "el certificado ha caducado o aún no es válido"
+  fr_FR: "le certificat a expiré ou n'est pas encore valide"
+  pl_PL: "certyfikat wygasł lub nie jest jeszcze ważny"
+
+net.certificate.invalid:
+  en_US: "the certificate chain or private key is not valid PEM"
+  de_DE: "die Zertifikatskette oder der private Schlüssel ist kein gültiges PEM"
+  es_ES: "la cadena de certificados o la clave privada no es PEM válido"
+  fr_FR: "la chaîne de certificats ou la clé privée n'est pas un PEM valide"
+  pl_PL: "łańcuch certyfikatów lub klucz prywatny nie jest prawidłowym PEM"
+
+net.certificate.invalid-provider:
+  en_US: "\"%{provider}\" is not a valid certificate provider"
+  de_DE: "„%{provider}“ ist kein gültiger Zertifikatsanbieter"
+  es_ES: "«%{provider}» no es un proveedor de certificados válido"
+  fr_FR: "« %{provider} » n'est pas un fournisseur de certificats valide"
+  pl_PL: "„%{provider}” nie jest prawidłowym dostawcą certyfikatów"
+
+net.certificate.key-mismatch:
+  en_US: "the private key does not belong to the first certificate of the chain"
+  de_DE: "der private Schlüssel gehört nicht zum ersten Zertifikat der Kette"
+  es_ES: "la clave privada no pertenece al primer certificado de la cadena"
+  fr_FR: "la clé privée n'appartient pas au premier certificat de la chaîne"
+  pl_PL: "klucz prywatny nie należy do pierwszego certyfikatu w łańcuchu"
+
+net.certificate.no-names:
+  en_US: "the certificate names no DNS names"
+  de_DE: "das Zertifikat enthält keine DNS-Namen"
+  es_ES: "el certificado no incluye nombres DNS"
+  fr_FR: "le certificat ne contient aucun nom DNS"
+  pl_PL: "certyfikat nie zawiera żadnych nazw DNS"
+
+net.certificate.table-expires:
+  en_US: "EXPIRES"
+  de_DE: "LÄUFT AB"
+  es_ES: "CADUCA"
+  fr_FR: "EXPIRE"
+  pl_PL: "WYGASA"
+
+net.certificate.table-fingerprint:
+  en_US: "FINGERPRINT"
+  de_DE: "FINGERABDRUCK"
+  es_ES: "HUELLA"
+  fr_FR: "EMPREINTE"
+  pl_PL: "ODCISK"
+
+net.certificate.table-names:
+  en_US: "NAMES"
+  de_DE: "NAMEN"
+  es_ES: "NOMBRES"
+  fr_FR: "NOMS"
+  pl_PL: "NAZWY"
+
+net.certificate.table-provider:
+  en_US: "PROVIDER"
+  de_DE: "ANBIETER"
+  es_ES: "PROVEEDOR"
+  fr_FR: "FOURNISSEUR"
+  pl_PL: "DOSTAWCA"
+
+net.certificate.unknown-provider:
+  en_US: "no certificate provider \"%{provider}\" exists; add the ACME provider or import a certificate first"
+  de_DE: "Es gibt keinen Zertifikatsanbieter „%{provider}“; fügen Sie zuerst den ACME-Anbieter hinzu oder importieren Sie ein Zertifikat"
+  es_ES: "no existe el proveedor de certificados «%{provider}»; añada primero el proveedor ACME o importe un certificado"
+  fr_FR: "aucun fournisseur de certificats « %{provider} » n'existe ; ajoutez d'abord le fournisseur ACME ou importez un certificat"
+  pl_PL: "dostawca certyfikatów „%{provider}” nie istnieje; najpierw dodaj dostawcę ACME lub zaimportuj certyfikat"
+
 # net/host/address.rs
+net.host.domain-is-wildcard:
+  en_US: 'Enter the base domain without the wildcard in "%{domain}"'
+  de_DE: 'Geben Sie die Basisdomain ohne den Platzhalter in „%{domain}“ ein'
+  es_ES: 'Introduzca el dominio base sin el comodín de «%{domain}»'
+  fr_FR: 'Saisissez le domaine de base sans le caractère générique dans « %{domain} »'
+  pl_PL: 'Wpisz domenę bazową bez symbolu wieloznacznego w „%{domain}”'
+
+net.host.domain-under-wildcard:
+  en_US: "%{domain} is under %{wildcard}, which a wildcard host holds"
+  de_DE: "%{domain} liegt unter %{wildcard}, das ein Wildcard-Host belegt"
+  es_ES: "%{domain} está bajo %{wildcard}, que ocupa un host comodín"
+  fr_FR: "%{domain} se trouve sous %{wildcard}, détenu par un hôte générique"
+  pl_PL: "%{domain} znajduje się pod %{wildcard}, zajętą przez host wieloznaczny"
+
 net.host.private-domain-is-server-mdns:
   en_US: '"%{domain}" is the server mDNS name and cannot be assigned as a private domain'
   de_DE: '„%{domain}“ ist der mDNS-Name des Servers und kann nicht als private Domain zugewiesen werden'
   es_ES: '«%{domain}» es el nombre mDNS del servidor y no se puede asignar como dominio privado'
   fr_FR: '« %{domain} » est le nom mDNS du serveur et ne peut pas être attribué comme domaine privé'
   pl_PL: '„%{domain}” jest nazwą mDNS serwera i nie może zostać przypisana jako domena prywatna'
+
+net.host.wildcard-covers-domain:
+  en_US: "this wildcard host's %{wildcard} would cover %{domain}, which another host holds"
+  de_DE: "%{wildcard} dieses Wildcard-Hosts würde %{domain} abdecken, das ein anderer Host belegt"
+  es_ES: "%{wildcard} de este host comodín cubriría %{domain}, que ocupa otro host"
+  fr_FR: "%{wildcard} de cet hôte générique couvrirait %{domain}, détenu par un autre hôte"
+  pl_PL: "%{wildcard} tego hosta wieloznacznego objęłaby %{domain}, zajętą przez inny host"
 
 # net/host/binding.rs
 net.host.binding.address-kind-ipv4:
@@ -5615,6 +5722,41 @@ help.arg.backup-target-name:
   fr_FR: "Nom de la cible de sauvegarde"
   pl_PL: "Nazwa miejsca docelowego kopii zapasowej"
 
+help.arg.cert-fingerprint:
+  en_US: "SHA-256 fingerprint of the certificate; omit to remove every certificate of the provider"
+  de_DE: "SHA-256-Fingerabdruck des Zertifikats; weglassen, um alle Zertifikate des Anbieters zu entfernen"
+  es_ES: "Huella SHA-256 del certificado; omítala para eliminar todos los certificados del proveedor"
+  fr_FR: "Empreinte SHA-256 du certificat ; omettez-la pour supprimer tous les certificats du fournisseur"
+  pl_PL: "Odcisk SHA-256 certyfikatu; pomiń, aby usunąć wszystkie certyfikaty dostawcy"
+
+help.arg.cert-fullchain-path:
+  en_US: "Path to the PEM certificate chain, leaf first"
+  de_DE: "Pfad zur PEM-Zertifikatskette, Endzertifikat zuerst"
+  es_ES: "Ruta a la cadena de certificados PEM, con el certificado final primero"
+  fr_FR: "Chemin vers la chaîne de certificats PEM, certificat final en premier"
+  pl_PL: "Ścieżka do łańcucha certyfikatów PEM, zaczynając od certyfikatu końcowego"
+
+help.arg.cert-key-path:
+  en_US: "Path to the PEM private key of the certificate"
+  de_DE: "Pfad zum privaten PEM-Schlüssel des Zertifikats"
+  es_ES: "Ruta a la clave privada PEM del certificado"
+  fr_FR: "Chemin vers la clé privée PEM du certificat"
+  pl_PL: "Ścieżka do klucza prywatnego PEM certyfikatu"
+
+help.arg.cert-provider:
+  en_US: "Certificate provider: local, an ACME provider, or an imported certificate provider"
+  de_DE: "Zertifikatsanbieter: local, ein ACME-Anbieter oder ein importierter Zertifikatsanbieter"
+  es_ES: "Proveedor de certificados: local, un proveedor ACME o un proveedor de certificados importados"
+  fr_FR: "Fournisseur de certificats : local, un fournisseur ACME ou un fournisseur de certificats importés"
+  pl_PL: "Dostawca certyfikatów: local, dostawca ACME lub dostawca zaimportowanych certyfikatów"
+
+help.arg.cert-provider-name:
+  en_US: "Name the certificates are imported under"
+  de_DE: "Name, unter dem die Zertifikate importiert werden"
+  es_ES: "Nombre con el que se importan los certificados"
+  fr_FR: "Nom sous lequel les certificats sont importés"
+  pl_PL: "Nazwa, pod którą importowane są certyfikaty"
+
 help.arg.exec-stdin:
   en_US: "Text written to the command's standard input"
   de_DE: "Text, der in die Standardeingabe des Befehls geschrieben wird"
@@ -7838,6 +7980,13 @@ about.check-acme-challenge-reachability:
   fr_FR: "Vérifier si le port sur lequel une autorité de certification valide est accessible"
   pl_PL: "Sprawdź, czy port, na którym weryfikuje urząd certyfikacji, jest osiągalny"
 
+about.check-acme-private-domain:
+  en_US: "Check what an ACME certificate authority needs to validate a private domain"
+  de_DE: "Prüfen, was eine ACME-Zertifizierungsstelle zur Validierung einer privaten Domain benötigt"
+  es_ES: "Comprobar lo que necesita una autoridad de certificación ACME para validar un dominio privado"
+  fr_FR: "Vérifier ce dont une autorité de certification ACME a besoin pour valider un domaine privé"
+  pl_PL: "Sprawdź, czego urząd certyfikacji ACME potrzebuje do weryfikacji domeny prywatnej"
+
 about.check-dns-configuration:
   en_US: "Check DNS configuration for a gateway"
   de_DE: "DNS-Konfiguration für ein Gateway prüfen"
@@ -8166,6 +8315,20 @@ about.commands-trusted-keys:
   es_ES: "Administrar las claves en las que este servidor confía para paquetes y actualizaciones de StartOS"
   fr_FR: "Gérer les clés auxquelles ce serveur fait confiance pour les paquets et les mises à jour de StartOS"
   pl_PL: "Zarządzaj kluczami, którym ten serwer ufa w przypadku pakietów i aktualizacji StartOS"
+
+about.import-certificate:
+  en_US: "Import a certificate and its private key under a provider name"
+  de_DE: "Ein Zertifikat und seinen privaten Schlüssel unter einem Anbieternamen importieren"
+  es_ES: "Importar un certificado y su clave privada con un nombre de proveedor"
+  fr_FR: "Importer un certificat et sa clé privée sous un nom de fournisseur"
+  pl_PL: "Zaimportuj certyfikat i jego klucz prywatny pod nazwą dostawcy"
+
+about.list-certificates:
+  en_US: "List imported certificates"
+  de_DE: "Importierte Zertifikate auflisten"
+  es_ES: "Listar los certificados importados"
+  fr_FR: "Lister les certificats importés"
+  pl_PL: "Wyświetl zaimportowane certyfikaty"
 
 about.list-http-redirects:
   en_US: "List the port-80 HTTP→HTTPS redirect status of every public IPv4"
@@ -8720,6 +8883,13 @@ about.list-trusted-keys:
   fr_FR: "Lister les clés de confiance et ce pour quoi chacune est approuvée"
   pl_PL: "Wyświetl zaufane klucze i to, do czego każdy jest zaufany"
 
+about.manage-imported-certificates:
+  en_US: "Manage imported certificates"
+  de_DE: "Importierte Zertifikate verwalten"
+  es_ES: "Administrar certificados importados"
+  fr_FR: "Gérer les certificats importés"
+  pl_PL: "Zarządzaj zaimportowanymi certyfikatami"
+
 about.print-shell-completions:
   en_US: "Print a shell completion script"
   de_DE: "Ein Shell-Vervollständigungsskript ausgeben"
@@ -9147,6 +9317,13 @@ about.publish-s9pk:
   es_ES: "Publicar s9pk en bucket S3 e indexar en el registro"
   fr_FR: "Publier s9pk dans le bucket S3 et indexer dans le registre"
   pl_PL: "Opublikuj s9pk do bucketu S3 i zindeksuj w rejestrze"
+
+about.remove-certificate:
+  en_US: "Remove imported certificates"
+  de_DE: "Importierte Zertifikate entfernen"
+  es_ES: "Eliminar certificados importados"
+  fr_FR: "Supprimer des certificats importés"
+  pl_PL: "Usuń zaimportowane certyfikaty"
 
 about.remove-registry:
   en_US: "Disconnect a registry, including the Start9 and Community registries"

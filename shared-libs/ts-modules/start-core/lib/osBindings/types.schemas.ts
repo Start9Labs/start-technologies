@@ -211,6 +211,17 @@ export const CapabilityVerdict: z.ZodObject<{
 export const Celsius: typeof literal_10 = /* @__PURE__ */ literal_10.meta({
   id: 'Celsius',
 })
+
+/**
+ * Where a domain's certificate comes from: `local` for the server's root CA,
+ * an ACME directory URL (or `letsencrypt` / `letsencrypt-staging`), or the
+ * name certificates were imported under.
+ */
+export const CertProvider: typeof literal_0 = /* @__PURE__ */ literal_0.meta({
+  id: 'CertProvider',
+  description:
+    "Where a domain's certificate comes from: `local` for the server's root CA,\nan ACME directory URL (or `letsencrypt` / `letsencrypt-staging`), or the\nname certificates were imported under.",
+})
 export const CheckPortRes: z.ZodObject<{
   ip: z.ZodString
   port: z.ZodInt
@@ -756,6 +767,28 @@ export const ImageMetadata: z.ZodObject<{
     .default(() => null),
 }).meta({
   id: 'ImageMetadata',
+})
+
+/**
+ * What the operator sees of an imported certificate.
+ */
+export const ImportedCertificate: z.ZodObject<{
+  /**
+   * The DNS names it covers, wildcards included.
+   */
+  names: z.ZodArray<z.ZodString>
+  notAfter: z.ZodString
+}> = /* @__PURE__ */ object({
+  /**
+   * The DNS names it covers, wildcards included.
+   */
+  names: z.array(z.string()).meta({
+    description: 'The DNS names it covers, wildcards included.',
+  }),
+  notAfter: z.string(),
+}).meta({
+  id: 'ImportedCertificate',
+  description: 'What the operator sees of an imported certificate.',
 })
 
 /**
@@ -2535,20 +2568,81 @@ export const AddPackageToCategoryParams: z.ZodObject<{
 export const AddPrivateDomainParams: z.ZodObject<{
   fqdn: z.ZodString
   gateway: typeof GatewayId
-}> = /* @__PURE__ */ object({ fqdn: z.string(), gateway: GatewayId }).meta({
-  id: 'AddPrivateDomainParams',
-})
-export const AddPublicDomainParams: z.ZodObject<{
-  fqdn: z.ZodString
-  acme: z.ZodDefault<z.ZodNullable<typeof AcmeProvider>>
-  gateway: typeof GatewayId
-  internalPort: z.ZodInt
+  /**
+   * Unset keeps the provider the name already has; a new name uses the root CA.
+   */
+  certProvider: z.ZodDefault<z.ZodNullable<typeof CertProvider>>
 }> = /* @__PURE__ */ object({
   fqdn: z.string(),
-  acme: AcmeProvider.nullable().default(() => null),
   gateway: GatewayId,
-  internalPort: z.int(),
+  /**
+   * Unset keeps the provider the name already has; a new name uses the root CA.
+   */
+  certProvider: CertProvider.nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Unset keeps the provider the name already has; a new name uses the root CA.',
+    }),
 }).meta({
+  id: 'AddPrivateDomainParams',
+})
+export const AddPublicDomainParams: z.ZodCodec<
+  z.ZodObject<{
+    fqdn: z.ZodString
+    /**
+     * Unset keeps the provider the name already has; a new name uses the root CA.
+     */
+    acme: z.ZodOptional<z.ZodNullable<typeof CertProvider>>
+    /**
+     * Unset keeps the provider the name already has; a new name uses the root CA.
+     */
+    certProvider: z.ZodOptional<z.ZodNullable<typeof CertProvider>>
+    gateway: typeof GatewayId
+    internalPort: z.ZodInt
+  }>,
+  z.ZodObject<{
+    fqdn: z.ZodString
+    /**
+     * Unset keeps the provider the name already has; a new name uses the root CA.
+     */
+    certProvider: z.ZodNullable<typeof CertProvider>
+    gateway: typeof GatewayId
+    internalPort: z.ZodInt
+  }>
+> = /* @__PURE__ */ wire(
+  object({
+    fqdn: z.string(),
+    /**
+     * Unset keeps the provider the name already has; a new name uses the root CA.
+     */
+    acme: CertProvider.nullable().optional().meta({
+      description:
+        'Unset keeps the provider the name already has; a new name uses the root CA.',
+    }),
+    /**
+     * Unset keeps the provider the name already has; a new name uses the root CA.
+     */
+    certProvider: CertProvider.nullable().optional().meta({
+      description:
+        'Unset keeps the provider the name already has; a new name uses the root CA.',
+    }),
+    gateway: GatewayId,
+    internalPort: z.int(),
+  }),
+  object({
+    fqdn: z.string(),
+    /**
+     * Unset keeps the provider the name already has; a new name uses the root CA.
+     */
+    certProvider: CertProvider.nullable().meta({
+      description:
+        'Unset keeps the provider the name already has; a new name uses the root CA.',
+    }),
+    gateway: GatewayId,
+    internalPort: z.int(),
+  }),
+).meta({
   id: 'AddPublicDomainParams',
 })
 export const AddReaderParams: z.ZodObject<{
@@ -2594,6 +2688,11 @@ export const AddressInfo: z.ZodObject<{
   scheme: z.ZodDefault<z.ZodNullable<z.ZodString>>
   sslScheme: z.ZodDefault<z.ZodNullable<z.ZodString>>
   suffix: z.ZodString
+  /**
+   * Prefixed to the host's domain names. Requires a wildcard host; IP and
+   * mDNS addresses cannot carry it.
+   */
+  subdomain: z.ZodDefault<z.ZodNullable<z.ZodString>>
 }> = /* @__PURE__ */ object({
   username: z
     .string()
@@ -2610,6 +2709,18 @@ export const AddressInfo: z.ZodObject<{
     .nullable()
     .default(() => null),
   suffix: z.string(),
+  /**
+   * Prefixed to the host's domain names. Requires a wildcard host; IP and
+   * mDNS addresses cannot carry it.
+   */
+  subdomain: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        "Prefixed to the host's domain names. Requires a wildcard host; IP and\nmDNS addresses cannot carry it.",
+    }),
 }).meta({
   id: 'AddressInfo',
 })
@@ -2718,6 +2829,12 @@ export const CheckPortParams: z.ZodObject<{
   gateway: typeof GatewayId
 }> = /* @__PURE__ */ object({ port: z.int(), gateway: GatewayId }).meta({
   id: 'CheckPortParams',
+})
+export const CheckPrivateDomainParams: z.ZodObject<{
+  fqdn: z.ZodString
+  acme: typeof AcmeProvider
+}> = /* @__PURE__ */ object({ fqdn: z.string(), acme: AcmeProvider }).meta({
+  id: 'CheckPrivateDomainParams',
 })
 export const CifsRemoveParams: z.ZodObject<{ id: typeof BackupTargetId }> =
   /* @__PURE__ */ object({ id: BackupTargetId }).meta({
@@ -3440,6 +3557,33 @@ export const ImageSource: z.ZodUnion<
   .meta({
     id: 'ImageSource',
   })
+export const ImportCertificateParams: z.ZodObject<{
+  provider: typeof CertProvider
+  /**
+   * PEM certificate chain, leaf first.
+   */
+  fullchain: z.ZodString
+  /**
+   * PEM private key of the leaf.
+   */
+  key: z.ZodString
+}> = /* @__PURE__ */ object({
+  provider: CertProvider,
+  /**
+   * PEM certificate chain, leaf first.
+   */
+  fullchain: z.string().meta({
+    description: 'PEM certificate chain, leaf first.',
+  }),
+  /**
+   * PEM private key of the leaf.
+   */
+  key: z.string().meta({
+    description: 'PEM private key of the leaf.',
+  }),
+}).meta({
+  id: 'ImportCertificateParams',
+})
 export const InfoParams: z.ZodObject<{
   targetId: typeof BackupTargetId
   serverId: z.ZodString
@@ -4229,15 +4373,10 @@ export const ProxyAuth: z.ZodUnion<
     description:
       'Auth gate enforced by the OS reverse proxy on incoming requests.\n\n- `Bearer { tokens }`: any of `tokens` is accepted as `Authorization: Bearer <token>`.\n- `Basic  { credentials }`: any `(username, password)` pair in `credentials` is\n  accepted as `Authorization: Basic <base64(username:password)>`. The matched\n  `username` is forwarded upstream as `X-Forwarded-User`.\n\n`realm` is the authentication realm advertised in the\n`WWW-Authenticate` challenge sent on 401 responses (RFC 7235\n§2.2). Defaults to `"StartOS"` when unset. Packages that share\ncredentials across multiple bindings should pick a stable realm\nso that browsers reuse cached credentials across them.',
   })
-export const PublicDomainConfig: z.ZodObject<{
-  gateway: typeof GatewayId
-  acme: z.ZodDefault<z.ZodNullable<typeof AcmeProvider>>
-}> = /* @__PURE__ */ object({
-  gateway: GatewayId,
-  acme: AcmeProvider.nullable().default(() => null),
-}).meta({
-  id: 'PublicDomainConfig',
-})
+export const PublicDomainConfig: z.ZodObject<{ gateway: typeof GatewayId }> =
+  /* @__PURE__ */ object({ gateway: GatewayId }).meta({
+    id: 'PublicDomainConfig',
+  })
 
 /**
  * The single restricted service interface a port-range binding may export.
@@ -4302,6 +4441,28 @@ export const RemoveAdminParams: z.ZodObject<{ signer: typeof Guid }> =
   /* @__PURE__ */ object({ signer: Guid }).meta({
     id: 'RemoveAdminParams',
   })
+export const RemoveCertificateParams: z.ZodObject<{
+  provider: typeof CertProvider
+  /**
+   * The certificate to remove. Unset removes every certificate of the provider.
+   */
+  fingerprint: z.ZodDefault<z.ZodNullable<z.ZodString>>
+}> = /* @__PURE__ */ object({
+  provider: CertProvider,
+  /**
+   * The certificate to remove. Unset removes every certificate of the provider.
+   */
+  fingerprint: z
+    .string()
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'The certificate to remove. Unset removes every certificate of the provider.',
+    }),
+}).meta({
+  id: 'RemoveCertificateParams',
+})
 export const RemoveKeyParams: z.ZodObject<{
   keys: z.ZodArray<typeof AnyVerifyingKey>
 }> = /* @__PURE__ */ object({ keys: z.array(AnyVerifyingKey) }).meta({
@@ -5889,6 +6050,40 @@ export const PartitionInfo: z.ZodObject<{
 }).meta({
   id: 'PartitionInfo',
 })
+
+/**
+ * An ACME authority validates a private domain over the internet: public DNS
+ * must name a gateway's WAN IP, and that gateway must forward the challenge
+ * port to this server.
+ */
+export const PrivateAcmeChecks: z.ZodObject<{
+  dns: typeof QueryDnsRes
+  /**
+   * Reachability through the gateways assigned to validate this name.
+   * Null while the certificate is outside its renewal window.
+   */
+  challenge: z.ZodDefault<
+    z.ZodNullable<z.ZodRecord<z.ZodString, typeof CheckChallengeRes>>
+  >
+}> = /* @__PURE__ */ object({
+  dns: QueryDnsRes,
+  /**
+   * Reachability through the gateways assigned to validate this name.
+   * Null while the certificate is outside its renewal window.
+   */
+  challenge: z
+    .record(z.string(), CheckChallengeRes)
+    .nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'Reachability through the gateways assigned to validate this name.\nNull while the certificate is outside its renewal window.',
+    }),
+}).meta({
+  id: 'PrivateAcmeChecks',
+  description:
+    "An ACME authority validates a private domain over the internet: public DNS\nmust name a gateway's WAN IP, and that gateway must forward the challenge\nport to this server.",
+})
 export const Progress: z.ZodUnion<
   readonly [
     z.ZodNull,
@@ -6427,6 +6622,45 @@ export const ActionResult: z.ZodUnion<
   .meta({
     id: 'ActionResult',
   })
+export const AddPrivateDomainRes: z.ZodObject<{
+  /**
+   * Whether the gateway's DNS resolves the domain to this server.
+   */
+  dns: z.ZodBoolean
+  /**
+   * The provider the domain uses after the add.
+   */
+  certProvider: typeof CertProvider
+  /**
+   * What an ACME authority needs. Null for a provider that is not ACME.
+   */
+  acme: z.ZodDefault<z.ZodNullable<typeof PrivateAcmeChecks>>
+}> = /* @__PURE__ */ object({
+  /**
+   * Whether the gateway's DNS resolves the domain to this server.
+   */
+  dns: z.boolean().meta({
+    description:
+      "Whether the gateway's DNS resolves the domain to this server.",
+  }),
+  /**
+   * The provider the domain uses after the add.
+   */
+  certProvider: CertProvider.meta({
+    description: 'The provider the domain uses after the add.',
+  }),
+  /**
+   * What an ACME authority needs. Null for a provider that is not ACME.
+   */
+  acme: PrivateAcmeChecks.nullable()
+    .default(() => null)
+    .meta({
+      description:
+        'What an ACME authority needs. Null for a provider that is not ACME.',
+    }),
+}).meta({
+  id: 'AddPrivateDomainRes',
+})
 export const AddSslOptions: z.ZodCodec<
   z.ZodObject<{
     preferredExternalPort: z.ZodInt
@@ -6655,6 +6889,10 @@ export const DerivedAddressInfo: z.ZodObject<{
     z.ZodArray<z.ZodTuple<[z.ZodString, z.ZodInt, typeof GatewayId], null>>
   >
   /**
+   * COMPUTED: the host's domains whose TLS rows a wildcard conflict holds off.
+   */
+  heldOff: z.ZodDefault<z.ZodArray<z.ZodString>>
+  /**
    * COMPUTED: NetServiceData::update — all possible addresses for this binding
    */
   available: z.ZodArray<typeof HostnameInfo>
@@ -6722,6 +6960,16 @@ export const DerivedAddressInfo: z.ZodObject<{
     .meta({
       description:
         'Persisted consent; ordinary address changes must not grant insecure access.\nAddress removal retains consent; explicit disabling or gateway removal revokes it.',
+    }),
+  /**
+   * COMPUTED: the host's domains whose TLS rows a wildcard conflict holds off.
+   */
+  heldOff: z
+    .array(z.string())
+    .default(() => [])
+    .meta({
+      description:
+        "COMPUTED: the host's domains whose TLS rows a wildcard conflict holds off.",
     }),
   /**
    * COMPUTED: NetServiceData::update — all possible addresses for this binding
@@ -7584,10 +7832,33 @@ export const BindInfo: z.ZodObject<{
   id: 'BindInfo',
 })
 export const BindParams: z.ZodIntersection<
-  z.ZodObject<{ id: typeof HostId; internalPort: z.ZodInt }>,
+  z.ZodObject<{
+    id: typeof HostId
+    internalPort: z.ZodInt
+    /**
+     * Sets the host's [`wildcard`](crate::net::host::Host::wildcard) flag.
+     */
+    wildcard: z.ZodDefault<z.ZodBoolean>
+  }>,
   typeof BindOptions
 > = /* @__PURE__ */ z
-  .intersection(object({ id: HostId, internalPort: z.int() }), BindOptions)
+  .intersection(
+    object({
+      id: HostId,
+      internalPort: z.int(),
+      /**
+       * Sets the host's [`wildcard`](crate::net::host::Host::wildcard) flag.
+       */
+      wildcard: z
+        .boolean()
+        .default(() => false)
+        .meta({
+          description:
+            "Sets the host's [`wildcard`](crate::net::host::Host::wildcard) flag.",
+        }),
+    }),
+    BindOptions,
+  )
   .meta({
     id: 'BindParams',
   })
@@ -7654,6 +7925,22 @@ export const Host: z.ZodObject<{
   publicDomains: z.ZodRecord<z.ZodString, typeof PublicDomainConfig>
   privateDomains: z.ZodRecord<z.ZodString, z.ZodArray<typeof GatewayId>>
   /**
+   * The certificate provider of each domain that does not use the root CA.
+   */
+  certProviders: z.ZodDefault<z.ZodRecord<z.ZodString, typeof CertProvider>>
+  /**
+   * Set by the service. Every name one label below this host's domains
+   * routes to it, and no other host may hold such a name.
+   */
+  wildcard: z.ZodDefault<z.ZodBoolean>
+  /**
+   * COMPUTED: this wildcard host's domains held off while a host with an
+   * enabled binding holds a name under them, with those names.
+   */
+  domainConflicts: z.ZodDefault<
+    z.ZodRecord<z.ZodString, z.ZodArray<z.ZodString>>
+  >
+  /**
    * COMPUTED: port forwarding rules needed on gateways for public addresses to work.
    */
   portForwards: z.ZodDefault<z.ZodArray<typeof PortForward>>
@@ -7662,6 +7949,38 @@ export const Host: z.ZodObject<{
   bindingRanges: wire(BindingRanges.optional(), BindingRanges),
   publicDomains: z.record(z.string(), PublicDomainConfig),
   privateDomains: z.record(z.string(), z.array(GatewayId)),
+  /**
+   * The certificate provider of each domain that does not use the root CA.
+   */
+  certProviders: z
+    .record(z.string(), CertProvider)
+    .default(() => ({}))
+    .meta({
+      description:
+        'The certificate provider of each domain that does not use the root CA.',
+    }),
+  /**
+   * Set by the service. Every name one label below this host's domains
+   * routes to it, and no other host may hold such a name.
+   */
+  wildcard: z
+    .boolean()
+    .default(() => false)
+    .meta({
+      description:
+        "Set by the service. Every name one label below this host's domains\nroutes to it, and no other host may hold such a name.",
+    }),
+  /**
+   * COMPUTED: this wildcard host's domains held off while a host with an
+   * enabled binding holds a name under them, with those names.
+   */
+  domainConflicts: z
+    .record(z.string(), z.array(z.string()))
+    .default(() => ({}))
+    .meta({
+      description:
+        "COMPUTED: this wildcard host's domains held off while a host with an\nenabled binding holds a name under them, with those names.",
+    }),
   /**
    * COMPUTED: port forwarding rules needed on gateways for public addresses to work.
    */
@@ -7685,6 +8004,12 @@ export const NetworkInfo: z.ZodObject<{
   host: typeof Host
   gateways: z.ZodDefault<z.ZodRecord<z.ZodString, typeof NetworkInterfaceInfo>>
   acme: z.ZodDefault<z.ZodRecord<z.ZodString, typeof AcmeSettings>>
+  importedCertificates: z.ZodDefault<
+    z.ZodRecord<
+      z.ZodString,
+      z.ZodRecord<z.ZodString, typeof ImportedCertificate>
+    >
+  >
   defaultOutbound: z.ZodDefault<z.ZodNullable<typeof GatewayId>>
   outboundDns: z.ZodDefault<z.ZodNullable<z.ZodArray<z.ZodString>>>
   passthroughs: z.ZodDefault<z.ZodArray<typeof PassthroughInfo>>
@@ -7693,6 +8018,9 @@ export const NetworkInfo: z.ZodObject<{
   host: Host,
   gateways: z.record(z.string(), NetworkInterfaceInfo).default(() => ({})),
   acme: z.record(z.string(), AcmeSettings).default(() => ({})),
+  importedCertificates: z
+    .record(z.string(), z.record(z.string(), ImportedCertificate))
+    .default(() => ({})),
   defaultOutbound: GatewayId.nullable().default(() => null),
   outboundDns: z
     .array(z.string())

@@ -9,7 +9,7 @@ import {
   PrimaryStatus,
   renderPkgStatus,
 } from 'src/app/services/pkg-status-rendering.service'
-import { toAuthorityName } from 'src/app/utils/acme'
+import { isAcmeProvider, toCertProviderName } from 'src/app/utils/acme'
 import { getManifest } from 'src/app/utils/get-package-data'
 
 // An IPv6 global-unicast address (GUA) — not loopback / ULA (fc00::/7) /
@@ -56,20 +56,31 @@ function getCertificate(
   if (!h.ssl) return '-'
 
   // The service holds its own certificate on a binding StartOS does not
-  // terminate, whatever authority a domain on this host names.
+  // terminate, whatever provider a domain on this host names.
   if (!addSsl) return secure?.ssl ? 'Self signed' : '-'
 
-  return toAuthorityName(getAcmeProvider(h, host, addSsl))
+  return toCertProviderName(getCertProvider(h, host))
 }
 
-// Null unless StartOS terminates this address's TLS and issues its certificate.
+function isDomain(h: T.HostnameInfo): boolean {
+  return (
+    h.metadata.kind === 'public-domain' || h.metadata.kind === 'private-domain'
+  )
+}
+
+function getCertProvider(h: T.HostnameInfo, host: T.Host): T.CertProvider {
+  return (isDomain(h) && host.certProviders[h.hostname]) || 'local'
+}
+
+// Null unless StartOS terminates this address's TLS and orders its certificate.
 function getAcmeProvider(
   h: T.HostnameInfo,
   host: T.Host,
   addSsl: T.AddSslOptions | null,
 ): T.AcmeProvider | null {
-  if (!h.ssl || !addSsl || h.metadata.kind !== 'public-domain') return null
-  return host.publicDomains[h.hostname]?.acme ?? null
+  if (!h.ssl || !addSsl) return null
+  const provider = getCertProvider(h, host)
+  return isAcmeProvider(provider) ? provider : null
 }
 
 function sortDomainsFirst(a: GatewayAddress, b: GatewayAddress): number {
@@ -166,6 +177,7 @@ export class InterfaceService {
               scheme: iface.scheme,
               sslScheme: null,
               suffix: '',
+              subdomain: null,
             }
 
             return {
@@ -262,14 +274,16 @@ export class InterfaceService {
         : utils.filterNonLocal(addr.available)
 
     for (const h of available) {
-      const enabled = utils.isAddressEnabled(addr, h)
-      if (utils.isAddressInsecure(addr, h) && !enabled) continue
+      if (!utils.addressServesInterface(host, addressInfo, h)) continue
+      const selected = utils.isAddressEnabled(addr, h)
+      if (utils.isAddressInsecure(addr, h) && !selected) continue
+      const conflicts = utils.interfaceAddressConflicts(host, addressInfo, h)
       const gatewayIds = getGatewayIds(h)
       for (const gid of gatewayIds) {
         const list = groupMap.get(gid)
         if (!list) continue
         list.push({
-          enabled,
+          enabled: selected && !conflicts.length,
           allIpsDisabled: false,
           gua: isGua(h) && (options.secure !== null || h.ssl),
           type: getAddressType(h),
@@ -282,14 +296,14 @@ export class InterfaceService {
             count > 1
               ? utils.addressHostToUrl(addressInfo, { ...h, port: null })
               : utils.addressHostToUrl(addressInfo, h),
+          servedHostname: utils.interfaceHostname(addressInfo, h),
           hostnameInfo: h,
           masked,
           ui,
-          deletable:
-            h.metadata.kind === 'private-domain' ||
-            h.metadata.kind === 'public-domain',
+          deletable: isDomain(h),
           certificate: getCertificate(h, host, options.addSsl, options.secure),
           acme: getAcmeProvider(h, host, options.addSsl),
+          conflicts,
           count,
         })
       }
@@ -340,6 +354,8 @@ export class InterfaceService {
 
     for (const h of addr.available) {
       if (h.metadata.kind !== 'plugin') continue
+      if (!utils.addressServesInterface(host, serviceInterface.addressInfo, h))
+        continue
 
       const url = utils.addressHostToUrl(serviceInterface.addressInfo, h)
       const pluginId = h.metadata.packageId
@@ -419,6 +435,7 @@ export type GatewayAddress = {
   transport: T.Transport
   access: 'public' | 'private'
   url: string
+  servedHostname: string
   hostnameInfo: T.HostnameInfo
   masked: boolean
   ui: boolean
@@ -426,6 +443,8 @@ export type GatewayAddress = {
   certificate: string
   // The address's ACME authority. Such an address also needs 443 reachable.
   acme: T.AcmeProvider | null
+  // Names other hosts hold under this wildcard domain, which keep it off.
+  conflicts: string[]
   // Number of forwarded ports: 1 for a single-port binding, the range span for
   // a port range. Drives the port-span shown in forwarding rules.
   count: number

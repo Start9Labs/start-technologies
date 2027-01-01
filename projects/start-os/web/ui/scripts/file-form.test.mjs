@@ -13,8 +13,10 @@ loadTypeScript(
     ],
   ]),
 )
-const { FormService, numberInRange, isInteger } =
+const { FormService, numberInRange, isInteger, trim } =
   await import('../src/app/services/form.service.ts')
+const { certProviderFromChoice, privateCertProviderChoices } =
+  await import('../src/app/utils/acme.ts')
 
 const { wireguardConfigInput, readWireguardConfig } =
   await import('../src/app/routes/portal/routes/system/routes/gateways/config-input.ts')
@@ -114,6 +116,39 @@ test('extension filters match case-insensitive filename suffixes, including comp
     form({ extensions: ['.tar.gz'] }, new File(['x'], 'backup.gz')).valid,
     false,
   )
+})
+
+test('a private domain can keep its certificate provider in a required select', () => {
+  const choices = privateCertProviderChoices(
+    { acme: {}, importedCertificates: {} },
+    'Keep the current provider',
+  )
+  const injector = createEnvironmentInjector([
+    { provide: UntypedFormBuilder, useFactory: () => new UntypedFormBuilder() },
+  ])
+  try {
+    const domain = runInInjectionContext(injector, () =>
+      new FormService().createForm({
+        certProvider: {
+          type: 'select',
+          name: 'Certificate provider',
+          ...choices,
+        },
+      }),
+    )
+    trim(domain)
+    assert.equal(domain.valid, true)
+    assert.equal(
+      choices.values[domain.value.certProvider],
+      'Keep the current provider',
+    )
+    assert.equal(certProviderFromChoice(domain.value.certProvider), undefined)
+
+    domain.controls.certProvider.setValue('local')
+    assert.equal(certProviderFromChoice(domain.value.certProvider), 'local')
+  } finally {
+    injector.destroy()
+  }
 })
 
 test('acknowledgements start unticked regardless of saved acceptance', () => {

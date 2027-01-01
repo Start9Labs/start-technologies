@@ -44,7 +44,7 @@ fn target(addr: SocketAddr) -> ProxyTarget {
         public_v6: BTreeSet::new(),
         public_v6_gateways: BTreeSet::new(),
         private: BTreeSet::new(),
-        acme: None,
+        cert: Default::default(),
         addr,
         addr_v6: None,
         proxy: None,

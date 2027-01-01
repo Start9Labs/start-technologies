@@ -132,10 +132,10 @@ impl PortBindings {
             if let Some(b) = self.hostnames.get(name) {
                 return Some(Route::Relay(b.target));
             }
-            if let Some((_, rest)) = name.split_once('.') {
-                if let Some(b) = self.hostnames.get(&format!("*.{rest}")) {
-                    return Some(Route::Relay(b.target));
-                }
+            if let Some(b) = crate::net::wildcard::covering_wildcard(name)
+                .and_then(|wildcard| self.hostnames.get(&*wildcard))
+            {
+                return Some(Route::Relay(b.target));
             }
         }
         let f = local_fallback.or_else(|| self.fallback.clone())?;
