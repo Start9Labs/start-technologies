@@ -32,6 +32,10 @@ export const ROUTES: Routes = [
         loadComponent: () => import('./routes/outbound-traffic'),
       },
       {
+        path: 'devices',
+        loadComponent: () => import('./routes/devices'),
+      },
+      {
         path: 'volumes',
         loadComponent: () => import('./routes/volumes'),
       },

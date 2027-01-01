@@ -272,6 +272,16 @@ export class ServiceOutletComponent {
           exact: true,
         },
       ],
+      pkg && getCurrentManifest(pkg).devices?.length
+        ? [
+            {
+              title: 'Devices',
+              icon: '@tui.usb',
+              link: 'devices',
+              exact: true,
+            },
+          ]
+        : [],
       pkg && getCurrentManifest(pkg).sharedVolumes
         ? [
             {

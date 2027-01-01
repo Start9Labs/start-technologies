@@ -446,6 +446,9 @@ pub struct PackageMetadata {
     /// Grants /dev/kvm when present. The opening process must run as container root.
     #[serde(default)]
     pub hardware_virtualization: bool,
+    /// Kinds of device the user may grant to the service. Declaring one grants nothing.
+    #[serde(default)]
+    pub devices: BTreeSet<crate::devices::DeviceKind>,
     #[serde(default)]
     pub plugins: BTreeSet<PluginId>,
     #[serde(default)]
@@ -1130,6 +1133,7 @@ pub(crate) mod tests {
             userspace_filesystems: false,
             virtual_networking: false,
             hardware_virtualization: true,
+            devices: Default::default(),
             plugins: BTreeSet::new(),
             satisfies: BTreeSet::new(),
         };

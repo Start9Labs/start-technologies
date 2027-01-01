@@ -127,6 +127,7 @@ export type DataUrl = z.output<typeof schemas.DataUrl>
 export type DataUrlInput = z.input<typeof schemas.DataUrl>
 export type DbCursorInput = z.input<typeof schemas.DbCursor>
 export type DeviceFilter = z.output<typeof schemas.DeviceFilter>
+export type DeviceKind = z.output<typeof schemas.DeviceKind>
 export type Dump = z.output<typeof schemas.Dump>
 export type GetDownloadsParamsInput = z.input<typeof schemas.GetDownloadsParams>
 export type GetOsAssetParamsInput = z.input<typeof schemas.GetOsAssetParams>

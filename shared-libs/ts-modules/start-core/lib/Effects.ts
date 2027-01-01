@@ -118,6 +118,10 @@ export type Effects = {
     callback?: () => void
   }): Promise<Manifest | null>
 
+  /** Devices the user has granted to this service. */
+  getDevices(options: {
+    callback?: () => void
+  }): Promise<RPC.RpcReturnType<RPC.Effects, 'get-devices'>>
   /** User-granted shared volumes. Changes invalidate the subscription without a payload. */
   getSharedVolumes(options: {
     callback?: () => void

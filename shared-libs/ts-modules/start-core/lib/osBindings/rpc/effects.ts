@@ -120,6 +120,7 @@ export type ClearCallbacksParamsInput = z.input<
 >
 export type ClearTasksParamsInput = z.input<typeof schemas.ClearTasksParams>
 export type DeviceFilter = z.output<typeof schemas.DeviceFilter>
+export type DeviceKind = z.output<typeof schemas.DeviceKind>
 export type EchoParamsInput = z.input<typeof schemas.EchoParams>
 export type ErrorData = z.output<typeof schemas.ErrorData>
 export type FileCommitment = z.output<typeof schemas.FileCommitment>
@@ -288,6 +289,7 @@ export type GetActionInputParamsInput = z.input<
 export type GetContainerIpParamsInput = z.input<
   typeof schemas.GetContainerIpParams
 >
+export type GetDevicesParamsInput = z.input<typeof schemas.GetDevicesParams>
 export type GetHostInfoParamsInput = z.input<typeof schemas.GetHostInfoParams>
 export type GetOutboundGatewayParamsInput = z.input<
   typeof schemas.GetOutboundGatewayParams
@@ -312,6 +314,7 @@ export type GetStatusParamsInput = z.input<typeof schemas.GetStatusParams>
 export type GetSystemSmtpParamsInput = z.input<
   typeof schemas.GetSystemSmtpParams
 >
+export type GrantedDevice = z.output<typeof schemas.GrantedDevice>
 export type GrantedSharedVolume = z.output<typeof schemas.GrantedSharedVolume>
 export type HardwareRequirements = z.output<typeof schemas.HardwareRequirements>
 export type HostnameMetadata = z.output<typeof schemas.HostnameMetadata>

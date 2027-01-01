@@ -957,6 +957,8 @@ export class MockApiService extends ApiService implements StartupApiService {
       ])
       return null
     },
+    'devices.list': async () => ({}),
+    'devices.set-grant': async () => null,
     'volumes.create': async ({ name, source }) => {
       await pauseFor(1000)
       this.mockEnsureVolumeNameAvailable(name)
