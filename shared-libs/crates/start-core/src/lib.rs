@@ -121,7 +121,6 @@ use rpc_toolkit::{
 use serde::{Deserialize, Serialize};
 
 use crate::context::{CliContext, DiagnosticContext, InitContext, RpcContext};
-use crate::disk::fsck::RequiresReboot;
 use crate::mcp::{EFFECT, Effect};
 use crate::system::kiosk;
 use crate::util::output::print_table;
@@ -463,14 +462,6 @@ pub fn server<C: Context>() -> ParentHandler<C> {
                 .with_call_remote::<CliContext>(),
         )
         .subcommand(
-            "rebuild",
-            from_fn_async(shutdown::rebuild)
-                .with_metadata(EFFECT, Effect::Write.into())
-                .no_display()
-                .with_about("about.teardown-rebuild-containers")
-                .with_call_remote::<CliContext>(),
-        )
-        .subcommand(
             "update",
             from_fn_async(update::update_system)
                 .with_metadata(EFFECT, Effect::Destructive.into())
@@ -494,20 +485,13 @@ pub fn server<C: Context>() -> ParentHandler<C> {
         )
         .subcommand(
             "update-firmware",
-            from_fn_async(|_: RpcContext| async {
-                if let Some(firmware) = firmware::check_for_firmware_update().await? {
-                    firmware::update_firmware(firmware).await?;
-                    Ok::<_, Error>(RequiresReboot(true))
-                } else {
-                    Ok(RequiresReboot(false))
-                }
-            })
-            .with_metadata(EFFECT, Effect::Destructive.into())
-            .with_custom_display_fn(|_handle, result| {
-                Ok(firmware::display_firmware_update_result(result))
-            })
-            .with_about("about.update-firmware")
-            .with_call_remote::<CliContext>(),
+            from_fn_async(firmware::update)
+                .with_metadata(EFFECT, Effect::Destructive.into())
+                .with_custom_display_fn(|_handle, result| {
+                    Ok(firmware::display_firmware_update_result(result))
+                })
+                .with_about("about.update-firmware")
+                .with_call_remote::<CliContext>(),
         )
         .subcommand(
             "trust-ca",

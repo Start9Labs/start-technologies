@@ -190,11 +190,13 @@ pub struct WebSocketHandler {
 }
 impl WebSocketHandler {
     /// The redeemed GUID must identify this handler. Admission terms select an encrypted socket.
+    /// Webserver callers must supply their upgrade owner.
     pub fn on_upgrade(
         self,
         ws: RpcWebSocketUpgrade,
         guid: Guid,
         admission: Option<ContinuationAdmission>,
+        owner: Option<rpc_toolkit::WebSocketTaskOwner>,
     ) -> Response {
         let incoming = std::num::NonZeroUsize::new(match self.policy {
             WebSocketPolicy::Public => 1024,
@@ -218,23 +220,25 @@ impl WebSocketHandler {
                 .max_message_size(Some(wire))
                 .max_frame_size(Some(wire));
         }
-        ws.on_upgrade(config, send_timeout, move |socket| WebSocketFuture {
-            kill: self.kill,
-            fut: async move {
-                let socket: rpc_toolkit::BoxWebSocket = match admission {
-                    Some(admission) => match admission.accept(socket, incoming, &guid).await {
-                        Ok(socket) => Box::new(socket),
-                        Err(_) => return,
-                    },
-                    None => socket,
-                };
-                let mut socket = WebSocket::new(socket);
-                if let Some(timeout) = send_timeout {
-                    socket.set_close_timeout(timeout);
+        rpc_toolkit::on_websocket_upgrade(ws, config, send_timeout, owner, move |socket| {
+            WebSocketFuture {
+                kill: self.kill,
+                fut: async move {
+                    let socket: rpc_toolkit::BoxWebSocket = match admission {
+                        Some(admission) => match admission.accept(socket, incoming, &guid).await {
+                            Ok(socket) => Box::new(socket),
+                            Err(_) => return,
+                        },
+                        None => socket,
+                    };
+                    let mut socket = WebSocket::new(socket);
+                    if let Some(timeout) = send_timeout {
+                        socket.set_close_timeout(timeout);
+                    }
+                    (self.callback)(socket).await;
                 }
-                (self.callback)(socket).await;
+                .boxed(),
             }
-            .boxed(),
         })
     }
 }
@@ -492,7 +496,7 @@ pub(crate) mod websocket_tests {
                 let guid = guid.clone();
                 async move {
                     match continuations.get_ws_handler(&guid).await {
-                        Some(handler) => handler.on_upgrade(ws, guid, None),
+                        Some(handler) => handler.on_upgrade(ws, guid, None, None),
                         None => StatusCode::NOT_FOUND.into_response(),
                     }
                 }

@@ -4,20 +4,16 @@ use std::sync::Arc;
 
 use confined_fs::Dir;
 use futures::FutureExt;
-use futures::future::{BoxFuture, Shared};
+use futures::future::{BoxFuture, Shared, WeakShared};
+use tokio_util::sync::CancellationToken;
 
 use crate::disk::mount::guard::GenericMountGuard;
 use crate::prelude::*;
 use crate::rpc_continuations::Guid;
-use crate::util::io::blocking_fs;
+use crate::util::io::{blocking_fs, blocking_fs_at};
 use crate::util::sync::SyncMutex;
 
-/// Deleting a backup is an unlink per encrypted file — hours on a large backup,
-/// depending on the target's filesystem — so deletion instead atomically renames
-/// the backup into this hidden dir at the target root and a background sweep
-/// unlinks the contents. A sweep interrupted by shutdown or an unplugged drive
-/// leaves the trash in place; the next sweep of the same target (one runs before
-/// any backup to it) picks it up.
+/// Holds discarded backups until a sweep reclaims their space.
 pub const TRASH_DIR_NAME: &str = ".startos-trash";
 
 #[cfg(test)]
@@ -28,8 +24,7 @@ pub fn trash_dir(backup_root: impl AsRef<Path>) -> PathBuf {
 }
 
 pub async fn has_trash(backup_root: impl AsRef<Path>) -> bool {
-    let root = backup_root.as_ref().to_owned();
-    blocking_fs(move || Dir::open(root)?.try_exists(TRASH_DIR_NAME))
+    blocking_fs_at(backup_root.as_ref(), |root| root.try_exists(TRASH_DIR_NAME))
         .await
         .unwrap_or(false)
 }
@@ -49,17 +44,14 @@ pub async fn move_to_trash(root: &Dir, rel: impl AsRef<Path>) -> Result<(), Erro
     .await
 }
 
-type SweepFuture = Shared<BoxFuture<'static, Result<(), Arc<Error>>>>;
+type SweepFuture = BoxFuture<'static, Result<(), Arc<Error>>>;
 
 lazy_static::lazy_static! {
-    static ref SWEEPS: SyncMutex<BTreeMap<(u64, u64), SweepFuture>> =
+    static ref SWEEPS: SyncMutex<BTreeMap<(u64, u64), WeakShared<SweepFuture>>> =
         SyncMutex::new(BTreeMap::new());
 }
 
-/// Unlink everything in the target's trash, then return. A joined sweep that
-/// started before the caller's dir landed in the trash may finish without having
-/// seen it, so loop until the trash is actually gone. Each sweep holds its own
-/// clone of the guard, keeping the target mounted for as long as it runs.
+/// Unlinks all trash on the target, including entries added during a sweep.
 pub async fn sweep_until_clear<G: GenericMountGuard + Clone>(guard: &G) -> Result<(), Error> {
     while has_trash(guard.path()).await {
         ensure_sweep(guard.clone())
@@ -70,45 +62,78 @@ pub async fn sweep_until_clear<G: GenericMountGuard + Clone>(guard: &G) -> Resul
     Ok(())
 }
 
-async fn ensure_sweep<G: GenericMountGuard>(guard: G) -> Result<SweepFuture, Error> {
+async fn ensure_sweep<G: GenericMountGuard>(guard: G) -> Result<Shared<SweepFuture>, Error> {
     let key = crate::util::io::file_identity(guard.path()).await?;
     Ok(SWEEPS.mutate(|sweeps| {
-        if let Some(sweep) = sweeps.get(&key) {
+        sweeps.retain(|_, sweep| sweep.upgrade().is_some());
+        if let Some(sweep) = sweeps.get(&key).and_then(WeakShared::upgrade) {
             if sweep.peek().is_none() {
-                return sweep.clone();
+                return sweep;
             }
         }
-        let sweep = tokio::spawn(sweep(guard))
-            .map(|res| {
-                res.map_err(|e| Error::new(eyre!("sweep task panicked: {e}"), ErrorKind::Unknown))
-                    .and_then(|res| res)
-                    .map_err(Arc::new)
-            })
+        let sweep = sweep(guard)
+            .map(|res| res.map_err(Arc::new))
             .boxed()
             .shared();
-        sweeps.insert(key, sweep.clone());
+        sweeps.insert(key, sweep.downgrade().unwrap());
         sweep
     }))
 }
 
+/// Losing the last waiter stops traversal; teardown still joins in-flight I/O.
 async fn sweep<G: GenericMountGuard>(guard: G) -> Result<(), Error> {
-    let root = guard.path().to_owned();
-    blocking_fs(move || {
-        let root = Dir::open(root)?;
-        match root.remove_dir_all(TRASH_DIR_NAME) {
-            Err(e)
-                if e.kind() == std::io::ErrorKind::NotFound
-                    || e.raw_os_error() == Some(libc::ENOTEMPTY) => {}
+    let trash = trash_dir(guard.path());
+    let cancelled = CancellationToken::new();
+    let _cancel_on_drop = cancelled.clone().drop_guard();
+    let path = guard.path().to_owned();
+    blocking_fs_at(&path, move |root| {
+        let _mount = guard;
+        match remove_tree_until_cancelled(&root, TRASH_DIR_NAME, &cancelled) {
+            Err(e) if e.raw_os_error() == Some(libc::ENOTEMPTY) => {}
             result => result?,
         }
-        let _ = root.remove_dir(crate::disk::LEGACY_BACKUP_DIR_NAME);
+        if !cancelled.is_cancelled() {
+            let _ = root.remove_dir(crate::disk::LEGACY_BACKUP_DIR_NAME);
+        }
         Ok(())
     })
     .await
-    .with_ctx(|_| {
-        (
-            ErrorKind::Filesystem,
-            lazy_format!("rm -rf {:?}", trash_dir(guard.path())),
-        )
+    .with_ctx(|_| (ErrorKind::Filesystem, lazy_format!("rm -rf {trash:?}")))
+}
+
+pub(super) fn remove_tree_until_cancelled(
+    root: &Dir,
+    entry: impl AsRef<Path>,
+    cancelled: &CancellationToken,
+) -> std::io::Result<()> {
+    use std::io::ErrorKind::{Interrupted, NotFound};
+
+    match root.remove_dir_all_checked(entry, || {
+        if cancelled.is_cancelled() {
+            Err(Interrupted.into())
+        } else {
+            Ok(())
+        }
+    }) {
+        Err(e) if e.kind() == NotFound || (e.kind() == Interrupted && cancelled.is_cancelled()) => {
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+/// Keeps the backing mount until deletion stops at a cancellation checkpoint.
+pub(super) async fn remove_obsolete_tree<G: GenericMountGuard>(
+    guard: G,
+    relative: &Path,
+) -> Result<G, Error> {
+    let path = guard.path().to_owned();
+    let relative = relative.to_owned();
+    let cancelled = CancellationToken::new();
+    let _cancel_on_drop = cancelled.clone().drop_guard();
+    blocking_fs_at(&path, move |root| {
+        remove_tree_until_cancelled(&root, relative, &cancelled)?;
+        Ok(guard)
     })
+    .await
 }

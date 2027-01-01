@@ -93,8 +93,9 @@ pub async fn redeem_encrypted_continuation<C: SignatureAuthContext + Sync>(
         Ok(ws) => ws,
         Err(rejection) => return rejection.into_response(),
     };
+    let owner = parts.extensions.remove::<rpc_toolkit::WebSocketTaskOwner>();
     match continuations.get_ws_handler(&guid).await {
-        Some(handler) => handler.on_upgrade(ws, guid, Some(admission)),
+        Some(handler) => handler.on_upgrade(ws, guid, Some(admission), owner),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -104,9 +105,10 @@ pub async fn redeem_plaintext_continuation(
     continuations: &RpcContinuations,
     guid: Guid,
     ws: RpcWebSocketUpgrade,
+    owner: Option<rpc_toolkit::WebSocketTaskOwner>,
 ) -> Response {
     match continuations.get_ws_handler(&guid).await {
-        Some(handler) => handler.on_upgrade(ws, guid, None),
+        Some(handler) => handler.on_upgrade(ws, guid, None, owner),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }

@@ -1,17 +1,24 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::Instant;
 
 use chrono::Utc;
 use clap::Parser;
 use imbl::OrdSet;
+use nix::errno::Errno;
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::RwLock;
+use tokio_util::sync::CancellationToken;
 
 use super::target::{BackupTargetId, BackupTargetSource, SharedVolumeBackupInfo, TargetMount};
+use super::trash::remove_tree_until_cancelled;
 use super::{PackageBackupReport, VolumeBackupReport};
 use crate::context::{CliContext, RpcContext};
 use crate::disk::mount::backup::BackupMountGuard;
@@ -25,8 +32,9 @@ use crate::shared_volumes::{
     SharedVolume, SharedVolumeAvailability, SharedVolumeId, SharedVolumeSource, local_path,
     parse_id, source,
 };
-use crate::util::Invoke;
-use crate::util::io::delete_dir;
+use crate::util::check_command_output;
+use crate::util::cleanup::spawn_filesystem_cleanup;
+use crate::util::io::blocking_fs_at;
 use crate::util::sync::SyncMutex;
 
 pub(super) fn selected_ids(
@@ -47,16 +55,100 @@ enum Owners {
     Root,
 }
 
-/// Makes the destination match the source: symlinks, hard links, permissions, times, ACLs and
-/// xattrs, and owners as requested.
-/// CIFS metadata fidelity is limited by what the mounted source exposes.
-/// A failed copy can leave the destination partly updated.
-/// Matching size and nanosecond mtime count as identical contents.
-/// The destination can retain hard links the source split.
-async fn mirror_folder(source: &Path, destination: &Path, owners: Owners) -> Result<(), Error> {
+fn copy_cancelled() -> Error {
+    Error::new(
+        std::io::Error::from(std::io::ErrorKind::Interrupted),
+        ErrorKind::Cancelled,
+    )
+}
+
+/// Teardown joins the copy after requesting cancellation.
+async fn run_copy<T: Send + 'static, F>(
+    copy: impl FnOnce(CancellationToken) -> F,
+) -> Result<T, Error>
+where
+    F: Future<Output = Result<T, Error>> + Send + 'static,
+{
+    let cancelled = CancellationToken::new();
+    let _cancel_on_drop = cancelled.clone().drop_guard();
+    spawn_filesystem_cleanup(copy(cancelled))
+        .await
+        .with_kind(ErrorKind::Cancelled)?
+}
+
+/// The caller must retain the copy lock and mounts until this returns.
+async fn run_local_rsync(
+    command: &mut Command,
+    cancelled: &CancellationToken,
+) -> Result<(), Error> {
+    if cancelled.is_cancelled() {
+        return Err(copy_cancelled());
+    }
+    let mut child = command
+        .process_group(0)
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_ctx(|_| (ErrorKind::Backup, "rsync"))?;
+    let group = Pid::from_raw(child.id().expect("rsync child not reaped") as i32);
+    let mut stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let (mut stdout_bytes, mut stderr_bytes) = (Vec::new(), Vec::new());
+    let (read_out, read_err, status) = {
+        // Local workers inherit stderr; the unreaped leader pins the group ID.
+        let finish = async {
+            let (read_out, read_err) = tokio::join!(
+                stdout.read_to_end(&mut stdout_bytes),
+                stderr.read_to_end(&mut stderr_bytes),
+            );
+            (read_out, read_err, child.wait().await)
+        };
+        tokio::pin!(finish);
+        tokio::select! {
+            biased;
+            result = &mut finish => result,
+            _ = cancelled.cancelled() => {
+                match killpg(group, Signal::SIGTERM) {
+                    Ok(()) | Err(Errno::ESRCH) => (),
+                    Err(error) => tracing::warn!(%error, "could not stop rsync process group"),
+                }
+                finish.await
+            }
+        }
+    };
+    let status = status.with_ctx(|_| (ErrorKind::Backup, "rsync"))?;
+    read_out
+        .and(read_err)
+        .with_ctx(|_| (ErrorKind::Backup, "rsync"))?;
+    if cancelled.is_cancelled() {
+        return Err(copy_cancelled());
+    }
+    check_command_output(
+        Output {
+            status,
+            stdout: stdout_bytes,
+            stderr: stderr_bytes,
+        },
+        ErrorKind::Backup,
+        "rsync",
+    )?;
+    Ok(())
+}
+
+/// Failed copies can leave partial updates. Split hard links can remain joined.
+/// Equal size and nanosecond mtime skip contents; CIFS limits metadata fidelity.
+async fn mirror_folder(
+    source: &Path,
+    destination: &Path,
+    owners: Owners,
+    cancelled: &CancellationToken,
+) -> Result<(), Error> {
     let mut contents = source.as_os_str().to_os_string();
     contents.push("/");
-    Command::new("rsync")
+    let mut command = Command::new("rsync");
+    command
         .args([
             "-aHAXS",
             "--delete",
@@ -70,10 +162,8 @@ async fn mirror_folder(source: &Path, destination: &Path, owners: Owners) -> Res
         })
         .arg("--")
         .arg(contents)
-        .arg(destination)
-        .invoke(ErrorKind::Backup)
-        .await?;
-    Ok(())
+        .arg(destination);
+    run_local_rsync(&mut command, cancelled).await
 }
 
 /// The recorded generation, or the volume id for a retry of a failed first backup to resume.
@@ -96,23 +186,44 @@ fn backup_copy_lock(copy: &Path) -> Arc<RwLock<()>> {
     })
 }
 
-async fn update_copy(copy: &Path, source: &Path, owners: Owners) -> Result<(), Error> {
-    let _access = backup_copy_lock(copy).write_owned().await;
+async fn update_copy(
+    copy: &Path,
+    source: &Path,
+    owners: Owners,
+    cancelled: &CancellationToken,
+) -> Result<(), Error> {
+    let _access = cancelled
+        .run_until_cancelled(backup_copy_lock(copy).write_owned())
+        .await
+        .ok_or_else(copy_cancelled)?;
     tokio::fs::create_dir_all(copy).await?;
-    mirror_folder(source, copy, owners).await?;
+    mirror_folder(source, copy, owners, cancelled).await?;
     sync_directory(copy).await
 }
 
-/// Reclaims copies StartOS 0.4.3 left when a backup was interrupted.
-async fn remove_abandoned_copies(copy: &Path) -> Result<(), Error> {
+/// Leaves unfinished pruning for the next backup.
+async fn remove_abandoned_copies(copy: &Path, cancelled: &CancellationToken) -> Result<(), Error> {
     let data = copy.parent().or_not_found("volume data directory")?;
-    let mut entries = tokio::fs::read_dir(data).await?;
-    while let Some(entry) = entries.next_entry().await? {
-        if entry.path() != copy {
-            delete_dir(entry.path()).await?;
+    let copy = copy
+        .file_name()
+        .or_not_found("volume copy name")?
+        .to_owned();
+    let cancelled = cancelled.clone();
+    blocking_fs_at(data, move |root| {
+        if cancelled.is_cancelled() {
+            return Ok(());
         }
-    }
-    Ok(())
+        for entry in root.read_dir("")? {
+            if cancelled.is_cancelled() {
+                break;
+            }
+            if entry.name != copy {
+                remove_tree_until_cancelled(&root, entry.name, &cancelled)?;
+            }
+        }
+        Ok(())
+    })
+    .await
 }
 
 fn generation_path(data: &Path, generation: &str) -> Result<PathBuf, Error> {
@@ -149,7 +260,7 @@ pub(super) async fn measure_backup(
 /// Copies the host view: container ids, as package backups hold. A CIFS copy is owned by root.
 pub(super) async fn backup_volume(
     ctx: &RpcContext,
-    backup: &BackupMountGuard<TargetMount>,
+    backup: Arc<BackupMountGuard<TargetMount>>,
     id: &SharedVolumeId,
     destination: &BackupTargetSource,
 ) -> Result<SharedVolumeBackupInfo, Error> {
@@ -172,30 +283,35 @@ pub(super) async fn backup_volume(
         return Err(overlapping_target_error());
     }
     let source = source::open_source(ctx, id, ReadOnly).await?;
-    let result = async {
-        let target_data = backup
-            .backup_disk_path()
-            .join(backup.encrypted_relative_path());
-        if crate::util::io::directories_overlap(source.path(), &target_data).await? {
-            return Err(overlapping_target_error());
+    let id = id.clone();
+    let generation = run_copy(move |cancelled| async move {
+        let result = async {
+            let target_data = backup
+                .backup_disk_path()
+                .join(backup.encrypted_relative_path());
+            if crate::util::io::directories_overlap(source.path(), &target_data).await? {
+                return Err(overlapping_target_error());
+            }
+            let owners = if source.stores_container_ids() {
+                Owners::Keep
+            } else {
+                Owners::Root
+            };
+            let generation = target_generation(&id, backup.metadata.shared_volume_backups.get(&id));
+            let copy = generation_path(&backup.shared_volume_data(&id), &generation)?;
+            update_copy(&copy, source.path(), owners, &cancelled).await?;
+            remove_abandoned_copies(&copy, &cancelled).await.log_err();
+            Ok(generation)
         }
-        let owners = if source.stores_container_ids() {
-            Owners::Keep
-        } else {
-            Owners::Root
-        };
-        let generation = target_generation(id, backup.metadata.shared_volume_backups.get(id));
-        let copy = generation_path(&backup.shared_volume_data(id), &generation)?;
-        update_copy(&copy, source.path(), owners).await?;
-        remove_abandoned_copies(&copy).await.log_err();
-        Ok(generation)
-    }
-    .await;
-    source.unmount().await?;
+        .await;
+        source.unmount().await?;
+        result
+    })
+    .await?;
     Ok(SharedVolumeBackupInfo {
         name: volume.name,
         timestamp: Utc::now(),
-        generation: result?,
+        generation,
     })
 }
 
@@ -302,11 +418,13 @@ pub async fn restore_volumes_rpc(
         Some(id) => id,
         None => db.as_public().as_server_info().as_id().de()?,
     };
-    let backup = BackupMountGuard::mount(fs.mount(ReadWrite).await?, &server_id, &password).await?;
-    tokio::spawn(async move {
+    let backup =
+        Arc::new(BackupMountGuard::mount(fs.mount(ReadWrite).await?, &server_id, &password).await?);
+    let owner = ctx.clone();
+    let result = owner.spawn_background_result(async move {
         let mut result = RestoreVolumeResult::default();
         for id in selected_ids(Some(ids), []) {
-            match restore_volume(&ctx, &backup, &id).await {
+            match restore_volume(&ctx, backup.clone(), &id).await {
                 Ok(created) => {
                     result.restored.insert(id, created);
                 }
@@ -317,23 +435,21 @@ pub async fn restore_volumes_rpc(
         }
         backup.unmount().await.log_err();
         Ok(result)
-    })
-    .await
-    .with_kind(ErrorKind::Unknown)?
+    })?;
+    result.await.with_kind(ErrorKind::Unknown)?
 }
 
 struct IncompleteRestore(Option<PathBuf>);
 
 impl IncompleteRestore {
     async fn clean(&mut self) {
-        if let Some(path) = self.0.as_ref() {
-            if crate::util::btrfs::delete_tree(path)
+        if let Some(path) = self.0.as_ref()
+            && crate::util::btrfs::delete_tree(path)
                 .await
                 .log_err()
                 .is_some()
-            {
-                self.0.take();
-            }
+        {
+            self.0.take();
         }
     }
 }
@@ -341,7 +457,7 @@ impl IncompleteRestore {
 impl Drop for IncompleteRestore {
     fn drop(&mut self) {
         if let Some(path) = self.0.take() {
-            tokio::spawn(async move {
+            let _ = spawn_filesystem_cleanup(async move {
                 crate::util::btrfs::delete_tree(path).await.log_err();
             });
         }
@@ -358,8 +474,12 @@ async fn restore_local_copy<F: Future<Output = Result<(), Error>>>(
     package_data: &Path,
     source: &Path,
     name: String,
+    cancelled: &CancellationToken,
     publish: impl FnOnce(SharedVolumeId, SharedVolume) -> F,
 ) -> Result<SharedVolumeId, Error> {
+    if cancelled.is_cancelled() {
+        return Err(copy_cancelled());
+    }
     let (id, volume) = new_local_restore(name);
     let path = local_path(package_data, &id);
     tokio::fs::create_dir_all(path.parent().expect("local volume parent")).await?;
@@ -368,20 +488,24 @@ async fn restore_local_copy<F: Future<Output = Result<(), Error>>>(
     let result = async {
         source::set_volume_root_permissions(&path).await?;
         {
-            let _access = backup_copy_lock(source).read_owned().await;
-            mirror_folder(source, &path, Owners::Keep).await?;
+            let _access = cancelled
+                .run_until_cancelled(backup_copy_lock(source).read_owned())
+                .await
+                .ok_or_else(copy_cancelled)?;
+            mirror_folder(source, &path, Owners::Keep, cancelled).await?;
         }
         source::set_volume_root_permissions(&path).await?;
         sync_directory(&path).await?;
+        if cancelled.is_cancelled() {
+            return Err(copy_cancelled());
+        }
         // Publication can commit after its caller cancels.
         incomplete.0.take();
         source::finish_directory_publication(&path, publish(id.clone(), volume).await).await?;
         Ok(id)
     }
     .await;
-    if result.is_ok() {
-        incomplete.0.take();
-    } else {
+    if result.is_err() {
         incomplete.clean().await;
     }
     result
@@ -389,7 +513,7 @@ async fn restore_local_copy<F: Future<Output = Result<(), Error>>>(
 
 pub(super) async fn restore_volume<G: GenericMountGuard>(
     ctx: &RpcContext,
-    backup: &BackupMountGuard<G>,
+    backup: Arc<BackupMountGuard<G>>,
     id: &SharedVolumeId,
 ) -> Result<SharedVolumeId, Error> {
     let info = backup
@@ -398,13 +522,17 @@ pub(super) async fn restore_volume<G: GenericMountGuard>(
         .get(id)
         .or_not_found(id)?;
     let source = generation_path(&backup.shared_volume_data(id), &info.generation)?;
-    restore_local_copy(
-        Path::new(crate::PACKAGE_DATA),
-        &source,
-        info.name.clone(),
-        |id, volume| async move {
-            ctx.db
-                .mutate(|db| {
+    let name = info.name.clone();
+    let db = ctx.db.clone();
+    run_copy(move |cancelled| async move {
+        let _mount = backup;
+        restore_local_copy(
+            Path::new(crate::PACKAGE_DATA),
+            &source,
+            name,
+            &cancelled,
+            |id, volume| async move {
+                db.mutate(|db| {
                     crate::shared_volumes::insert_with_unused_name(
                         db.as_public_mut().as_shared_volumes_mut(),
                         &id,
@@ -413,8 +541,10 @@ pub(super) async fn restore_volume<G: GenericMountGuard>(
                 })
                 .await
                 .result
-        },
-    )
+            },
+        )
+        .await
+    })
     .await
 }
 
@@ -424,6 +554,10 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use super::*;
+
+    async fn update_copy(copy: &Path, source: &Path, owners: Owners) -> Result<(), Error> {
+        super::update_copy(copy, source, owners, &CancellationToken::new()).await
+    }
 
     #[tokio::test]
     async fn external_volume_backups_reject_overlapping_folders_through_any_device_alias() {
@@ -657,7 +791,15 @@ mod tests {
             std::fs::create_dir_all(path).unwrap();
             std::fs::write(path.join("file"), b"contents").unwrap();
         }
-        remove_abandoned_copies(&copy).await.unwrap();
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        remove_abandoned_copies(&copy, &cancelled).await.unwrap();
+        assert!(staging.exists());
+        assert!(unpublished.exists());
+
+        remove_abandoned_copies(&copy, &CancellationToken::new())
+            .await
+            .unwrap();
         assert_eq!(std::fs::read(copy.join("file")).unwrap(), b"contents");
         assert!(!staging.exists());
         assert!(!unpublished.exists());
@@ -683,6 +825,126 @@ mod tests {
         drop(restore);
         update.await.unwrap();
         assert_eq!(std::fs::read(copy.join("file")).unwrap(), b"new contents");
+    }
+
+    #[tokio::test]
+    async fn cancelled_copy_keeps_mount_and_lock_until_local_children_stop() {
+        use crate::util::cleanup::{FILESYSTEM_CLEANUP_TEST_LOCK, wait_for_filesystem_cleanup};
+        use crate::util::future::NonDetachingJoinHandle;
+
+        async fn wait_for_marker(path: &Path) {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !tokio::fs::try_exists(path).await.unwrap() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("missing marker {path:?}"));
+        }
+
+        let _serial = FILESYSTEM_CLEANUP_TEST_LOCK.lock().await;
+        wait_for_filesystem_cleanup().await;
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().to_owned();
+        let lock = backup_copy_lock(&root.join("copy"));
+        let lock_for_copy = lock.clone();
+        let mount_lease = Arc::new(());
+        let lease_probe = Arc::downgrade(&mount_lease);
+        let copy = run_copy(move |cancelled| async move {
+            let _mount = mount_lease;
+            let _access = lock_for_copy.write_owned().await;
+            let mut command = Command::new("sh");
+            command
+                .arg("-c")
+                .arg(
+                    r#"(
+                        trap ': > "$1/stopping"; while [ -d "$1" ] && [ ! -e "$1/release" ]; do sleep 0.01; done; exit 0' TERM
+                        : > "$1/ready"
+                        while [ -d "$1" ]; do sleep 0.01; done
+                    ) &
+                    wait"#,
+                )
+                .arg("rsync-fixture")
+                .arg(root);
+            run_local_rsync(&mut command, &cancelled).await
+        });
+        let worker = NonDetachingJoinHandle::from(tokio::spawn(copy));
+        wait_for_marker(&fixture.path().join("ready")).await;
+        assert!(worker.wait_for_abort().await.unwrap_err().is_cancelled());
+        wait_for_marker(&fixture.path().join("stopping")).await;
+
+        let drain = wait_for_filesystem_cleanup();
+        tokio::pin!(drain);
+        assert!(futures::poll!(&mut drain).is_pending());
+        assert!(lock.clone().try_read_owned().is_err());
+        assert!(lease_probe.upgrade().is_some());
+
+        std::fs::write(fixture.path().join("release"), b"").unwrap();
+        tokio::time::timeout(Duration::from_secs(5), drain)
+            .await
+            .expect("copy cleanup did not release the lock");
+        assert!(lock.try_read_owned().is_ok());
+        assert!(lease_probe.upgrade().is_none());
+    }
+
+    #[tokio::test]
+    async fn cancellation_stops_a_copy_waiting_for_readers_without_starting_rsync() {
+        let fixture = tempfile::tempdir().unwrap();
+        let copy = fixture.path().join("copy");
+        let reader = backup_copy_lock(&copy).read_owned().await;
+        let cancelled = CancellationToken::new();
+        let mut update = Box::pin(super::update_copy(
+            &copy,
+            fixture.path(),
+            Owners::Keep,
+            &cancelled,
+        ));
+        assert!(futures::poll!(&mut update).is_pending());
+        cancelled.cancel();
+        assert_eq!(update.await.unwrap_err().kind, ErrorKind::Cancelled);
+        assert!(!copy.exists());
+        drop(reader);
+        assert!(backup_copy_lock(&copy).try_write_owned().is_ok());
+    }
+
+    #[tokio::test]
+    async fn cancellation_stops_a_copy_after_its_output_pipes_close() {
+        let fixture = tempfile::tempdir().unwrap();
+        let cancelled = CancellationToken::new();
+        let mut command = Command::new("sh");
+        command
+            .args([
+                "-c",
+                "exec 1>&- 2>&-; : > \"$1/closed\"; exec sleep 60",
+                "rsync-fixture",
+            ])
+            .arg(fixture.path());
+        let copy = run_local_rsync(&mut command, &cancelled);
+        tokio::pin!(copy);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                tokio::select! {
+                    result = &mut copy => panic!("copy finished before cancellation: {result:?}"),
+                    _ = tokio::time::sleep(Duration::from_millis(10)) => {
+                        if fixture.path().join("closed").exists() {
+                            break;
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(futures::poll!(&mut copy).is_pending());
+        cancelled.cancel();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), copy)
+                .await
+                .expect("copy did not stop after closing output")
+                .unwrap_err()
+                .kind,
+            ErrorKind::Cancelled,
+        );
     }
 
     #[tokio::test]
@@ -770,9 +1032,13 @@ mod tests {
         let source = container_owned_source(fixture.path()).unwrap();
         let copy = fixture.path().join("archive/data/copy");
         update_copy(&copy, &source, Owners::Keep).await.unwrap();
-        let created = restore_local_copy(fixture.path(), &copy, "Photos".into(), |_, _| async {
-            Ok(())
-        })
+        let created = restore_local_copy(
+            fixture.path(),
+            &copy,
+            "Photos".into(),
+            &CancellationToken::new(),
+            |_, _| async { Ok(()) },
+        )
         .await
         .unwrap();
         let metadata =
@@ -792,17 +1058,23 @@ mod tests {
         std::fs::write(old_path.join("sentinel"), b"existing data").unwrap();
         std::fs::write(source.join("sentinel"), b"restored data").unwrap();
         std::os::unix::fs::chown(source.join("sentinel"), Some(1000), Some(2000)).unwrap();
-        let created = restore_local_copy(fixture.path(), &source, "Photos".into(), |id, volume| {
-            assert_ne!(id, old_id);
-            assert_eq!(volume.name, "Photos");
-            assert_eq!(volume.source, SharedVolumeSource::Local);
-            assert!(volume.grants.is_empty());
-            assert_eq!(
-                std::fs::read(local_path(fixture.path(), &id).join("sentinel")).unwrap(),
-                b"restored data"
-            );
-            async { Ok(()) }
-        })
+        let created = restore_local_copy(
+            fixture.path(),
+            &source,
+            "Photos".into(),
+            &CancellationToken::new(),
+            |id, volume| {
+                assert_ne!(id, old_id);
+                assert_eq!(volume.name, "Photos");
+                assert_eq!(volume.source, SharedVolumeSource::Local);
+                assert!(volume.grants.is_empty());
+                assert_eq!(
+                    std::fs::read(local_path(fixture.path(), &id).join("sentinel")).unwrap(),
+                    b"restored data"
+                );
+                async { Ok(()) }
+            },
+        )
         .await
         .unwrap();
         assert_ne!(created, old_id);
@@ -835,20 +1107,26 @@ mod tests {
             fixture.path(),
             &fixture.path().join("missing"),
             "Photos".into(),
+            &CancellationToken::new(),
             |_, _| async {
                 panic!("failed copy must not publish a catalog entry");
             },
         )
         .await;
         assert_eq!(failed_copy.unwrap_err().kind, ErrorKind::Backup);
-        let failed_publication =
-            restore_local_copy(fixture.path(), &source, "Photos".into(), |_, _| async {
+        let failed_publication = restore_local_copy(
+            fixture.path(),
+            &source,
+            "Photos".into(),
+            &CancellationToken::new(),
+            |_, _| async {
                 Err(Error::new(
                     eyre!("database unavailable"),
                     ErrorKind::Database,
                 ))
-            })
-            .await;
+            },
+        )
+        .await;
         assert_eq!(failed_publication.unwrap_err().kind, ErrorKind::Database);
         assert_eq!(
             std::fs::read_dir(fixture.path().join("shared-volumes"))

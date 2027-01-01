@@ -32,9 +32,13 @@ use crate::service::rpc::{ExitParams, InitKind};
 use crate::service::{LoadDisposition, Service, ServiceRef, get_data_version};
 use crate::sign::commitment::merkle_archive::MerkleArchiveCommitment;
 use crate::status::StatusInfo;
+use crate::util::cleanup::{CleanupTasks, spawn_cleanup};
 use crate::util::future::NonDetachingJoinHandle;
 use crate::util::serde::{Base32, Der64};
 use crate::util::sync::SyncMutex;
+
+#[cfg(test)]
+mod tests;
 
 const SERVICE_INIT_CONCURRENCY: usize = 4;
 
@@ -463,7 +467,7 @@ impl ServiceMap {
         .boxed())
     }
 
-    /// This is ran during the cleanup, so when we are uninstalling the service
+    /// Dropping the returned future schedules rollback, even before its first poll.
     #[instrument(skip_all)]
     pub async fn uninstall(
         &self,
@@ -495,30 +499,29 @@ impl ServiceMap {
             })
             .await
             .result?;
+        let reload_guard =
+            ServiceRefReloadCancelGuard::new(ctx.clone(), id.clone(), "Uninstall", None);
         Ok(async move {
-            ServiceRefReloadCancelGuard::new(ctx.clone(), id.clone(), "Uninstall", None)
+            reload_guard
                 .handle_last(async move {
-                    if let Some(service) = guard.take() {
-                        let res = service.uninstall(ExitParams::uninstall(), force).await;
-                        drop(guard);
-                        res?.await
-                    } else {
-                        if force {
-                            super::uninstall::cleanup(&ctx, &id, false).await?;
-                            Ok(())
-                        } else {
-                            Err(Error::new(
+                    let removal = match guard.take() {
+                        Some(service) => service.uninstall(ExitParams::uninstall(), force).await?,
+                        None if force => {
+                            let ctx = ctx.clone();
+                            async move { super::uninstall::cleanup(&ctx, &id, false).await }.boxed()
+                        }
+                        None => {
+                            return Err(Error::new(
                                 eyre!(
                                     "service {id} failed to initialize - cannot remove gracefully"
                                 ),
                                 ErrorKind::Uninitialized,
-                            ))
+                            ));
                         }
-                    }
+                    };
+                    finish_uninstall(&ctx.cleanup_tasks, guard, removal).await
                 })
-                .await?;
-
-            Ok(())
+                .await
         }
         .or_else(|e: Error| e.wait().map(Err)))
     }
@@ -543,6 +546,21 @@ impl ServiceMap {
         }
         errors.into_result()
     }
+}
+
+/// Retains the package lock through deletion even if the worker is cancelled.
+async fn finish_uninstall(
+    tasks: &CleanupTasks,
+    package_lock: OwnedRwLockWriteGuard<Option<ServiceRef>>,
+    removal: BoxFuture<'static, Result<(), Error>>,
+) -> Result<(), Error> {
+    spawn_cleanup(tasks, async move {
+        let result = removal.await;
+        drop(package_lock);
+        result
+    })
+    .await
+    .with_kind(ErrorKind::Cancelled)?
 }
 
 struct InstallingS9pkGuard {
@@ -571,7 +589,7 @@ pub struct ServiceRefReloadCancelGuard(
 impl Drop for ServiceRefReloadCancelGuard {
     fn drop(&mut self) {
         if let Some(info) = self.0.take() {
-            tokio::spawn(async move { info.reload(None).await.log_err() });
+            let _ = info.spawn(None);
         }
     }
 }
@@ -606,9 +624,9 @@ impl ServiceRefReloadCancelGuard {
             Ok(a) => Ok(a),
             Err(e) => {
                 if let Some(info) = self.0.take() {
-                    let task_e = e.clone_output();
+                    let completed = info.spawn(Some(e.clone_output()));
                     Err(e.with_task(tokio::spawn(async move {
-                        info.reload(Some(task_e)).await.log_err();
+                        let _ = completed.await;
                     })))
                 } else {
                     Err(e)
@@ -632,6 +650,13 @@ struct ServiceRefReloadInfo {
     operation: &'static str,
 }
 impl ServiceRefReloadInfo {
+    fn spawn(self, error: Option<Error>) -> oneshot::Receiver<()> {
+        let tasks = self.ctx.cleanup_tasks.clone();
+        spawn_cleanup(&tasks, async move {
+            self.reload(error).await.log_err();
+        })
+    }
+
     async fn reload(self, error: Option<Error>) -> Result<(), Error> {
         if let Some(error) = error {
             // Rolling back can take minutes, so the notification goes out before it starts.

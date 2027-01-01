@@ -6,12 +6,13 @@ use futures::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message as WireMessage;
 
 use super::*;
+use crate::net::web_server::{Acceptor, WebServer};
 use crate::registry::context::RegistryContext;
 use crate::rpc_continuations::websocket_tests::echo;
 use crate::rpc_continuations::{OpenAuthedContinuations, RpcContinuation, WebSocketPolicy};
 use crate::sign::session::{PreparedClient, Rejection};
 use crate::sign::{AnySigningKey, Signer};
-use crate::util::future::NonDetachingJoinHandle;
+use crate::util::GeneralBoxedGuard;
 use crate::util::net::secure::tests::raw_socket;
 
 const ADDRESS: &str = "127.0.0.1";
@@ -20,7 +21,7 @@ struct Fixture {
     context: RegistryContext,
     client: Signer,
     host: String,
-    _server: NonDetachingJoinHandle<()>,
+    _server: WebServer<Vec<tokio::net::TcpListener>>,
     _directory: tempfile::TempDir,
 }
 
@@ -36,12 +37,12 @@ impl Fixture {
         let listener = tokio::net::TcpListener::bind((ADDRESS, 0)).await.unwrap();
         let host = format!("ws://{}", listener.local_addr().unwrap());
         let router = crate::registry::registry_router(context.clone());
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let server = WebServer::new(Acceptor::new(vec![listener]), router);
         Self {
             context,
             client,
             host,
-            _server: server.into(),
+            _server: server,
             _directory: directory,
         }
     }
@@ -118,6 +119,66 @@ async fn assert_echoes(socket: &mut EncryptedSocket, message: Message) {
             .unwrap(),
         message
     );
+}
+
+#[tokio::test]
+async fn guid_quiescence_joins_plaintext_and_encrypted_callback_destruction() {
+    for encrypted in [false, true] {
+        let fixture = Fixture::new().await;
+        let (started, running) = tokio::sync::oneshot::channel();
+        let (stopped, ended) = tokio::sync::oneshot::channel();
+        let guard = GeneralBoxedGuard::new(move || stopped.send(()).unwrap());
+        let guid = fixture
+            .issue(RpcContinuation::ws(
+                WebSocketPolicy::Authenticated,
+                move |_| async move {
+                    let _guard = guard;
+                    started.send(()).unwrap();
+                    std::future::pending::<()>().await;
+                },
+                Duration::from_secs(30),
+            ))
+            .await;
+        let _socket: rpc_toolkit::BoxWebSocket = if encrypted {
+            Box::new(redeem(&fixture, &guid, &fixture.client).await)
+        } else {
+            raw_socket(&fixture.plaintext_url(&guid)).await
+        };
+        tokio::time::timeout(Duration::from_secs(5), running)
+            .await
+            .unwrap()
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), fixture._server.quiesce())
+            .await
+            .unwrap();
+
+        assert!(ended.now_or_never().unwrap().is_ok());
+    }
+}
+
+#[tokio::test]
+async fn guid_quiescence_joins_an_unfinished_encrypted_admission() {
+    let fixture = Fixture::new().await;
+    let (stopped, ended) = tokio::sync::oneshot::channel();
+    let guard = GeneralBoxedGuard::new(move || stopped.send(()).unwrap());
+    let guid = fixture
+        .issue(RpcContinuation::ws(
+            WebSocketPolicy::Authenticated,
+            move |_| async move {
+                let _guard = guard;
+                panic!("unfinished admission invoked the callback");
+            },
+            Duration::from_secs(30),
+        ))
+        .await;
+    let _socket = raw_socket(&fixture.encrypted_url(&guid)).await;
+
+    tokio::time::timeout(Duration::from_secs(5), fixture._server.quiesce())
+        .await
+        .unwrap();
+
+    assert!(ended.now_or_never().unwrap().is_ok());
 }
 
 #[tokio::test]

@@ -175,24 +175,44 @@ impl Dir {
 
     /// Removes a tree, unlinking rather than entering any link inside it.
     pub fn remove_dir_all(&self, rel: impl AsRef<Path>) -> io::Result<()> {
-        let (parent, name) = self.parent(rel.as_ref())?;
-        if parent.metadata(name)?.kind != Kind::Dir {
-            return sys::unlink(&parent.inner, name, false);
-        }
-        let dir = parent.open_dir(name)?;
-        for entry in dir.read_dir("")? {
-            if entry.kind == Kind::Dir {
-                dir.remove_dir_all(&entry.name)?;
-            } else {
-                sys::unlink(&dir.inner, &entry.name, false)?;
+        self.remove_dir_all_checked(rel, || Ok(()))
+    }
+
+    /// Removes a tree without following links. Checkpoint errors stop further removal.
+    pub fn remove_dir_all_checked(
+        &self,
+        rel: impl AsRef<Path>,
+        mut checkpoint: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.remove_tree(rel.as_ref(), &mut checkpoint)
+    }
+
+    fn remove_tree(
+        &self,
+        rel: &Path,
+        checkpoint: &mut impl FnMut() -> io::Result<()>,
+    ) -> io::Result<()> {
+        checkpoint()?;
+        let (parent, name) = self.parent(rel)?;
+        let directory = parent.metadata(name)?.kind == Kind::Dir;
+        if directory {
+            let dir = parent.open_dir(name)?;
+            for entry in sys::read_dir(&dir.inner, checkpoint)? {
+                if entry.kind == Kind::Dir {
+                    dir.remove_tree(Path::new(&entry.name), checkpoint)?;
+                } else {
+                    checkpoint()?;
+                    sys::unlink(&dir.inner, &entry.name, false)?;
+                }
             }
         }
-        sys::unlink(&parent.inner, name, true)
+        checkpoint()?;
+        sys::unlink(&parent.inner, name, directory)
     }
 
     pub fn read_dir(&self, rel: impl AsRef<Path>) -> io::Result<Vec<Entry>> {
         let dir = self.open_dir(rel)?;
-        sys::read_dir(&dir.inner)
+        sys::read_dir(&dir.inner, &mut || Ok(()))
     }
 
     /// Describes the named entry itself, not a link's target.
