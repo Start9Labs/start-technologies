@@ -31,5 +31,5 @@ What StartWRT defends against. The positions shared by every product, and the me
 
 ## Planned
 
-- **Spoofing within a profile.** The threat model widens to cover impersonation between devices on one profile with AGCP.
+- **Requests in another device's name.** With AGCP, requests for port forwards, hostname routes, IPv6 pinholes and DNS records are bound to the requesting device's enrolled key, so a device cannot make them in the name of another device on its profile. Traffic interception within a profile by ARP or neighbour-discovery spoofing stays out of scope.
 - **Pinned update signing keys.** OTA update authenticity rests on TLS to the registry. Pinned trusted keys, as StartOS has, are planned.
