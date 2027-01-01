@@ -827,7 +827,10 @@ fn address_records(name: &Name, record_type: RecordType, addresses: Vec<IpAddr>)
         .collect()
 }
 
-async fn servfail<R: ResponseHandler>(request: &Request, mut response_handle: R) -> ResponseInfo {
+pub(crate) async fn servfail<R: ResponseHandler>(
+    request: &Request,
+    mut response_handle: R,
+) -> ResponseInfo {
     let mut header = response_header(request);
     header.response_code = ResponseCode::ServFail;
     response_handle
