@@ -126,6 +126,7 @@ Intent-driven guides for common packaging objectives. These are the primary entr
 - [Notifications](./notifications.md) - Post messages to the StartOS notifications panel
 - [File Models](./file-models.md) - Represent and validate configuration files
 - [Shared Volumes](./shared-volumes.md) - Use the shared storage a user grants your service
+- [System Metrics](./system-metrics.md) - Read host, service and UPS metrics for a monitoring service
 - [Dependencies](./dependencies.md) - Declare and configure service dependencies
 - [Makefile](./makefile.md) - Automate build and install workflows
 - [Writing READMEs](./writing-readmes.md) - Write effective service documentation

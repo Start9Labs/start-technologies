@@ -170,6 +170,37 @@ test('an explicit compatibility override cannot understate shared-volume support
   ).toBe('0.4.3')
 })
 
+test('system-metrics capability defaults to false, preserves opt-in and floors the OS version', () => {
+  expect(
+    buildManifest({
+      versionGraph: versions,
+      manifest: manifest(),
+      dependencies: Dependencies.of(),
+      i18n,
+    }).systemMetrics,
+  ).toBe(false)
+  const built = buildManifest({
+    versionGraph: versions,
+    manifest: setupManifest({ ...manifest(), systemMetrics: true }),
+    dependencies: Dependencies.of(),
+    i18n,
+  })
+  expect(built.systemMetrics).toBe(true)
+  expect(built.osVersion).toBe('0.4.3')
+  expect(() =>
+    buildManifest({
+      versionGraph: versions,
+      manifest: setupManifest({
+        ...manifest(),
+        systemMetrics: true,
+        osVersion: '0.4.2',
+      }),
+      dependencies: Dependencies.of(),
+      i18n,
+    }),
+  ).toThrow('System metrics require StartOS 0.4.3 or later')
+})
+
 test('the default locale is the given package i18n default language', () => {
   const own = setupI18n({}, {}, 'fr_FR')
   setupI18n({}, {}, 'de_DE')

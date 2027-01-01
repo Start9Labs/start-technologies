@@ -377,6 +377,7 @@ export namespace Mock {
     },
     volumes: ['main'],
     sharedVolumes: false,
+    systemMetrics: false,
     hardwareRequirements: {
       device: [],
       arch: null,
@@ -434,6 +435,7 @@ export namespace Mock {
     },
     volumes: ['main'],
     sharedVolumes: false,
+    systemMetrics: false,
     hardwareRequirements: {
       device: [],
       arch: null,
@@ -477,6 +479,7 @@ export namespace Mock {
     },
     volumes: ['main'],
     sharedVolumes: false,
+    systemMetrics: false,
     hardwareRequirements: {
       device: [],
       arch: null,
@@ -527,6 +530,7 @@ export namespace Mock {
     },
     volumes: ['main'],
     sharedVolumes: true,
+    systemMetrics: false,
     hardwareRequirements: {
       device: [],
       arch: null,
