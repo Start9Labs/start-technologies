@@ -107,6 +107,11 @@ export class CustomValidators {
     }
   }
 
+  static upstreamSubnet(upstream: number[]): ValidatorFn {
+    return (control: AbstractControl): ValidationErrors | null =>
+      upstream.includes(control.value) ? { upstreamSubnet: true } : null
+  }
+
   static duplicateName(existing: string[]): ValidatorFn {
     const names = new Set(existing.map(n => n.trim().toLowerCase()))
     return (control: AbstractControl): ValidationErrors | null => {
@@ -164,6 +169,29 @@ export class CustomValidators {
       return null
     }
   }
+}
+
+/** Third octets of the `/24`s in a `/16` block that overlap a `/24` or narrower network. */
+export function overlappingSubnets(
+  networks: readonly string[],
+  [first, second]: readonly [number, number],
+): number[] {
+  const parsed = networks.flatMap(network => {
+    const [address = '', length = '32'] = network.split('/')
+    if (!isValidIpv4(address) || !(Number(length) >= 24)) return []
+    const mask = 0xffffff00
+    return [{ base: (toInt(address) & mask) >>> 0, mask }]
+  })
+  return Array.from({ length: 255 }, (_, third) => third).filter(third =>
+    parsed.some(
+      ({ base, mask }) =>
+        (toInt(`${first}.${second}.${third}.0`) & mask) >>> 0 === base,
+    ),
+  )
+}
+
+function toInt(ip: string): number {
+  return ip.split('.').reduce((n, octet) => (n << 8) + Number(octet), 0) >>> 0
 }
 
 export function isValidIpv4(ip: string): boolean {

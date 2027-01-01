@@ -628,4 +628,5 @@ export default {
   678: 'Beim Bestätigen ändert sich die LAN-Adresse, daher bricht diese Verbindung ab. Verbinden Sie sich danach erneut mit dem Netzwerk und öffnen Sie die unten stehende Adresse.',
   679: 'Der Router hat die Änderungen nicht vollständig angewendet. Prüfen Sie sie erneut und bestätigen Sie dann.',
   680: 'Kein WLAN-Funkmodul erkannt',
+  716: 'Dieses Subnetz wird bereits vom vorgelagerten WAN-Netz verwendet',
 } satisfies i18n
