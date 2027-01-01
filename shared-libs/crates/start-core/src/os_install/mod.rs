@@ -20,7 +20,9 @@ use crate::disk::mount::filesystem::efivarfs::EfiVarFs;
 use crate::disk::mount::filesystem::overlayfs::OverlayFs;
 use crate::disk::mount::filesystem::{MountType, ReadWrite};
 use crate::disk::mount::guard::{GenericMountGuard, MountGuard, TmpMountGuard};
-use crate::disk::util::{DiskInfo, PartitionTable, is_startos_pool_guid};
+use crate::disk::util::{
+    DiskInfo, PartitionTable, get_mount_disk, is_startos_pool_guid, parent_drive,
+};
 use crate::disk::{LIVE_MEDIUM_PATH, OsPartitionInfo};
 use crate::prelude::*;
 use crate::s9pk::merkle_archive::source::multi_cursor_file::MultiCursorFile;
@@ -149,33 +151,11 @@ enum DataDrivePlan {
     Attach(InternedString),
 }
 
-/// The whole disk holding the installer's live medium, which may be mounted from a partition.
-async fn live_medium_disk() -> Result<Option<PathBuf>, Error> {
-    let Some(source) = crate::disk::util::get_mount_source(LIVE_MEDIUM_PATH).await? else {
-        return Ok(None);
-    };
-    let sys = crate::util::io::canonicalize(
-        Path::new("/sys/class/block").join(source.file_name().unwrap_or_default()),
-        false,
-    )
-    .await?;
-    Ok(containing_disk(&sys).await)
-}
-
-/// The `/dev` path of the whole disk owning a canonical sysfs block device directory.
-async fn containing_disk(sys: &Path) -> Option<PathBuf> {
-    let disk = if tokio::fs::metadata(sys.join("partition")).await.is_ok() {
-        sys.parent().unwrap_or(sys)
-    } else {
-        sys
-    };
-    disk.file_name().map(|d| Path::new("/dev").join(d))
-}
-
-/// Every disk StartOS may be installed to or provision as a data drive.
-pub async fn installable_disks(os: &OsPartitionInfo) -> Result<Vec<DiskInfo>, Error> {
-    let mut disks = crate::disk::util::list(os, None).await?;
-    if let Some(live) = live_medium_disk().await? {
+/// Setup omits the running OS partitions and their whole drive.
+async fn installable_disks() -> Result<Vec<DiskInfo>, Error> {
+    let os = OsPartitionInfo::from_fstab().await?;
+    let mut disks = crate::disk::util::list_provisionable(&os).await?;
+    if let Some(live) = get_mount_disk(LIVE_MEDIUM_PATH).await? {
         disks.retain(|disk| disk.logicalname != live);
     }
     Ok(disks)
@@ -183,8 +163,7 @@ pub async fn installable_disks(os: &OsPartitionInfo) -> Result<Vec<DiskInfo>, Er
 
 pub(crate) async fn setup_disk_inventory(ctx: &SetupContext) -> Result<Vec<DiskInfo>, Error> {
     ctx.inspect_disks(async {
-        let os = OsPartitionInfo::from_fstab().await.unwrap_or_default();
-        let mut disks = installable_disks(&os).await?;
+        let mut disks = installable_disks().await?;
         inspect_setup_pool_filesystems(&mut disks, probe_setup_package_data_fs).await;
         Ok(disks)
     })
@@ -793,16 +772,19 @@ async fn install_os_inner(
     }: InstallOsParams,
 ) -> Result<SetupInfo, Error> {
     let _access = ctx.disk_access.lock().await;
-    let disks = installable_disks(&Default::default()).await?;
-    let os_disk = os_drive
-        .as_deref()
-        .map(|requested| {
-            disks
-                .iter()
-                .find(|disk| disk.stable_path == requested)
-                .ok_or_else(|| unknown_disk(requested))
-        })
-        .transpose()?;
+    let disks = installable_disks().await?;
+    let os_disk = if let Some(requested) = os_drive.as_deref() {
+        let disk = disks
+            .iter()
+            .find(|disk| disk.stable_path == requested)
+            .ok_or_else(|| unknown_disk(requested))?;
+        if parent_drive(&disk.logicalname).await? != disk.logicalname {
+            return Err(unknown_disk(requested));
+        }
+        Some(disk)
+    } else {
+        None
+    };
     if let Some(dd) = &data_drive {
         if !is_listed(&disks, &dd.stable_path) {
             return Err(unknown_disk(&dd.stable_path));
@@ -890,13 +872,7 @@ async fn install_os_inner(
 
         (info, part_info.data)
     } else {
-        let info = IoFormat::Json.from_slice(
-            tokio::fs::read_to_string("/media/startos/config/setup.json")
-                .await
-                .with_ctx(|_| (ErrorKind::Filesystem, "setup.json"))?
-                .as_bytes(),
-        )?;
-        (info, None)
+        (SetupInfo::load("/media/startos/config").await?, None)
     };
 
     if let Some(data_drive) = data_drive {
@@ -923,11 +899,7 @@ async fn install_os_inner(
         }
     }
 
-    write_file_atomic(
-        "/media/startos/config/setup.json",
-        IoFormat::JsonPretty.to_vec(&setup_info)?,
-    )
-    .await?;
+    setup_info.save("/media/startos/config").await?;
 
     Ok(setup_info)
 }
@@ -963,7 +935,7 @@ pub async fn cli_install_os(
     let InstallOsResult {
         part_info,
         rootfs,
-        mok_enrolled: _,
+        mok_enrolled,
     } = install_os_to(
         &squashfs,
         &disk,
@@ -973,6 +945,13 @@ pub async fn cli_install_os(
         &*arch,
         use_efi,
     )
+    .await?;
+
+    SetupInfo {
+        mok_enrolled,
+        ..Default::default()
+    }
+    .save(rootfs.path().join("config"))
     .await?;
 
     rootfs.unmount().await?;
@@ -1014,23 +993,6 @@ mod tests {
         std::fs::write(config.join("disk.guid"), "EMBASSY_AAAA").unwrap();
 
         assert_eq!(preserved_os_image(&config, "EMBASSY_AAAA").await, None);
-    }
-
-    #[tokio::test]
-    async fn containing_disk_resolves_partitions_to_their_disk() {
-        let root = tempfile::tempdir().unwrap();
-        let partition = root.path().join("nvme0n1/nvme0n1p1");
-        std::fs::create_dir_all(&partition).unwrap();
-        std::fs::write(partition.join("partition"), "1\n").unwrap();
-
-        let disk = Path::new("/dev/nvme0n1");
-        assert_eq!(containing_disk(&partition).await.as_deref(), Some(disk));
-        assert_eq!(
-            containing_disk(&root.path().join("nvme0n1"))
-                .await
-                .as_deref(),
-            Some(disk)
-        );
     }
 
     fn partition(logicalname: &str, guid: Option<&str>) -> PartitionInfo {

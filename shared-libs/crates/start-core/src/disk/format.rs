@@ -243,26 +243,6 @@ pub(crate) async fn refuse_system_drive(os: &OsPartitionInfo, disk: &Path) -> Re
     refuse_system(os, disk, &drive_devices(disk).await?).await
 }
 
-/// The drive a partition belongs to; a whole drive is its own.
-pub(crate) async fn parent_drive(device: &Path) -> Result<PathBuf, Error> {
-    let device = canonical(device).await;
-    let name = device.file_name().ok_or_else(|| {
-        Error::new(
-            eyre!("invalid device path: {}", device.display()),
-            ErrorKind::BlockDevice,
-        )
-    })?;
-    let sys = tokio::fs::canonicalize(Path::new("/sys/class/block").join(name))
-        .await
-        .with_ctx(|_| (ErrorKind::BlockDevice, device.display().to_string()))?;
-    if tokio::fs::try_exists(sys.join("partition")).await? {
-        if let Some(parent) = sys.parent().and_then(Path::file_name) {
-            return Ok(Path::new("/dev").join(parent));
-        }
-    }
-    Ok(device)
-}
-
 async fn drive_devices(disk: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut devices = vec![disk.to_owned()];
     devices.extend(list_partitions(disk).await?);

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -42,6 +43,7 @@ use crate::system::{KeyboardOptions, SetLanguageParams, save_language, sync_kios
 use crate::util::Invoke;
 use crate::util::io::{
     Counter, dir_copy, dir_copy_excluding, dir_size, dir_size_excluding, read_file_to_string,
+    write_file_atomic,
 };
 use crate::util::serde::{HandlerExtSerde, IoFormat, Pem};
 use crate::{DATA_DIR, Error, ErrorKind, MAIN_DATA, PACKAGE_DATA, PLATFORM, ResultExt};
@@ -355,15 +357,30 @@ pub struct SetupInfo {
     pub guid: Option<InternedString>,
     pub attach: bool,
     pub mok_enrolled: bool,
-    /// The whole disk the OS is installed on, recorded by whatever installed it
-    /// (os_install, or init_resize for a pre-installed image). When the device
-    /// is pre-installed the wizard fixes this as the OS drive and asks only for
-    /// a data drive.
+    /// The whole disk the OS is installed on. The wizard fixes a pre-installed
+    /// device's OS drive to this and asks only for a data drive. An installer that
+    /// cannot know the disk's path on the target machine records null, and
+    /// `setup.status` reports the disk the OS booted from.
     #[serde(default)]
     pub os_drive: Option<PathBuf>,
 }
 
 rpc_toolkit::reflect_ts!(SetupInfo);
+
+impl SetupInfo {
+    /// Its presence marks the OS owning the config directory as installed.
+    fn path(config: impl AsRef<Path>) -> PathBuf {
+        config.as_ref().join("setup.json")
+    }
+
+    pub async fn load(config: impl AsRef<Path>) -> Result<Self, Error> {
+        IoFormat::Json.from_slice(read_file_to_string(Self::path(config)).await?.as_bytes())
+    }
+
+    pub async fn save(&self, config: impl AsRef<Path>) -> Result<(), Error> {
+        write_file_atomic(Self::path(config), IoFormat::JsonPretty.to_vec(self)?).await
+    }
+}
 
 #[derive(Debug, Deserialize, Serialize, VisitFields)]
 #[serde(rename_all = "camelCase")]
@@ -391,19 +408,28 @@ pub async fn status(
     } else if ctx.setup_started() {
         return Ok(SetupStatusRes::Running(ctx.progress(rpc_stream).await));
     } else {
-        let path = Path::new("/media/startos/config/setup.json");
-        if tokio::fs::metadata(path).await.is_err() {
-            SetupStatusRes::NeedsInstall
-        } else {
-            IoFormat::Json
-                .from_slice(read_file_to_string(path).await?.as_bytes())
-                .map(SetupStatusRes::Incomplete)?
-        }
+        install_status("/media/startos/config", crate::disk::os_root_disk()).await?
     };
     if let Some(stream) = rpc_stream {
         let _ = stream.close(Ok::<_, Error>(()));
     }
     Ok(status)
+}
+
+/// A recorded OS drive takes precedence over the disk the OS booted from.
+async fn install_status(
+    config: impl AsRef<Path>,
+    booted_disk: impl Future<Output = Result<Option<PathBuf>, Error>>,
+) -> Result<SetupStatusRes, Error> {
+    let config = config.as_ref();
+    if tokio::fs::metadata(SetupInfo::path(config)).await.is_err() {
+        return Ok(SetupStatusRes::NeedsInstall);
+    }
+    let mut info = SetupInfo::load(config).await?;
+    if info.os_drive.is_none() {
+        info.os_drive = booted_disk.await?;
+    }
+    Ok(SetupStatusRes::Incomplete(info))
 }
 
 /// Returns the public JWE key for legacy setup clients.
@@ -719,6 +745,49 @@ pub(crate) mod test {
         )
         .unwrap();
         (context, server)
+    }
+
+    #[tokio::test]
+    async fn install_status_without_setup_info_needs_install() {
+        let config = tempfile::tempdir().unwrap();
+        let status = install_status(config.path(), async { Ok(Some("/dev/sda".into())) })
+            .await
+            .unwrap();
+        assert!(matches!(status, SetupStatusRes::NeedsInstall));
+    }
+
+    #[tokio::test]
+    async fn install_status_reports_the_booted_disk_unless_one_is_recorded() {
+        for (recorded, booted, expected) in [
+            (None, Some("/dev/sda"), Some("/dev/sda")),
+            (
+                Some("/dev/disk/by-id/ata-os"),
+                Some("/dev/sda"),
+                Some("/dev/disk/by-id/ata-os"),
+            ),
+            (None, None, None),
+        ] {
+            let config = tempfile::tempdir().unwrap();
+            SetupInfo {
+                mok_enrolled: true,
+                os_drive: recorded.map(PathBuf::from),
+                ..Default::default()
+            }
+            .save(config.path())
+            .await
+            .unwrap();
+            let SetupStatusRes::Incomplete(info) =
+                install_status(config.path(), async { Ok(booted.map(PathBuf::from)) })
+                    .await
+                    .unwrap()
+            else {
+                panic!("an installed OS must report incomplete setup");
+            };
+            assert_eq!(info.os_drive, expected.map(PathBuf::from));
+            assert!(info.mok_enrolled);
+            assert!(!info.attach);
+            assert_eq!(info.guid, None);
+        }
     }
 
     #[tokio::test]

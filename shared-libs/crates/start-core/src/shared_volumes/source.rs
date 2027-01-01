@@ -393,7 +393,7 @@ pub(crate) async fn prepare_disk_source_from_inventory(
     let (partition, drive) = external_partition(disks, &logicalname)?;
     crate::disk::format::refuse_system_drive(
         &ctx.os_partitions,
-        &crate::disk::format::parent_drive(&partition).await?,
+        &crate::disk::util::parent_drive(&partition).await?,
     )
     .await?;
     prepare_external_source(partition, path, Some(drive)).await

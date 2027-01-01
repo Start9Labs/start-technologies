@@ -149,6 +149,7 @@ rpc_toolkit::ts_export!(StartOsRecoveryInfo, namespaces = [""]);
 
 const DISK_PATH: &str = "/dev/disk/by-path";
 const SYS_BLOCK_PATH: &str = "/sys/block";
+const SYS_CLASS_BLOCK_PATH: &str = "/sys/class/block";
 /// EFI System Partition type ids as reported by `lsblk -no PARTTYPE`: the GPT
 /// partition type GUID and the MBR partition type.
 const ESP_PART_TYPES: [&str; 2] = ["c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "0xef"];
@@ -229,7 +230,7 @@ pub async fn get_capacity<P: AsRef<Path>>(path: P) -> Result<u64, Error> {
             crate::ErrorKind::BlockDevice,
         )
     })?;
-    let size_path = Path::new("/sys/class/block").join(name).join("size");
+    let size_path = Path::new(SYS_CLASS_BLOCK_PATH).join(name).join("size");
     // Sysfs counts 512-byte sectors whatever the device's logical block size.
     let sectors: u64 = tokio::fs::read_to_string(&size_path)
         .await
@@ -474,23 +475,87 @@ pub async fn get_mount_source(mountpoint: impl AsRef<Path>) -> Result<Option<Pat
     Ok(None)
 }
 
-/// Lists attached drives without activating closed pools.
-#[instrument(skip_all)]
+/// The whole disk holding the filesystem mounted at a path. `None` when nothing is mounted there.
+pub async fn get_mount_disk(mountpoint: impl AsRef<Path>) -> Result<Option<PathBuf>, Error> {
+    let Some(source) = get_mount_source(mountpoint).await? else {
+        return Ok(None);
+    };
+    parent_drive(&source).await.map(Some)
+}
+
+/// The drive a partition belongs to; a whole drive is its own.
+pub(crate) async fn parent_drive(device: &Path) -> Result<PathBuf, Error> {
+    parent_drive_in(device, Path::new(SYS_CLASS_BLOCK_PATH)).await
+}
+
+async fn parent_drive_in(device: &Path, sys_class_block: &Path) -> Result<PathBuf, Error> {
+    let device = tokio::fs::canonicalize(device)
+        .await
+        .unwrap_or_else(|_| device.to_owned());
+    let name = device.file_name().ok_or_else(|| {
+        Error::new(
+            eyre!("invalid device path: {}", device.display()),
+            ErrorKind::BlockDevice,
+        )
+    })?;
+    let sys = tokio::fs::canonicalize(sys_class_block.join(name))
+        .await
+        .with_ctx(|_| (ErrorKind::BlockDevice, device.display().to_string()))?;
+    if tokio::fs::try_exists(sys.join("partition")).await? {
+        if let Some(parent) = sys.parent().and_then(Path::file_name) {
+            return Ok(Path::new("/dev").join(parent));
+        }
+    }
+    Ok(device)
+}
+
+/// Lists attached drives and the partitions holding data, without activating closed pools.
 pub async fn list(os: &OsPartitionInfo, server_id: Option<&str>) -> Result<Vec<DiskInfo>, Error> {
+    inventory(os, server_id, false).await
+}
+
+/// Lists setup targets without activating closed pools.
+/// Data partitions on the OS drive need not be mountable.
+pub async fn list_provisionable(os: &OsPartitionInfo) -> Result<Vec<DiskInfo>, Error> {
+    inventory(os, None, true).await
+}
+
+#[instrument(skip_all)]
+async fn inventory(
+    os: &OsPartitionInfo,
+    server_id: Option<&str>,
+    include_unmounted_internal: bool,
+) -> Result<Vec<DiskInfo>, Error> {
+    inventory_at(
+        Path::new(DISK_PATH),
+        pvscan().await?,
+        os,
+        server_id,
+        include_unmounted_internal,
+    )
+    .await
+}
+
+async fn inventory_at(
+    by_path: &Path,
+    disk_guids: BTreeMap<PathBuf, Option<InternedString>>,
+    os: &OsPartitionInfo,
+    server_id: Option<&str>,
+    include_unmounted_internal: bool,
+) -> Result<Vec<DiskInfo>, Error> {
     struct DiskIndex {
         stable_path: PathBuf,
         parts: BTreeMap<PathBuf, PathBuf>,
         internal: bool,
     }
-    let disk_guids = pvscan().await?;
     let disks = tokio_stream::wrappers::ReadDirStream::new(
-        tokio::fs::read_dir(DISK_PATH)
+        tokio::fs::read_dir(by_path)
             .await
-            .with_ctx(|_| (crate::ErrorKind::Filesystem, DISK_PATH))?,
+            .with_ctx(|_| (crate::ErrorKind::Filesystem, by_path.display().to_string()))?,
     )
     .map_err(|e| {
         Error::new(
-            eyre::Error::from(e).wrap_err(DISK_PATH),
+            eyre::Error::from(e).wrap_err(by_path.display().to_string()),
             crate::ErrorKind::Filesystem,
         )
     })
@@ -509,7 +574,7 @@ pub async fn list(os: &OsPartitionInfo, server_id: Option<&str>) -> Result<Vec<D
                 } else {
                     (disk_path, None)
                 };
-                let stable_path = Path::new(DISK_PATH).join(disk_path);
+                let stable_path = by_path.join(disk_path);
                 let disk = tokio::fs::canonicalize(&stable_path).await.with_ctx(|_| {
                     (
                         crate::ErrorKind::Filesystem,
@@ -517,7 +582,7 @@ pub async fn list(os: &OsPartitionInfo, server_id: Option<&str>) -> Result<Vec<D
                     )
                 })?;
                 let part = if let Some(part_path) = part_path {
-                    let stable_part_path = Path::new(DISK_PATH).join(part_path);
+                    let stable_part_path = by_path.join(part_path);
                     let part = tokio::fs::canonicalize(&stable_part_path)
                         .await
                         .with_ctx(|_| {
@@ -574,7 +639,14 @@ pub async fn list(os: &OsPartitionInfo, server_id: Option<&str>) -> Result<Vec<D
                     disk_info.capacity = pi.capacity;
                     disk_info.guid = pi.guid;
                 } else {
-                    let Some(part_info) = part_info(part, stable_part_path, server_id).await else {
+                    let Some(part_info) = part_info(
+                        part,
+                        stable_part_path,
+                        server_id,
+                        include_unmounted_internal,
+                    )
+                    .await
+                    else {
                         continue;
                     };
                     disk_info.logicalname = part_info.logicalname.clone();
@@ -594,7 +666,8 @@ pub async fn list(os: &OsPartitionInfo, server_id: Option<&str>) -> Result<Vec<D
                     let part_info = if let Some(g) = disk_guids.get(&part) {
                         lvm_pv_part_info(part, stable_part_path, g.clone()).await
                     } else {
-                        let Some(pi) = part_info(part, stable_part_path, server_id).await else {
+                        let Some(pi) = part_info(part, stable_part_path, server_id, false).await
+                        else {
                             continue;
                         };
                         pi
@@ -682,6 +755,12 @@ async fn lvm_pv_part_info(
     stable_path: PathBuf,
     guid: Option<InternedString>,
 ) -> PartitionInfo {
+    let mut info = unmounted_part_info(part, stable_path).await;
+    info.guid = guid;
+    info
+}
+
+async fn unmounted_part_info(part: PathBuf, stable_path: PathBuf) -> PartitionInfo {
     let capacity = get_capacity(&part)
         .await
         .map_err(|e| {
@@ -704,7 +783,7 @@ async fn lvm_pv_part_info(
         available: None,
         start_os: BTreeMap::new(),
         legacy_backup: false,
-        guid,
+        guid: None,
         filesystem: None,
     }
 }
@@ -713,6 +792,7 @@ async fn part_info(
     part: PathBuf,
     stable_path: PathBuf,
     server_id: Option<&str>,
+    allow_unmounted: bool,
 ) -> Option<PartitionInfo> {
     let part_type = get_part_type(&part)
         .await
@@ -738,7 +818,9 @@ async fn part_info(
         return None;
     }
 
-    let label = get_label(&part)
+    let mut info = unmounted_part_info(part, stable_path).await;
+    let part = &info.logicalname;
+    info.label = get_label(part)
         .await
         .map_err(|e| {
             tracing::warn!(
@@ -751,21 +833,9 @@ async fn part_info(
             )
         })
         .unwrap_or_default();
-    let capacity = get_capacity(&part)
-        .await
-        .map_err(|e| {
-            tracing::warn!(
-                "{}",
-                t!(
-                    "disk.util.could-not-get-capacity-part",
-                    part = part.display(),
-                    error = e.source
-                )
-            )
-        })
-        .unwrap_or_default();
 
-    let mount_guard = match TmpMountGuard::mount(&BlockDev::new(&part), ReadOnly).await {
+    let mount_guard = match TmpMountGuard::mount(&BlockDev::new(part), ReadOnly).await {
+        Err(_) if allow_unmounted => return Some(info),
         Err(e) => {
             tracing::warn!(
                 "{}",
@@ -780,7 +850,7 @@ async fn part_info(
         Ok(g) => g,
     };
 
-    let used = get_used(mount_guard.path())
+    info.used = get_used(mount_guard.path())
         .await
         .map_err(|e| {
             tracing::warn!(
@@ -793,7 +863,7 @@ async fn part_info(
             )
         })
         .ok();
-    let available = get_available(mount_guard.path())
+    info.available = get_available(mount_guard.path())
         .await
         .map_err(|e| {
             tracing::warn!(
@@ -806,7 +876,7 @@ async fn part_info(
             )
         })
         .ok();
-    let start_os = match recovery_info(mount_guard.path()).await {
+    info.start_os = match recovery_info(mount_guard.path()).await {
         Ok(a) => a,
         Err(e) => {
             tracing::error!(
@@ -816,7 +886,7 @@ async fn part_info(
             BTreeMap::new()
         }
     };
-    let legacy_backup = match server_id {
+    info.legacy_backup = match server_id {
         Some(server_id) => has_legacy_backup(mount_guard.path(), server_id).await,
         None => false,
     };
@@ -831,18 +901,7 @@ async fn part_info(
         );
     }
 
-    Some(PartitionInfo {
-        logicalname: part,
-        stable_path,
-        label,
-        capacity,
-        used,
-        available,
-        start_os,
-        legacy_backup,
-        guid: None,
-        filesystem: None,
-    })
+    Some(info)
 }
 
 fn parse_pvscan_output(pvscan_output: &str) -> BTreeMap<PathBuf, Option<InternedString>> {
