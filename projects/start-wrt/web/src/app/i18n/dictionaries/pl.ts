@@ -628,4 +628,5 @@ export default {
   678: 'Potwierdzenie zmienia adres LAN, więc to połączenie zostanie przerwane. Potem połącz się ponownie z siecią i otwórz poniższy adres.',
   679: 'Router nie dokończył wprowadzania zmian. Sprawdź je ponownie, a następnie potwierdź.',
   680: 'Nie wykryto radia Wi-Fi',
+  681: 'Przeniesienie tego hasła do innego profilu na krótko rozłącza wszystkie urządzenia Wi-Fi. Urządzenia, które go używają, połączą się ponownie w nowym profilu.',
 } satisfies i18n
