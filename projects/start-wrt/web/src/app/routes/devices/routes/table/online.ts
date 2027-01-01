@@ -66,7 +66,9 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
               <div
                 tuiChip
                 size="xs"
-                [iconStart]="item.ipv4Static ? '@tui.lock' : ''"
+                [iconStart]="
+                  !item.mac ? '@tui.shield' : item.ipv4Static ? '@tui.lock' : ''
+                "
               >
                 {{ item.ipv4 }}
               </div>
@@ -75,6 +77,11 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
               <div tuiChip size="xs">
                 {{ item.ipv6 }}
               </div>
+            }
+            @if (!item.mac) {
+              <small class="g-secondary">
+                {{ 'Inbound VPN address' | i18n }}
+              </small>
             }
           </td>
           <td tuiTd class="number">

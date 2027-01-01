@@ -11,7 +11,7 @@ El nombre de host del dispositivo o un nombre personalizado que le hayas asignad
 
 ### Conexión
 
-Cómo se conecta el dispositivo a tu red (Ethernet, Wi-Fi).
+Cómo se conecta el dispositivo a tu red (Ethernet, Wi-Fi o una VPN entrante).
 
 ### Dirección MAC
 
@@ -19,7 +19,7 @@ El identificador de hardware único de la interfaz de red del dispositivo.
 
 ### Dirección IP
 
-Las direcciones IPv4 e IPv6 asignadas al dispositivo.
+Las direcciones IPv4 e IPv6 asignadas al dispositivo. Un cliente conectado a través de una VPN entrante muestra la dirección que le asignó la VPN, en la subred propia de la VPN salvo que la lista de clientes de la VPN lo marque como «Dirección antigua».
 
 ### Datos y velocidad
 
@@ -95,7 +95,11 @@ Muestra los permisos de acceso establecidos para el dispositivo. Gestiona y cont
 
 ### Puerto
 
-El puerto de red en el que el servidor VPN escucha las conexiones entrantes.`,
+El puerto de red en el que el servidor VPN escucha las conexiones entrantes.
+
+### Subred
+
+El /24 que el router asignó a las direcciones de los clientes de esta VPN, tomado de la parte superior del bloque de red. No se puede cambiar, ya que la configuración de cada cliente lo usa. A una VPN creada antes de que cada VPN tuviera su propia subred se le asigna una cuando se añade o se reemite su primer cliente.`,
   '/inbound/dialog': `## VPN entrantes
 
 ### Etiqueta
@@ -121,9 +125,9 @@ Gestiona los dispositivos cliente de este servidor VPN.
 
 Un nombre elegido para identificar fácilmente la función del dispositivo cliente.
 
-### Dirección IP LAN
+### Dirección IP
 
-La dirección IP asignada en la red de área local. Se configuró cuando se dio de alta el dispositivo cliente.
+La dirección del dispositivo cliente en la VPN. Los dispositivos marcados como «Dirección antigua» se añadieron antes de que la VPN tuviera su propia subred y usan una dirección de la red del perfil. Reemita la configuración de cualquiera de estos dispositivos que use la VPN estando en casa: hasta entonces, puede perder la conexión con los dispositivos de su red. «Reemitir configuración» lo mueve a la subred de la VPN; después, el dispositivo necesita su nueva configuración.
 
 ### Enrutamiento
 
@@ -134,9 +138,9 @@ Muestra el modo de enrutamiento del tráfico del cliente. «Todo el tráfico» e
 
 Un nombre claro y descriptivo para el dispositivo cliente, como «Portátil de Juan» o «Teléfono de la oficina», para diferenciarlo de otros dispositivos.
 
-### Dirección IP LAN
+### Dirección IP
 
-La dirección IP LAN deseada para el dispositivo cliente, asegurándote de que esté dentro del rango de IP asignado a la VPN. Garantiza que el dispositivo cliente tenga una dirección IP única dentro de la red VPN, permitiéndole comunicarse con otros dispositivos.
+La dirección del dispositivo cliente en la subred propia de la VPN. Se sugiere la siguiente dirección libre.
 
 ### Clave pública
 
@@ -165,11 +169,11 @@ Introduce un nuevo nombre para este dispositivo cliente VPN. Usa algo descriptiv
 
 ### Bloque de red
 
-El bloque de IP privadas /16 para tu red. Cada perfil de seguridad recibirá su propia subred /24 dentro de este bloque, permitiendo hasta 256 subredes separadas con 254 dispositivos cada una.
+El bloque de IP privadas /16 para tu red. Cada perfil de seguridad recibe su propia subred /24 dentro de este bloque, y cada VPN entrante otro /24, de la parte superior del bloque, para sus clientes. El bloque admite hasta 256 subredes de 254 dispositivos cada una.
 
 ### IP del router
 
-La IP LAN del router es la puerta de enlace (.1) de la subred del perfil de seguridad Admin. Los dos primeros octetos provienen del bloque de red anterior; el tercer octeto se establece en el campo Subred del perfil Admin, no en esta página.`,
+La IP LAN del router es la puerta de enlace de la subred del perfil de seguridad Admin. El bloque de red determina los dos primeros octetos y el campo Subred del perfil Admin determina el tercero. El último octeto conserva su valor.`,
   '/lan/ipv6': `## LAN – IPv6
 
 ### IPv6
@@ -256,7 +260,11 @@ Un nombre descriptivo para el perfil de seguridad, como «Invitados» o «Dispos
 
 ### Subred
 
-El tercer octeto de la subred IPv4 para este perfil. Por ejemplo, un valor de 2 crea la subred 192.168.2.0/24. Cada perfil debe tener una subred única.
+El tercer octeto de la subred IPv4 de este perfil, compartida por sus dispositivos Ethernet y Wi-Fi. Por ejemplo, un valor de 2 crea la subred 192.168.2.0/24. No puede ser la subred de otro perfil ni una reservada para los clientes de una VPN entrante.
+
+### Subred de la VPN entrante
+
+Se muestra cuando el perfil tiene una VPN entrante: el /24 del que sus clientes VPN obtienen sus direcciones. El router la asigna y no se puede cambiar, ya que la configuración de cada cliente la usa.
 
 ### Acceso LAN
 

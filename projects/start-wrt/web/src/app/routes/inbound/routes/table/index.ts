@@ -23,7 +23,6 @@ import {
   CLIENT_CONFIG,
   ClientConfigData,
 } from 'src/app/routes/inbound/routes/client/dialog-config'
-import { DevicesApiService } from 'src/app/routes/devices/service'
 import {
   ApiService,
   ProfileId,
@@ -67,6 +66,9 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
           <th tuiTh [sorter]="'listen_port' | tuiSorter">
             {{ 'Port' | i18n }}
           </th>
+          <th tuiTh [sorter]="'peer_subnet' | tuiSorter">
+            {{ 'Subnet' | i18n }}
+          </th>
           <th tuiTh [sorter]="'profile' | tuiSorter">
             {{ 'Security Profile' | i18n }}
           </th>
@@ -82,6 +84,7 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
             </td>
             <td tuiTd>{{ item.endpoint }}</td>
             <td tuiTd>{{ item.listen_port }}</td>
+            <td tuiTd>{{ item.peer_subnet ?? ('Not set' | i18n) }}</td>
             <td tuiTd>
               <a tuiLink routerLink="/profiles">
                 {{ profileNameMap[item.profile] }}
@@ -141,7 +144,7 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
           </tr>
         } @empty {
           <tr>
-            <td tuiTd colspan="6">
+            <td tuiTd colspan="7">
               <app-placeholder icon="@tui.hard-drive-download">
                 {{ 'No Inbound VPN Servers configured' | i18n }}
               </app-placeholder>
@@ -183,7 +186,6 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 export default class InboundTable {
   private readonly api = inject(ApiService)
   private readonly router = inject(Router)
-  private readonly devices = inject(DevicesApiService)
   protected readonly dialogs = inject(TuiResponsiveDialogService)
   protected readonly service = inject(InboundService)
   private readonly i18n = inject(i18nPipe)
@@ -250,20 +252,14 @@ export default class InboundTable {
   }
 
   private async addFirstClient(profile: string, listenPort: number) {
-    const [devices, server] = await Promise.all([
-      this.devices.get(),
-      this.waitForServer(listenPort),
-    ])
-
-    const deviceIps = devices.map(d => d.ipv4).filter(Boolean) as string[]
-    const usedIps = [...new Set([server.server_address, ...deviceIps])]
+    const server = await this.waitForServer(listenPort)
 
     this.dialogs
       .open<VpnServerPeer>(ADD_CLIENT, {
         label: this.i18n.transform('Add client device'),
         data: {
-          serverAddress: server.server_address,
-          usedIps,
+          peerSubnet: server.peer_subnet,
+          peers: server.peers,
         } satisfies ClientDialogData,
       })
       .subscribe(async peer => {

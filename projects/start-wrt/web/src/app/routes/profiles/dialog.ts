@@ -62,6 +62,9 @@ export interface ProfileDialogData {
   otherProfiles: SecurityProfile[]
   outboundVpns: Array<{ interface: string; label: string }>
   usedSubnets: number[]
+  vpnSubnets: number[]
+  /** Null until assigned. Absent without an inbound VPN. */
+  vpnSubnet?: string | null
   subnetBase: { firstOctet: number; secondOctet: number }
   hasStaticIpsInSubnet?: boolean
   scheduleWindows?: ScheduleWindow[]
@@ -139,11 +142,21 @@ function nonEmptyList(control: AbstractControl): ValidationErrors | null {
                 />
               </tui-textfield>
               <tui-textfield>
-                <input tuiInput value="1" disabled />
+                <input tuiInput [value]="hostOctet" disabled />
               </tui-textfield>
             </div>
           </fieldset>
           <tui-error formControlName="subnet" />
+          @if (context.data.vpnSubnet !== undefined) {
+            <tui-textfield>
+              <label tuiLabel>{{ 'Inbound VPN subnet' | i18n }}</label>
+              <input
+                tuiInput
+                [value]="context.data.vpnSubnet ?? ('Not set' | i18n)"
+                [readonly]="true"
+              />
+            </tui-textfield>
+          }
           <fieldset>
             <legend>{{ 'Access' | i18n }}</legend>
             <tui-radio-list
@@ -356,6 +369,7 @@ function nonEmptyList(control: AbstractControl): ValidationErrors | null {
       ipv4: 'Enter a valid IPv4 address',
       duplicateName: 'A profile with this name already exists',
       duplicateSubnet: 'This subnet is already in use by another profile',
+      vpnSubnet: "This subnet is reserved for an inbound VPN's clients",
       subnetLocked:
         'Cannot change subnet while devices have static IP reservations in this subnet',
       ipv4List:
@@ -398,13 +412,25 @@ class AddProfile {
   private readonly i18n = inject(i18nPipe)
   private readonly builder = inject(NonNullableFormBuilder)
   private readonly existing = this.context.data.existing
-  private readonly usedSubnets = this.context.data.usedSubnets
+  private readonly existingOctets = this.existing?.gateway_ip.split('.')
+  private readonly existingSubnet = this.existingOctets
+    ? Number(this.existingOctets[2])
+    : undefined
+  private readonly takenSubnets = new Map<number, string>([
+    ...this.context.data.vpnSubnets.map(
+      subnet => [subnet, 'vpnSubnet'] as const,
+    ),
+    ...this.context.data.usedSubnets.map(
+      subnet => [subnet, 'duplicateSubnet'] as const,
+    ),
+  ])
   private readonly dnsConfig = this.parseDnsOverride()
   private readonly dialogs = inject(TuiResponsiveDialogService)
 
   protected readonly tab = signal(0)
   protected readonly outboundVpns = this.context.data.outboundVpns
   protected readonly subnetBase = computed(() => this.context.data.subnetBase)
+  protected readonly hostOctet = this.existingOctets?.[3] ?? '1'
   protected readonly scheduleWindows = signal<ScheduleWindow[]>(
     this.context.data.scheduleWindows ?? [],
   )
@@ -420,12 +446,19 @@ class AddProfile {
       ],
     ],
     subnet: [
-      this.nextAvailableSubnet(),
+      this.existingSubnet ?? this.nextAvailableSubnet(),
       [
         Validators.required,
         Validators.min(0),
         Validators.max(254),
-        CustomValidators.duplicateSubnet(this.usedSubnets),
+        (control: AbstractControl): ValidationErrors | null => {
+          if (control.value === this.existingSubnet) return null
+          if (this.context.data.hasStaticIpsInSubnet) {
+            return { subnetLocked: true }
+          }
+          const conflict = this.takenSubnets.get(control.value)
+          return conflict ? { [conflict]: true } : null
+        },
       ],
     ],
     outboundType: [this.getOutboundType()],
@@ -477,16 +510,6 @@ class AddProfile {
   )
 
   constructor() {
-    // Lock the subnet if devices in it have static IP reservations
-    if (this.context.data.hasStaticIpsInSubnet) {
-      this.form.controls.subnet.addValidators(control =>
-        control.value === this.nextAvailableSubnet()
-          ? null
-          : { subnetLocked: true },
-      )
-      this.form.controls.subnet.updateValueAndValidity()
-    }
-
     // Update dns field validators when DNS mode changes
     effect(() => {
       const useCustom = this.dnsMode() === 'custom'
@@ -584,11 +607,8 @@ class AddProfile {
   }
 
   private nextAvailableSubnet(): number {
-    if (this.existing) {
-      return parseInt(this.existing.gateway_ip.split('.')[2], 10)
-    }
     for (let i = 1; i <= 254; i++) {
-      if (!this.usedSubnets.includes(i)) return i
+      if (!this.takenSubnets.has(i)) return i
     }
     return 1
   }
@@ -772,7 +792,7 @@ class AddProfile {
       const subnet = this.subnetBase()
       this.context.completeWith({
         fullname: val.fullname,
-        gateway_ip: `${subnet.firstOctet}.${subnet.secondOctet}.${val.subnet}.1`,
+        gateway_ip: `${subnet.firstOctet}.${subnet.secondOctet}.${val.subnet}.${this.hostOctet}`,
         outbound: val.outboundType === 'vpn' ? val.outboundVpn : 'wan',
         lan_access,
         wan_access,

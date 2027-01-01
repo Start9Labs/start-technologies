@@ -1690,7 +1690,11 @@ struct VpnServer {
     listen_port: u16,
     endpoint: String,
     public_key: String,
+    /// The router's address in the peer subnet; without one, its address in the profile's subnet.
     server_address: String,
+    /// The `/24` in the LAN block assigned to routed peers. Profiles may not take it.
+    /// Reserved at server creation, or when a legacy server first places a routed peer.
+    peer_subnet: Option<String>,
     peers: Vec<VpnServerPeer>,
 }
 
@@ -1704,6 +1708,9 @@ struct VpnServerPeer {
     route_all: Option<bool>,
     /// May publish DNS records into the router's resolver. Default/absent = denied.
     allow_dns_injection: Option<bool>,
+    /// Listed only: the address sits in the profile's own subnet, from before peer subnets.
+    /// The router proxy-ARPs for it. Reissuing the config moves it.
+    legacy_address: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -1760,6 +1767,11 @@ struct PeerAddResponse {
 }
 ```
 
+`ip` must lie in the server's peer subnet, host `.2`–`.254`, with a host octet no other
+peer of the server uses (it is also the peer's IPv6 host id). Absent, the next free host is
+taken. A server without a peer subnet is given one first. A routed peer's split-tunnel
+configuration includes the LAN and peer subnets of the profiles it may reach.
+
 ### `vpn-server.peer-delete`
 
 ```rust
@@ -1785,6 +1797,40 @@ struct PeerRenameArgs {
     name: String,
 }
 // Response: null
+```
+
+### `vpn-server.peer-config`
+
+A peer's client configuration, rendered from the saved settings, with `<PRIVATE_KEY>` and
+`<PRESHARED_KEY>` placeholders. It carries IPv6 only when the server routes the peer's
+IPv6 address to it. Fails with `NotFound` if the peer does not exist.
+
+```rust
+#[derive(Deserialize)]
+struct PeerConfigArgs {
+    profile: String,
+    public_key: String,
+}
+
+#[derive(Serialize)]
+struct PeerConfigResponse {
+    client_config: String,
+}
+```
+
+### `vpn-server.peer-reissue`
+
+Replaces a peer's keys, preshared key and address, keeping its name, routing and DNS
+permission. The new address is in the server's peer subnet, so this moves a legacy peer
+out of the profile's subnet. Records the old key published are dropped.
+
+```rust
+#[derive(Deserialize)]
+struct PeerReissueArgs {
+    profile: String,
+    public_key: String,
+}
+// Response: PeerAddResponse, with the generated private key in `client_config`
 ```
 
 ### `vpn-server.peer-set-dns-injection`
@@ -2132,7 +2178,7 @@ about to save. Each added or moved `/24`:
 Subnets the write leaves unchanged always pass, so an already conflicting
 configuration stays editable.
 
-A `/24` may overlap a WAN IPv4 network; `profiles.wan-overlaps` reports it. With
+A profile or inbound VPN peer `/24` may overlap a WAN IPv4 network; `profiles.wan-overlaps` reports it. With
 standard profile routes and the default WAN metric, equal or wider WAN networks
 do not displace a profile's route. More-specific WAN routes retain precedence
 and can prevent devices in their range from reaching the router. An explicit
@@ -2254,10 +2300,12 @@ struct ScheduleWindows {
 struct WanOverlap {
     profile: String,      // fullname
     interface: String,
-    subnet: String,       // the profile's /24, e.g. "192.168.0.0/24"
+    subnet: String,       // the overlapping /24, e.g. "192.168.0.0/24"
     wan_network: String,  // the overlapping WAN network, e.g. "192.168.0.0/24"
+    inbound_vpn: bool,    // `subnet` is the profile's inbound VPN peer subnet, not its LAN
 }
-// Backend: every profile whose /24 overlaps a live or static WAN IPv4 network.
+// Backend: every profile LAN /24 and inbound VPN peer subnet that overlaps a
+// live or static WAN IPv4 network.
 ```
 
 ---
@@ -2807,6 +2855,8 @@ The daemon (`backend/ctrl/src/bins/daemon.rs`) also serves:
 | `vpn-server.peer-delete`            | Inbound VPN     |                             |
 | `vpn-server.peer-rename`            | Inbound VPN     |                             |
 | `vpn-server.peer-set-dns-injection` | Inbound VPN     |                             |
+| `vpn-server.peer-config`            | Inbound VPN     |                             |
+| `vpn-server.peer-reissue`           | Inbound VPN     |                             |
 | `wifi.get`                          | WiFi            |                             |
 | `wifi.set`                          | WiFi            |                             |
 | `wifi.edit`                         | WiFi            | CLI editor                  |

@@ -1,10 +1,11 @@
-//! The subnets the router occupies: every profile's `/24` and the WAN's networks.
+//! The router's IPv4 subnet checks and allocation.
 //!
 //! A write that adds or moves a profile or LAN gateway snapshots [`Subnets`] right
 //! after parsing and passes the result to [`check`] before dumping. Unchanged
 //! subnets always pass.
 //!
-//! A profile may overlap the WAN's network; [`overlaps`] reports it.
+//! A profile or inbound VPN subnet may overlap the WAN's network; [`overlaps`]
+//! reports it.
 //! [`crate::wan::WAN_ROUTE_METRIC`] documents overlapping-route precedence.
 
 use std::collections::BTreeMap;
@@ -18,6 +19,7 @@ use uciedit::{parse_all, Arena, Configs};
 use crate::lan::LAN_INTERFACE;
 use crate::prelude::*;
 use crate::profiles::UciProfile;
+use crate::vpn_server::{peer_subnets, WgInterface};
 use crate::wan::WAN_INTERFACE;
 use crate::CtrlContext;
 
@@ -25,7 +27,7 @@ fn overlap(a: Ipv4Net, b: Ipv4Net) -> bool {
     a.contains(&b.addr()) || b.contains(&a.addr())
 }
 
-fn slash24(gateway: Ipv4Addr) -> Ipv4Net {
+pub(crate) fn slash24(gateway: Ipv4Addr) -> Ipv4Net {
     Ipv4Net::new(gateway, 24).unwrap().trunc()
 }
 
@@ -58,6 +60,8 @@ pub(crate) struct Subnets {
     profiles: BTreeMap<String, Member>,
     /// `None` unless the WAN is static.
     static_wan: Option<Ipv4Net>,
+    /// Inbound VPN peer subnets and the profiles they serve.
+    peers: BTreeMap<Ipv4Net, String>,
 }
 
 impl Subnets {
@@ -102,6 +106,7 @@ impl Subnets {
         Self {
             profiles,
             static_wan,
+            peers: peer_subnets(cfgs).into_iter().collect(),
         }
     }
 
@@ -114,16 +119,71 @@ impl Subnets {
         Some([a, b])
     }
 
-    fn overlapping<'a>(
-        &'a self,
-        wan: &'a [Ipv4Net],
-    ) -> impl Iterator<Item = (&'a String, &'a Member, Ipv4Net)> {
-        self.profiles.iter().filter_map(|(interface, member)| {
-            let subnet = slash24(member.gateway);
-            let wan = *wan.iter().find(|w| overlap(**w, subnet))?;
-            Some((interface, member, wan.trunc()))
-        })
+    fn overlapping(&self, wan: &[Ipv4Net]) -> Vec<WanOverlap> {
+        let lans = self
+            .profiles
+            .iter()
+            .map(|(interface, member)| (interface, slash24(member.gateway), false));
+        let peers = self
+            .peers
+            .iter()
+            .map(|(subnet, interface)| (interface, *subnet, true));
+        lans.chain(peers)
+            .filter_map(|(interface, subnet, inbound_vpn)| {
+                let wan = wan.iter().find(|w| overlap(**w, subnet))?;
+                Some(WanOverlap {
+                    profile: self
+                        .profiles
+                        .get(interface)
+                        .map_or_else(|| interface.clone(), |m| m.fullname.clone()),
+                    interface: interface.clone(),
+                    subnet: subnet.to_string(),
+                    wan_network: wan.trunc().to_string(),
+                    inbound_vpn,
+                })
+            })
+            .collect()
     }
+}
+
+/// Takes the highest free `/24` in the LAN block. Allocation excludes entire
+/// connected IPv4 prefixes, including configured and live WAN networks.
+pub(crate) fn allocate_peer_subnet(cfgs: &Configs, live_wan: &[Ipv4Net]) -> Result<Ipv4Net, Error> {
+    let subnets = Subnets::of(cfgs);
+    let [a, b] = subnets.block().ok_or_else(|| {
+        Error::new(
+            eyre!("LAN interface has no IPv4 address"),
+            ErrorKind::Network,
+        )
+    })?;
+    let mut taken = subnets.wan(live_wan.to_vec());
+    taken.extend(subnets.profiles.values().map(|p| slash24(p.gateway)));
+    taken.extend(subnets.peers.into_keys());
+    for section in &cfgs["network"].sections {
+        if let Ok(iface) = section.get::<NetworkInterface>() {
+            if let Some(addr) = iface.ipv4() {
+                let mask = iface.ipv4_netmask().unwrap_or(Ipv4Addr::BROADCAST);
+                taken.extend(Ipv4Net::with_netmask(addr, mask).ok());
+            }
+        }
+        if let Ok(wg) = section.get::<WgInterface>() {
+            taken.extend(wg.addresses.iter().filter_map(|addr| {
+                addr.parse::<Ipv4Net>()
+                    .ok()
+                    .or_else(|| Ipv4Net::new(addr.parse().ok()?, 32).ok())
+            }));
+        }
+    }
+    (0..=u8::MAX)
+        .rev()
+        .map(|octet| slash24(Ipv4Addr::new(a, b, octet, 0)))
+        .find(|subnet| !taken.iter().any(|net| overlap(*subnet, *net)))
+        .ok_or_else(|| {
+            Error::new(
+                eyre!("no free /24 left in the LAN network block {a}.{b}.0.0/16 for the VPN's clients"),
+                ErrorKind::SubnetCollision,
+            )
+        })
 }
 
 fn invalid(message: String) -> Error {
@@ -131,8 +191,8 @@ fn invalid(message: String) -> Error {
 }
 
 /// Rejects a change from `before` to `after` that leaves any added or moved subnet
-/// outside the block, on another profile's `/24`, or that strands a DHCP
-/// reservation in the subnet it left.
+/// outside the block, on another profile's `/24` or an inbound VPN's peer
+/// subnet, or that strands a DHCP reservation in the subnet it left.
 fn validate(before: &Subnets, after: &Subnets, reservations: &[Ipv4Addr]) -> Result<(), Error> {
     let block = after.block();
     let block_changed = before.block() != block;
@@ -163,6 +223,13 @@ fn validate(before: &Subnets, after: &Subnets, reservations: &[Ipv4Addr]) -> Res
                         "subnet {subnet} is already in use by profile '{}'",
                         other.fullname
                     ),
+                    ErrorKind::SubnetCollision,
+                ));
+            }
+            if let Some(owner) = after.peers.get(&subnet) {
+                let owner = after.profiles.get(owner).map_or(owner, |m| &m.fullname);
+                return Err(Error::new(
+                    eyre!("subnet {subnet} is already in use by the inbound VPN for profile '{owner}'"),
                     ErrorKind::SubnetCollision,
                 ));
             }
@@ -203,6 +270,8 @@ pub struct WanOverlap {
     pub interface: String,
     pub subnet: String,
     pub wan_network: String,
+    /// The subnet is the profile's inbound VPN client subnet, not its LAN.
+    pub inbound_vpn: bool,
 }
 rpc_toolkit::reflect_ts!(WanOverlap);
 
@@ -211,16 +280,7 @@ pub async fn overlaps<C: CtrlContext>(ctx: C) -> Result<Vec<WanOverlap>, Error> 
     let arena = Arena::new();
     let cfgs = parse_all(ctx.uci_root(), &arena, &["startwrt", "network"]).await?;
     let subnets = Subnets::of(&cfgs);
-    let wan = subnets.wan(live);
-    Ok(subnets
-        .overlapping(&wan)
-        .map(|(interface, member, wan)| WanOverlap {
-            profile: member.fullname.clone(),
-            interface: interface.clone(),
-            subnet: slash24(member.gateway).to_string(),
-            wan_network: wan.to_string(),
-        })
-        .collect())
+    Ok(subnets.overlapping(&subnets.wan(live)))
 }
 
 #[cfg(test)]
@@ -454,6 +514,7 @@ mod tests {
                 })
                 .collect(),
             static_wan: static_wan.map(net),
+            peers: BTreeMap::new(),
         }
     }
 
@@ -528,6 +589,41 @@ mod tests {
         );
         assert_eq!(kind(validate(&before, &free, &[])), None);
         assert_eq!(kind(validate(&before, &before, &[])), None);
+    }
+
+    #[test]
+    fn a_moved_subnet_must_not_take_an_inbound_vpn_peer_subnet() {
+        let mut before = subnets(&[("lan", [10, 0, 0, 1]), ("guest", [10, 0, 5, 1])], None);
+        before.peers.insert(net("10.0.255.0/24"), "guest".into());
+        for (interface, gateway) in [("new", [10, 0, 255, 1]), ("lan", [10, 0, 255, 1])] {
+            let mut after = before.clone();
+            after.profiles.insert(
+                interface.into(),
+                Member {
+                    fullname: interface.to_uppercase(),
+                    gateway: Ipv4Addr::from(gateway),
+                },
+            );
+            let err = validate(&before, &after, &[]).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::SubnetCollision);
+            assert!(err.to_string().contains("inbound VPN for profile 'GUEST'"));
+        }
+        assert_eq!(kind(validate(&before, &before, &[])), None);
+    }
+
+    #[test]
+    fn an_inbound_vpn_subnet_on_the_wan_is_reported_as_the_vpns() {
+        let mut router = subnets(&[("lan", [10, 0, 0, 1]), ("guest", [10, 0, 5, 1])], None);
+        router.peers.insert(net("10.0.255.0/24"), "guest".into());
+
+        let reported = router.overlapping(&[net("10.0.240.9/20")]);
+
+        assert_eq!(reported.len(), 1);
+        assert_eq!(reported[0].profile, "GUEST");
+        assert_eq!(reported[0].interface, "guest");
+        assert_eq!(reported[0].subnet, "10.0.255.0/24");
+        assert_eq!(reported[0].wan_network, "10.0.240.0/20");
+        assert!(reported[0].inbound_vpn);
     }
 
     #[test]

@@ -18,6 +18,7 @@ import { TuiHeader } from '@taiga-ui/layout'
 import { filter, firstValueFrom } from 'rxjs'
 import { Placeholder } from 'src/app/components/placeholder'
 import { OutboundService } from 'src/app/routes/outbound/service'
+import { ActionService } from 'src/app/services/action.service'
 import {
   ApiService,
   ScheduleWindow,
@@ -45,15 +46,25 @@ import { ProfilesService } from './service'
         </button>
       </aside>
     </header>
-    @for (overlap of wanOverlaps.overlaps(); track overlap.interface) {
+    @for (
+      overlap of wanOverlaps.overlaps();
+      track overlap.interface + ':' + overlap.inboundVpn
+    ) {
       <div tuiNotification appearance="warning">
         <div tuiTitle>
           {{ describe(overlap) }}
           <div tuiSubtitle>
-            {{
-              'The router may lose upstream or Internet access. A more-specific WAN network can also block devices from this dashboard. Change its subnet to one outside that network.'
-                | i18n
-            }}
+            @if (overlap.inboundVpn) {
+              {{
+                'An overlap can prevent the router or VPN clients from reaching the network. Change the upstream network if possible. Only recreate the VPN if the LAN network block has a free /24 that does not overlap any connected network. Deleting the VPN invalidates all its client configurations.'
+                  | i18n
+              }}
+            } @else {
+              {{
+                'The router may lose upstream or Internet access. A more-specific WAN network can also block devices from this dashboard. Change its subnet to one outside that network.'
+                  | i18n
+              }}
+            }
           </div>
         </div>
       </div>
@@ -182,16 +193,26 @@ class Profiles {
   protected readonly service = inject(ProfilesService)
   protected readonly outboundService = inject(OutboundService)
   private readonly api = inject(ApiService)
+  private readonly actions = inject(ActionService)
   private readonly connection = inject(ConnectionService)
   private readonly alerts = inject(TuiNotificationService)
   private readonly window = inject(WA_WINDOW)
   private readonly i18n = inject(i18nPipe)
   protected readonly wanOverlaps = inject(WanOverlapsService)
 
-  protected describe({ profile, wanNetwork }: WanOverlap): string {
+  protected describe({
+    profile,
+    subnet,
+    wanNetwork,
+    inboundVpn,
+  }: WanOverlap): string {
     return fill(
-      this.i18n.transform('{profile} overlaps the upstream network {network}'),
-      { profile, network: wanNetwork },
+      this.i18n.transform(
+        inboundVpn
+          ? "{profile}'s inbound VPN subnet {subnet} overlaps the upstream network {network}"
+          : '{profile} overlaps the upstream network {network}',
+      ),
+      { profile, subnet, network: wanNetwork },
     )
   }
 
@@ -269,13 +290,21 @@ class Profiles {
   }
 
   async edit(profile?: SecurityProfile) {
+    const vpnServers = await this.actions.preview(
+      async () => (await this.api.vpnServerList()).servers,
+    )
+    if (!vpnServers) return
+
     const profiles = this.service.data() || []
     const otherProfiles = profiles.filter(
       p => p.interface !== profile?.interface,
     )
-    const usedSubnets = otherProfiles.map(p =>
-      parseInt(p.gateway_ip.split('.')[2], 10),
+    const thirdOctet = (ip: string) => parseInt(ip.split('.')[2], 10)
+    const usedSubnets = otherProfiles.map(p => thirdOctet(p.gateway_ip))
+    const vpnSubnets = vpnServers.flatMap(s =>
+      s.peer_subnet ? [thirdOctet(s.peer_subnet)] : [],
     )
+    const vpnServer = vpnServers.find(s => s.profile === profile?.interface)
     const vpns = this.outboundService.data() || []
     // A disabled VPN's tunnel never comes up, so routing a profile through it
     // would blackhole the profile — only offer the enabled ones (the backend
@@ -344,6 +373,8 @@ class Profiles {
           otherProfiles,
           outboundVpns,
           usedSubnets,
+          vpnSubnets,
+          vpnSubnet: vpnServer ? (vpnServer.peer_subnet ?? null) : undefined,
           subnetBase: {
             firstOctet: subnet.firstOctet,
             secondOctet: subnet.secondOctet,
