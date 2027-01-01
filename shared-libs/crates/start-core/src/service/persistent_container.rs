@@ -465,7 +465,7 @@ impl PersistentContainer {
         if self.destroyed {
             return None;
         }
-        let version = self.s9pk.as_manifest().version.clone();
+        let version = self.s9pk.as_manifest().data_version().clone();
         let rpc_client = self.rpc_client.clone();
         let rpc_server = self.rpc_server.send_replace(None);
         let js_mount = self.js_mount.take();

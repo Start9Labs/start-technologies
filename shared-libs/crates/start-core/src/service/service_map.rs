@@ -73,8 +73,8 @@ fn uninit_target(data_ver: &str, prev: &Manifest, next: &Manifest) -> Result<Exi
     };
     if next_accepts_data_ver {
         Ok(ExitParams::target_str(data_ver))
-    } else if next.version.satisfies(&prev.can_migrate_to) {
-        Ok(ExitParams::target_version(&next.version))
+    } else if next.data_version().satisfies(&prev.can_migrate_to) {
+        Ok(ExitParams::target_version(&*next.data_version()))
     } else if prev.can_migrate_to.intersects(&next.can_migrate_from) {
         Ok(ExitParams::target_range(&VersionRange::and(
             prev.can_migrate_to.clone(),
@@ -411,7 +411,12 @@ impl ServiceMap {
                             )?
                         } else {
                             ExitParams::target_version(
-                                &*service.seed.persistent_container.s9pk.as_manifest().version,
+                                &*service
+                                    .seed
+                                    .persistent_container
+                                    .s9pk
+                                    .as_manifest()
+                                    .data_version(),
                             )
                         };
                         let cleanup = service.uninstall(uninit, false).await?;
@@ -669,5 +674,83 @@ impl ServiceRefReloadInfo {
             })
             .await
             .result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(
+        version: &str,
+        data_version: Option<&str>,
+        can_migrate_from: &str,
+        can_migrate_to: &str,
+    ) -> Manifest {
+        let mut value = serde_json::json!({
+            "id": "demo",
+            "title": "Demo",
+            "version": version,
+            "releaseNotes": "",
+            "license": "MIT",
+            "packageRepo": "https://example.com/pkg",
+            "upstreamRepo": "https://example.com/up",
+            "marketingUrl": null,
+            "donationUrl": null,
+            "docsUrls": [],
+            "description": { "short": "short", "long": "long" },
+            "images": {},
+            "volumes": [],
+            "canMigrateFrom": can_migrate_from,
+            "canMigrateTo": can_migrate_to,
+            "gitHash": null,
+            "osVersion": "0.4.3",
+            "sdkVersion": "5.0.0",
+            "satisfies": [],
+            "hardwareAcceleration": false,
+            "userspaceFilesystems": false,
+            "hardwareRequirements": { "device": [], "ram": null, "arch": null }
+        });
+        if let Some(dv) = data_version {
+            value["dataVersion"] = serde_json::json!(dv);
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn target_of(params: ExitParams) -> Option<String> {
+        serde_json::to_value(params).unwrap()["target"]
+            .as_str()
+            .map(str::to_owned)
+    }
+
+    #[test]
+    fn uninit_target_uses_data_version_for_preview_promotion_and_downgrade() {
+        let preview = manifest("1.2.3:4-pre", Some("1.2.3:4"), "=1.2.3:4", "=1.2.3:4");
+        let release = manifest("1.2.3:4", None, "=1.2.3:4", "=1.2.3:4");
+        assert_eq!(
+            target_of(uninit_target("1.2.3:4", &preview, &release).unwrap()).as_deref(),
+            Some("1.2.3:4")
+        );
+
+        let newer = manifest("1.2.3:5", None, "<=1.2.3:5", ">=1.2.3:4 <=1.2.3:5");
+        assert_eq!(
+            target_of(uninit_target("1.2.3:5", &newer, &preview).unwrap()).as_deref(),
+            Some("1.2.3:4")
+        );
+    }
+
+    #[test]
+    fn uninit_target_preserves_authored_prereleases_and_rejects_unmatched_ranges() {
+        let release_with_down = manifest("1.2.3:4", None, "<=1.2.3:4", "<=1.2.3:4");
+        let authored_pre = manifest("1.2.3:4-pre", None, "<=1.2.3:4-pre", "<=1.2.3:4-pre");
+        assert_eq!(
+            target_of(uninit_target("1.2.3:4", &release_with_down, &authored_pre).unwrap())
+                .as_deref(),
+            Some("1.2.3:4-pre")
+        );
+
+        let locked_release = manifest("1.2.3:4", None, "=1.2.3:4", "=1.2.3:4");
+        let alt_flavor = manifest("#alt:1.2.3:4", None, "=1.2.3:4-pre", "=1.2.3:4-pre");
+        assert!(uninit_target("1.2.3:4", &locked_release, &alt_flavor).is_err());
     }
 }

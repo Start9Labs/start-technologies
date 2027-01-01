@@ -72,6 +72,7 @@ The package manifest contains all metadata:
 | `id`                     | string        | Package identifier (e.g., `bitcoind`)                       |
 | `title`                  | string        | Display name                                                |
 | `version`                | string        | Extended version string                                     |
+| `dataVersion`            | string?       | Authored data version for preview-stamped packages          |
 | `satisfies`              | string[]      | Concrete versions this version is backwards compatible with |
 | `releaseNotes`           | string/object | Release notes (localized)                                   |
 | `canMigrateTo`           | string        | Version range for forward migration                         |

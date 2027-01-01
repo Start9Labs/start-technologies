@@ -1,4 +1,8 @@
-import { ExtendedVersion, VersionRange } from '@start9labs/start-core/exver'
+import {
+  ExtendedVersion,
+  Version,
+  VersionRange,
+} from '@start9labs/start-core/exver'
 import * as T from '@start9labs/start-core/types'
 import {
   InitFn,
@@ -46,6 +50,15 @@ function isExver(v: ExtendedVersion | VersionRange): v is ExtendedVersion {
 
 function isRange(v: ExtendedVersion | VersionRange): v is VersionRange {
   return 'satisfiedBy' in v
+}
+
+function previewOf(version: ExtendedVersion): ExtendedVersion | null {
+  if (version.downstream.prerelease.length > 0) return null
+  return new ExtendedVersion(
+    version.flavor,
+    version.upstream,
+    new Version(version.downstream.number, ['pre']),
+  )
 }
 
 /** Stores a range reached as the exact version it was reached for. */
@@ -100,6 +113,8 @@ export class VersionGraph<CurrentVersion extends string>
     ExtendedVersion | VersionRange,
     ((opts: MigrationOpts) => Promise<void>) | undefined
   >
+  /** Package version label for a preview build, or null when unavailable. */
+  readonly previewPackageVersion: () => string | null
   /** Dump the version graph as a human-readable string for debugging */
   dump(): string {
     return this.graph().dump(metadata => metadata?.toString())
@@ -108,6 +123,14 @@ export class VersionGraph<CurrentVersion extends string>
     readonly current: VersionInfo<CurrentVersion>,
     versions: Array<VersionInfo<any>>,
   ) {
+    this.previewPackageVersion = once(() => {
+      const preview = previewOf(this.currentVersion())
+      if (!preview) return null
+      const declared = [current, ...versions].map(v =>
+        ExtendedVersion.parse(v.options.version),
+      )
+      return declared.some(v => v.equals(preview)) ? null : preview.toString()
+    })
     this.graph = once(() => {
       const graph = new Graph<
         ExtendedVersion | VersionRange,

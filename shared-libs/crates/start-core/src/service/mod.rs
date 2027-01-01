@@ -241,7 +241,12 @@ impl ServiceRef {
                     rpc::Exit,
                     uninit.clone().unwrap_or_else(|| {
                         ExitParams::target_version(
-                            &*self.seed.persistent_container.s9pk.as_manifest().version,
+                            &*self
+                                .seed
+                                .persistent_container
+                                .s9pk
+                                .as_manifest()
+                                .data_version(),
                         )
                     }),
                 )

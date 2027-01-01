@@ -9,6 +9,7 @@ use color_eyre::eyre::eyre;
 use exver::VersionRange;
 use imbl_value::{InternedString, json};
 use itertools::Itertools;
+use patch_db::Dump;
 use reqwest::Url;
 use reqwest::header::{CONTENT_LENGTH, HeaderMap};
 use rpc_toolkit::HandlerArgs;
@@ -17,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 use crate::context::{CliContext, RpcContext};
-use crate::db::model::package::{ManifestPreference, PackageStateMatchModelRef};
+use crate::db::model::package::{ManifestPreference, PackageState, PackageStateMatchModelRef};
 use crate::prelude::*;
 use crate::progress::{
     FullProgress, FullProgressTracker, forward_progress, progress_until_complete, with_cli_progress,
@@ -495,6 +496,42 @@ pub async fn installed_version(
     }
 }
 
+fn install_source_version(state: Value) -> Result<Option<VersionString>, Error> {
+    if state.is_null() {
+        return Ok(None);
+    }
+    Model::<PackageState>::from(state)
+        .as_manifest(ManifestPreference::Old)
+        .data_version()
+        .map(Some)
+}
+
+#[cfg(test)]
+#[test]
+fn cli_marketplace_source_version_uses_installed_data_version() {
+    for (state, expected) in [
+        (Value::Null, None),
+        (
+            json!({ "state": "installed", "manifest": { "version": "1.2.3:4-pre" } }),
+            Some("1.2.3:4-pre"),
+        ),
+        (
+            json!({ "state": "updating", "manifest": {
+                "version": "1.2.3:4-pre", "dataVersion": "1.2.3:4"
+            }, "installingInfo": { "newManifest": { "version": "1.2.3:5" } } }),
+            Some("1.2.3:4"),
+        ),
+    ] {
+        assert_eq!(
+            install_source_version(state)
+                .unwrap()
+                .as_ref()
+                .map(VersionString::as_str),
+            expected
+        );
+    }
+}
+
 #[instrument(skip_all)]
 pub async fn cli_install(
     HandlerArgs {
@@ -551,10 +588,14 @@ pub async fn cli_install(
                 .as_ref()
                 .map(|registry| registry.unpinned().clone())
                 .or_not_found("--registry")?;
-            let source_version: Option<VersionString> = from_value(
-                ctx.call_remote::<RpcContext>("package.installed-version", json!({ "id": &id }))
-                    .await?,
+            let installed: Dump = from_value(
+                ctx.call_remote::<RpcContext>(
+                    "db.dump",
+                    json!({ "pointer": format!("/public/packageData/{id}/stateInfo") }),
+                )
+                .await?,
             )?;
+            let source_version = install_source_version(installed.value)?;
             let mut packages: GetPackageResponse = from_value(
                 ctx.call_remote::<RegistryContext>(
                     "package.get",

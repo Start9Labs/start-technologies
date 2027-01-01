@@ -502,3 +502,121 @@ async fn both_manifest_callers_accept_apostrophes_in_bundle_paths() {
     assert!(ingredients.contains(&package.join("assets")));
     workspace.delete().await.unwrap();
 }
+
+#[tokio::test]
+async fn pack_uses_bundle_preview_label_only_on_preview_branches() {
+    const CHILD_ENV: &str = "STARTOS_NATIVE_PACK_PREVIEW_CHILD";
+    const TEST: &str =
+        "s9pk::v2::pack::packaging_tests::pack_uses_bundle_preview_label_only_on_preview_branches";
+    let workspace = TmpDir::new().await.unwrap();
+    if std::env::var_os(CHILD_ENV).is_none() {
+        let startos = workspace.join(".startos");
+        tokio::fs::create_dir(&startos).await.unwrap();
+        write_signing_key(
+            &ed25519_dalek::SigningKey::from_bytes(&[9; 32]),
+            startos.join("build.key.pem"),
+        )
+        .await
+        .unwrap();
+        Command::new(std::env::current_exe().unwrap())
+            .arg(TEST)
+            .arg("--exact")
+            .arg("--nocapture")
+            .env(CHILD_ENV, "1")
+            .env_remove("STARTOS_BUILD_BRANCH")
+            .current_dir(&*workspace)
+            .invoke(ErrorKind::Filesystem)
+            .await
+            .unwrap();
+        workspace.delete().await.unwrap();
+        return;
+    }
+
+    let package = workspace.join("package");
+    let javascript = package.join("javascript");
+    tokio::fs::create_dir_all(&javascript).await.unwrap();
+    tokio::fs::create_dir(package.join("assets")).await.unwrap();
+    for name in ["icon.png", "LICENSE.md", "instructions.md"] {
+        tokio::fs::write(package.join(name), []).await.unwrap();
+    }
+
+    Command::new("git")
+        .args(["init", "-q", "-b", "master"])
+        .current_dir(&package)
+        .invoke(ErrorKind::Git)
+        .await
+        .unwrap();
+
+    for (branch_ref, offers_preview, expected_version, expected_data_version) in [
+        ("refs/heads/master", true, "1.0.0:0", None),
+        ("refs/heads/preview", false, "1.0.0:0", None),
+        ("refs/heads/preview", true, "1.0.0:0-pre", Some("1.0.0:0")),
+        (
+            "refs/heads/preview/28.x",
+            true,
+            "1.0.0:0-pre",
+            Some("1.0.0:0"),
+        ),
+        ("refs/heads/next", true, "1.0.0:0", None),
+    ] {
+        let mut bundle = MANIFEST.to_owned();
+        bundle.push_str("module.exports.manifest.osVersion = '0.4.2.1';\n");
+        if offers_preview {
+            bundle.push_str("module.exports.manifest.buildPreviewVersion = '1.0.0:0-pre';\n");
+        }
+        tokio::fs::write(javascript.join("index.js"), bundle)
+            .await
+            .unwrap();
+        Command::new("git")
+            .args(["symbolic-ref", "HEAD", branch_ref])
+            .current_dir(&package)
+            .invoke(ErrorKind::Git)
+            .await
+            .unwrap();
+        let output = workspace.join("out.s9pk");
+        pack(
+            CliContext::init(ClientConfig::default()).unwrap(),
+            PackParams {
+                path: Some(package.clone()),
+                output: Some(output.clone()),
+                javascript: None,
+                icon: None,
+                license: None,
+                instructions: None,
+                assets: None,
+                no_assets: false,
+                arch: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        let packed = crate::s9pk::S9pk::open(&output, None).await.unwrap();
+        let manifest = packed.as_manifest();
+        assert_eq!(
+            manifest.version.as_str(),
+            expected_version,
+            "{branch_ref}, offers_preview={offers_preview}"
+        );
+        assert_eq!(
+            manifest.data_version.as_deref().map(ToString::to_string),
+            expected_data_version.map(ToString::to_string),
+            "{branch_ref}, offers_preview={offers_preview}"
+        );
+        assert_eq!(
+            manifest.data_version().as_str(),
+            "1.0.0:0",
+            "{branch_ref}, offers_preview={offers_preview}"
+        );
+        assert_eq!(
+            manifest.metadata.os_version.to_string(),
+            if expected_data_version.is_some() {
+                "0.4.3"
+            } else {
+                "0.4.2.1"
+            },
+            "{branch_ref}, offers_preview={offers_preview}"
+        );
+    }
+
+    workspace.delete().await.unwrap();
+}
