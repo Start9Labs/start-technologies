@@ -46,7 +46,7 @@ Three things make this correct, and each matters:
 
    **On `ssl`:** most bindings publish one bridge address and need no discriminator. A binding that uses `protocol: 'http'`/`'ws'`, or `secure: null` with `addSsl`, publishes **two**: a plaintext one and a TLS-terminated one, on different ports. Only there does filtering on `ssl` matter; adding it elsewhere selects nothing and re-introduces the very assumption this rule removes.
 
-2. **`.const()` on a minimal mapped value.** `.const()` re-runs `main` only when the **mapped** value changes, not on every churn of the dependency's host record. Because the mapped value is just the address string, the restart behavior is exactly what you want:
+2. **`.const()` on a minimal mapped value.** `.const()` re-runs `main` only when the **mapped** value changes, not on every churn of the dependency's host record. Without a fallback, the restart behavior is:
 
    | Event                                            | Restarts your service?                        |
    | ------------------------------------------------ | --------------------------------------------- |
@@ -124,9 +124,7 @@ Keep `mountedFor` at module scope, and call `await readApiKey(effects, addr)` in
 
 ## The Tor exception: always-on flags
 
-Some flags should be passed **unconditionally**, even when the dependency is absent — most commonly Bitcoin's `-onion=<tor SOCKS>`. A dead bridge address there is harmless (connection refused), and passing the flag always means Tor works the moment it's installed with no reconfiguration.
-
-For this, and only this, use `fallbackPort` so the value is never `null`:
+Bitcoin should keep `-onion=<tor SOCKS>` configured even when no Tor proxy is listening. Use `fallbackPort` only for always-on Tor SOCKS flags:
 
 ```typescript
 const torSocks = await sdk.host
@@ -134,12 +132,12 @@ const torSocks = await sdk.host
     packageId: 'tor',
     hostId: socksHostId,
     internalPort: socksPort, // 9050
-    fallbackPort: socksPort, // keeps the value at `${osIp}:9050` when Tor is absent
+    fallbackPort: socksPort,
   })
   .const()
 ```
 
-Tor's SOCKS port (9050) is the one external port StartOS guarantees is claimable, so `${osIp}:9050` is always valid. This is not a license to fabricate addresses generally (see rule 3 above) — it applies to Tor's SOCKS proxy, whose address is fixed and whose flag is inert when unreachable.
+Tor requests external port 9050. If it gets that port, installing or removing Tor leaves the watched address at `startos.internal:9050`. If Tor gets a different port, the live address takes precedence and `.const()` re-runs `main`. While the fallback is in use, another service holding 9050 can answer at that address.
 
 Track a dependency's _presence_ (for a health check, say) with `sdk.getStatus(effects, { packageId }).onChange(...)`, registered **unconditionally** — it returns `null` when the dependency is uninstalled and re-fires when it's installed. Never gate the watch itself behind a startup-time presence check.
 

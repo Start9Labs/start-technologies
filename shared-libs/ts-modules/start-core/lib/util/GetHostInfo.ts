@@ -111,9 +111,10 @@ export function getHost<Mapped>(
  * passing the wrong value resolves `null` — a TLS-passthrough binding
  * (`secure: {ssl: true}` with `addSsl: null`, e.g. LND's gRPC) publishes its one
  * address flagged `ssl: true`, so `ssl: false` there resolves nothing.
- * @param opts.fallbackPort - Resolve to `<osIp>:<fallbackPort>` instead of
- * `null` while the dependency is absent. Only for a flag that should be passed
- * unconditionally against an allocator-guaranteed port, such as tor's 9050.
+ * @param opts.fallbackPort - Return `startos.internal:<fallbackPort>` when no
+ * bridge address matches. Installing or removing a binding at that address
+ * leaves the watched value unchanged. Use only for always-on Tor SOCKS flags;
+ * the fallback port can belong to another service.
  */
 export class GetBridgeAddress<
   A extends string | null = string | null,
@@ -151,7 +152,7 @@ export class GetBridgeAddress<
       }).hostnames[0]
     if (addr?.port != null) return `${addr.hostname}:${addr.port}` as A
     if (fallbackPort === undefined) return null as A
-    return `${await this.effects.getOsIp()}:${fallbackPort}` as A
+    return `startos.internal:${fallbackPort}` as A
   }
 }
 
