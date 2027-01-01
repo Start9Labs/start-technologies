@@ -648,7 +648,7 @@ fn user_database_entries(db: &str) -> impl Iterator<Item = (&str, u32, Vec<&str>
 }
 
 fn locale_available(chroot: &Path, locale: &str) -> bool {
-    if matches!(locale, "C" | "POSIX") || locale.starts_with("C.") {
+    if crate::is_c_locale(locale) {
         return true;
     }
     let names = [locale.to_owned(), normalize_locale(locale)];

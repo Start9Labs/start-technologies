@@ -100,7 +100,8 @@ Examples:
 
 1. Reads `LANG` environment variable
 2. Strips `.UTF-8` suffix
-3. Exact-matches against available locales, falls back to language-prefix match (e.g. `en_GB` matches `en_US`)
+3. Selects `en_US` when there is no language: `LANG` unset or empty, `C`, `C.*` or `POSIX`
+4. Exact-matches against available locales, falls back to language-prefix match (e.g. `en_GB` matches `en_US`)
 
 ## Adding New Keys
 
