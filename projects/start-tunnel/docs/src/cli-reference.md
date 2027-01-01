@@ -112,6 +112,13 @@ Generate a new key pair and preshared key for a device and print its new WireGua
 
 - `--endpoint <HOST>` — As for `show-config`.
 
+### `start-tunnel device set-allowed-ports <SUBNET> <IP>`
+
+Limit the device to the listed ports on other devices of its subnet. See [Allowed ports](./devices.md#allowed-ports).
+
+- `--allow <IP:PORT[/udp]>` — A port the device may connect to, TCP unless `/udp` is given. Repeat for more.
+- `--clear` — Remove the limit.
+
 ### `start-tunnel device set-wan <SUBNET> <IP>`
 
 Pin the device's IPv4 address for egress SNAT and published-port keys, overriding

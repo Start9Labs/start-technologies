@@ -156,6 +156,15 @@ export const ENGLISH: Record<string, number> = {
   'Rotate keys': 142,
   'Rotate keys?': 143,
   'All peers briefly disconnect while StartTunnel applies the change. This device stays disconnected until you import its new config. Its published ports and pinholes are kept.': 144,
+  'Allowed ports': 145,
+  'This device can connect to other devices on its subnet only through the ports listed here and the ports they publish. Its internet access stays the same.': 146,
+  'Allowed port': 147,
+  'Port': 148,
+  'Add port': 149,
+  'Remove limit': 150,
+  'Enter a port from 1 to 65535': 151,
+  'TCP': 152,
+  'UDP': 153,
 }
 
 export default ENGLISH

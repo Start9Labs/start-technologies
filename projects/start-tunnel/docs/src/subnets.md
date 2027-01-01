@@ -1,6 +1,6 @@
 # Subnets
 
-A subnet is an isolated private network (a VLAN) whose devices can all communicate with each other. By default a subnet is a `/24` (254 devices), but the range is configurable: you can give it a larger block (a smaller prefix, e.g. `/16`) for more devices. `/24` is the smallest allowed — StartTunnel rejects a range smaller than `/24`.
+A subnet is an isolated private network (a VLAN) whose devices can all communicate with each other, unless a device is limited to [allowed ports](/start-tunnel/devices.html#allowed-ports). By default a subnet is a `/24` (254 devices), but the range is configurable: you can give it a larger block (a smaller prefix, e.g. `/16`) for more devices. `/24` is the smallest allowed — StartTunnel rejects a range smaller than `/24`.
 
 StartTunnel comes with a default subnet, which is sufficient for most users. You can create additional subnets to isolate groups of devices from each other.
 

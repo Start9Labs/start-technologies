@@ -23,6 +23,7 @@ import { i18nPipe } from 'src/app/i18n/i18n.pipe'
 import { ApiService } from 'src/app/services/api/api.service'
 import { TunnelData } from 'src/app/services/patch-db/data-model'
 import { DEVICES_ADD } from './add'
+import { DEVICES_ALLOWED_PORTS } from './allowed-ports'
 import {
   DEFAULT_DEVICE_ENDPOINT,
   DEVICES_CONFIG,
@@ -144,6 +145,13 @@ type DeviceRow = { name: string; subnet: { name: string }; ip: string }
                     </button>
                     <button
                       tuiOption
+                      iconStart="@tui.shield"
+                      (click)="onAllowedPorts(device)"
+                    >
+                      {{ 'Allowed ports' | i18n }}
+                    </button>
+                    <button
+                      tuiOption
                       iconStart="@tui.key-round"
                       (click)="onRotateKeys(device)"
                     >
@@ -251,6 +259,13 @@ type DeviceRow = { name: string; subnet: { name: string }; ip: string }
                       (click)="onConfig(device)"
                     >
                       {{ 'View Config' | i18n }}
+                    </button>
+                    <button
+                      tuiOption
+                      iconStart="@tui.shield"
+                      (click)="onAllowedPorts(device)"
+                    >
+                      {{ 'Allowed ports' | i18n }}
                     </button>
                     <button
                       tuiOption
@@ -363,7 +378,14 @@ export default class Devices {
       Object.entries(subnet.clients).map(
         ([
           ip,
-          { name, kind, allowDnsInjection, allowAutoPortForward, wanIp },
+          {
+            name,
+            kind,
+            allowDnsInjection,
+            allowAutoPortForward,
+            wanIp,
+            allowedPorts,
+          },
         ]) => ({
           subnet: {
             name: subnet.name,
@@ -379,6 +401,7 @@ export default class Devices {
           // template so the column reacts to a live language switch.
           inheritedWan: subnet.wanIp ?? defaultWan,
           ipv6: deviceIpv6(subnet.ipv6, ip),
+          allowedPorts,
         }),
       ),
     )
@@ -433,6 +456,21 @@ export default class Devices {
           subnets: this.subnets,
           wanOptions: this.wans(),
           defaultWan: this.defaultWan(),
+        },
+      })
+      .subscribe()
+  }
+
+  protected onAllowedPorts(device: MappedDevice) {
+    this.configDialogs
+      .openComponent(DEVICES_ALLOWED_PORTS, {
+        data: {
+          device,
+          peers: (this.devices() ?? []).filter(
+            peer =>
+              peer.subnet.range === device.subnet.range &&
+              peer.ip !== device.ip,
+          ),
         },
       })
       .subscribe()

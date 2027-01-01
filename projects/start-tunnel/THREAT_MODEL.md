@@ -20,6 +20,7 @@ What StartTunnel defends against. The positions shared by every product, and the
 - **A device on another subnet.** Subnets are isolated from each other. StartTunnel blocks direct connections between subnets; a device reaches another subnet's published ports only as public destinations. It must not resolve or alter another subnet's DNS records.
 - **A device without a permission.** A device not granted automatic port forwarding or DNS publishing must not obtain their effect, other than by impersonating a device on its own subnet (see Out of scope). A device that holds a permission uses it for itself only: it forwards ports to its own address and must not take over records another device owns.
 - **A peer claiming another peer's address inside the tunnel.** WireGuard binds each peer's assigned tunnel addresses to its key.
+- **A device limited to allowed ports.** It opens new connections to other devices on its subnet only on its allowed ports and on ports those devices publish.
 - **A device's replaced credentials.** A successful rotation revokes that device's former WireGuard and DNS update credentials.
 - **A malicious website in the owner's browser**, acting against the web UI with the owner's authority.
 

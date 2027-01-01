@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
 use imbl_value::InternedString;
 use ipnet::{Ipv4Net, Ipv6Net};
@@ -8,6 +8,7 @@ use tokio::process::Command;
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::net::gateway::WIREGUARD_DEFAULT_MTU;
+use crate::net::transport::TransportProtocol;
 use crate::prelude::*;
 use crate::tunnel::wg6;
 use crate::util::Invoke;
@@ -246,6 +247,25 @@ pub struct WgConfig {
     /// `wan_ip` / the default masquerade. `None` falls back to the subnet rule.
     #[serde(default)]
     pub wan_ip: Option<std::net::Ipv4Addr>,
+    /// Ports on other devices of its subnet this device may connect to. `None` allows its whole subnet.
+    #[serde(default)]
+    pub allowed_ports: Option<BTreeSet<AllowedPort>>,
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, VisitFields,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct AllowedPort {
+    pub target: SocketAddrV4,
+    pub protocol: TransportProtocol,
+}
+
+rpc_toolkit::reflect_ts!(AllowedPort);
+impl std::fmt::Display for AllowedPort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.target, self.protocol.as_str())
+    }
 }
 
 rpc_toolkit::reflect_ts!(WgConfig);
@@ -265,6 +285,7 @@ impl WgConfig {
             allow_dns_injection: autoconfig,
             allow_auto_port_forward: autoconfig,
             wan_ip: None,
+            allowed_ports: None,
         }
     }
 
@@ -394,6 +415,14 @@ mod tests {
 
     fn client() -> WgConfig {
         WgConfig::generate("phone".into(), WgClientKind::Client)
+    }
+
+    #[test]
+    fn devices_saved_without_allowed_ports_are_unlimited() {
+        let mut saved = serde_json::to_value(client()).unwrap();
+        saved.as_object_mut().unwrap().remove("allowedPorts");
+        let device: WgConfig = serde_json::from_value(saved).unwrap();
+        assert!(device.allowed_ports.is_none());
     }
 
     #[test]
