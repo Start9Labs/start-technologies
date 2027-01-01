@@ -74,10 +74,11 @@ pub struct RpcContextSeed {
     registry_refresh: mpsc::Sender<Url>,
     pub disk_updates: watch::Sender<()>,
     pub account: SyncRwLock<AccountInfo>,
-    pub os_net_service: NetService,
+    os_net_service: SyncMutex<Option<NetService>>,
     pub net_controller: Arc<NetController>,
     pub s9pk_arch: Option<&'static str>,
     pub services: ServiceMap,
+    pub force_stop_delay: std::time::Duration,
     pub(crate) layer_claims: LayerClaims,
     pub(crate) shared_volume_access: crate::shared_volumes::access::SharedVolumeAccess,
     pub cancellable_installs: SyncMutex<BTreeMap<PackageId, oneshot::Sender<()>>>,
@@ -100,12 +101,15 @@ impl Drop for RpcContextSeed {
     }
 }
 
+/// RPC stays available through service teardown; network teardown precedes controller release.
 async fn close_after_teardown(
-    teardown: impl Future<Output = Result<(), Error>>,
+    services: impl Future<Output = Result<(), Error>>,
+    network: impl Future<Output = Result<(), Error>>,
     is_closed: &AtomicBool,
     closed: &watch::Sender<bool>,
 ) {
-    teardown.await.log_err();
+    services.await.log_err();
+    network.await.log_err();
     is_closed.store(true, Ordering::SeqCst);
     closed.send_replace(true);
 }
@@ -524,7 +528,8 @@ impl RpcContext {
             account: SyncRwLock::new(account),
             callbacks: net_controller.callbacks.clone(),
             net_controller,
-            os_net_service,
+            os_net_service: SyncMutex::new(Some(os_net_service)),
+            force_stop_delay: config.force_stop_delay(),
             s9pk_arch: if config.multi_arch_s9pks.unwrap_or(false) {
                 None
             } else {
@@ -614,6 +619,13 @@ impl RpcContext {
         self.crons.mutate(|c| std::mem::take(c));
         close_after_teardown(
             self.services.shutdown_all(),
+            async {
+                let network = self.os_net_service.mutate(Option::take);
+                match network {
+                    Some(network) => network.remove_all().await,
+                    None => Ok(()),
+                }
+            },
             &self.0.is_closed,
             &self.0.closed,
         )
@@ -621,7 +633,7 @@ impl RpcContext {
         tracing::info!("{}", t!("context.rpc.rpc-context-shutdown"));
     }
 
-    /// Resolves once service teardown has finished, failed or not.
+    /// Resolves after service and network teardown, including failures.
     pub async fn wait_closed(&self) {
         let mut rx = self.0.closed.subscribe();
         let _ = rx.wait_for(|closed| *closed).await;
@@ -843,13 +855,61 @@ mod tests {
         let is_closed = AtomicBool::new(false);
         let closed = watch::Sender::new(false);
 
+        let network_removed = AtomicBool::new(false);
         close_after_teardown(
             async { Err(Error::new(eyre!("teardown failed"), ErrorKind::Unknown)) },
+            async {
+                network_removed.store(true, Ordering::SeqCst);
+                Err(Error::new(
+                    eyre!("network teardown failed"),
+                    ErrorKind::Network,
+                ))
+            },
             &is_closed,
             &closed,
         )
         .await;
 
+        assert!(network_removed.load(Ordering::SeqCst));
+        assert!(is_closed.load(Ordering::SeqCst));
+        assert!(*closed.borrow());
+    }
+
+    #[tokio::test]
+    async fn context_closes_after_service_and_network_teardown() {
+        let is_closed = AtomicBool::new(false);
+        let closed = watch::Sender::new(false);
+        let network_started = AtomicBool::new(false);
+        let (services_done, services_wait) = oneshot::channel();
+        let (network_done, network_wait) = oneshot::channel();
+        let shutdown = close_after_teardown(
+            async {
+                services_wait.await.unwrap();
+                Ok(())
+            },
+            async {
+                network_started.store(true, Ordering::SeqCst);
+                network_wait.await.unwrap();
+                Ok(())
+            },
+            &is_closed,
+            &closed,
+        );
+        tokio::pin!(shutdown);
+
+        assert!(futures::poll!(&mut shutdown).is_pending());
+        assert!(!network_started.load(Ordering::SeqCst));
+        assert!(!is_closed.load(Ordering::SeqCst));
+        assert!(!*closed.borrow());
+
+        services_done.send(()).unwrap();
+        assert!(futures::poll!(&mut shutdown).is_pending());
+        assert!(network_started.load(Ordering::SeqCst));
+        assert!(!is_closed.load(Ordering::SeqCst));
+        assert!(!*closed.borrow());
+
+        network_done.send(()).unwrap();
+        shutdown.await;
         assert!(is_closed.load(Ordering::SeqCst));
         assert!(*closed.borrow());
     }

@@ -63,6 +63,7 @@ mod attach_tests;
 pub mod cli;
 pub mod effects;
 pub mod exec;
+mod force_stop;
 pub mod persistent_container;
 pub mod procedure_name;
 mod rpc;
@@ -166,34 +167,48 @@ impl ServiceRef {
         Arc::downgrade(&self.0)
     }
 
-    /// Stops the main chain through the actor, which owns run state: marks the status
-    /// Updating and waits for the actor to report the stop. `init()` maps Updating back
-    /// to the recorded run state, so the replacement service — or the old one after a
-    /// crash — comes back the way it was.
+    fn request_quiesce(&self) {
+        self.seed
+            .persistent_container
+            .state
+            .send_modify(|state| state.quiescing = true);
+    }
+
+    /// Requests update shutdown while retaining the recorded run intent.
     pub async fn quiesce(&self) -> Result<(), Error> {
-        let id = &self.seed.id;
-        let db = &self.seed.ctx.db;
+        self.request_quiesce();
+        let id = self.seed.id.clone();
+        let db = self.seed.ctx.db.clone();
         db.mutate(|db| {
             db.as_public_mut()
                 .as_package_data_mut()
-                .as_idx_mut(id)
-                .or_not_found(id)?
+                .as_idx_mut(&id)
+                .or_not_found(&id)?
                 .as_status_info_mut()
                 .as_desired_mut()
-                .map_mutate(|s| Ok(s.updating()))
+                .map_mutate(|s| Ok(s.updating()))?;
+            Ok(())
         })
         .await
-        .result?;
-        let mut watch = db
-            .watch(
-                format!("/public/packageData/{id}/statusInfo")
-                    .parse()
-                    .unwrap(),
-            )
-            .await
-            .typed::<StatusInfo>();
-        watch.wait_for(|s| s.started.is_none()).await?;
-        Ok(())
+        .result
+    }
+
+    fn wait_stopped(&self) -> BoxFuture<'static, Result<(), Error>> {
+        let state = self.seed.persistent_container.state.subscribe();
+        let db = self.seed.ctx.db.clone();
+        let id = self.seed.id.clone();
+        async move {
+            let watch = db
+                .watch(
+                    format!("/public/packageData/{id}/statusInfo")
+                        .parse()
+                        .unwrap(),
+                )
+                .await
+                .typed::<StatusInfo>();
+            transition::wait_stopped(state, watch).await
+        }
+        .boxed()
     }
 
     pub async fn uninstall(
@@ -210,6 +225,14 @@ impl ServiceRef {
             uninit_res?;
         }
 
+        Self::uninstall_cleanup(ctx, id, uninit).await
+    }
+
+    async fn uninstall_cleanup(
+        ctx: RpcContext,
+        id: PackageId,
+        uninit: ExitParams,
+    ) -> Result<BoxFuture<'static, Result<(), Error>>, Error> {
         let s9pk_path = ctx
             .db
             .peek()
@@ -231,21 +254,82 @@ impl ServiceRef {
         }
         .boxed())
     }
-    pub async fn shutdown(self, uninit: Option<ExitParams>) -> Result<(), Error> {
+    pub(super) async fn drain_effects(&self) -> Result<(), Error> {
         if let Some((hdl, shutdown)) = self.seed.persistent_container.rpc_server.send_replace(None)
         {
-            self.seed
-                .persistent_container
-                .rpc_client
-                .request(
-                    rpc::Exit,
-                    uninit.clone().unwrap_or_else(|| {
-                        ExitParams::target_version(
-                            &*self.seed.persistent_container.s9pk.as_manifest().version,
-                        )
-                    }),
+            shutdown.shutdown();
+            hdl.wait_for_abort().await.ok();
+        }
+        Ok(())
+    }
+
+    pub(super) async fn kill_container(&self) -> Result<(), Error> {
+        self.seed
+            .persistent_container
+            .lxc_container
+            .get()
+            .or_not_found("lxc container")?
+            .kill()
+            .await
+    }
+
+    pub(super) async fn hard_shutdown(self) -> Result<(), Error> {
+        let service = Arc::try_unwrap(self.0).map_err(|_| {
+            Error::new(
+                eyre!("{}", t!("service.mod.service-actor-held-after-shutdown")),
+                ErrorKind::Unknown,
+            )
+        })?;
+        service
+            .actor
+            .shutdown(crate::util::actor::PendingMessageStrategy::CancelAll)
+            .await;
+        Arc::try_unwrap(service.seed)
+            .map_err(|_| {
+                Error::new(
+                    eyre!(
+                        "{}",
+                        t!("service.mod.service-actor-seed-held-after-shutdown")
+                    ),
+                    ErrorKind::Unknown,
                 )
-                .await?;
+            })?
+            .persistent_container
+            .hard_exit()
+            .await
+    }
+
+    fn request_exit(&self, uninit: Option<ExitParams>) -> BoxFuture<'static, Result<(), Error>> {
+        let client = self.seed.persistent_container.rpc_client.clone();
+        let serving = self.seed.persistent_container.rpc_server.borrow().is_some();
+        let target = uninit.unwrap_or_else(|| {
+            ExitParams::target_version(&*self.seed.persistent_container.s9pk.as_manifest().version)
+        });
+        async move {
+            if serving {
+                client.request(rpc::Exit, target).await?;
+            }
+            Ok(())
+        }
+        .boxed()
+    }
+
+    pub async fn shutdown(self, uninit: Option<ExitParams>) -> Result<(), Error> {
+        let exit = self.request_exit(uninit.clone()).await;
+        let teardown = self.finish_shutdown(uninit).await;
+        match exit {
+            Ok(()) => teardown,
+            Err(error) => {
+                teardown.log_err();
+                Err(error)
+            }
+        }
+    }
+
+    /// Exit has completed; consuming teardown must not invoke uninit again.
+    async fn finish_shutdown(self, uninit: Option<ExitParams>) -> Result<(), Error> {
+        if let Some((hdl, shutdown)) = self.seed.persistent_container.rpc_server.send_replace(None)
+        {
             shutdown.shutdown();
             tokio::time::timeout(Duration::from_secs(30), hdl)
                 .await
@@ -260,7 +344,7 @@ impl ServiceRef {
         })?;
         service
             .actor
-            .shutdown(crate::util::actor::PendingMessageStrategy::FinishAll { timeout: None }) // TODO timeout
+            .shutdown(crate::util::actor::PendingMessageStrategy::FinishAll { timeout: None })
             .await;
         Arc::try_unwrap(service.seed)
             .map_err(|_| {
@@ -392,6 +476,24 @@ impl Service {
             })
             .await
             .result?;
+        let service =
+            Self::prepare(ctx, s9pk, Arc::new(SyncMutex::new(None)), init_progress).await?;
+        let service = Self::initialize(service, event_id, init_kind, recovery_source).await?;
+        service
+            .seed
+            .persistent_container
+            .state
+            .send_modify(|state| state.rt_initialized = true);
+        Ok(service)
+    }
+
+    async fn prepare(
+        ctx: RpcContext,
+        s9pk: S9pk,
+        backup_phase: Arc<SyncMutex<Option<crate::progress::PhaseProgressTrackerHandle>>>,
+        init_progress: Option<crate::progress::PhaseProgressTrackerHandle>,
+    ) -> Result<ServiceRef, Error> {
+        let id = s9pk.as_manifest().id.clone();
         let persistent_container = PersistentContainer::new(&ctx, s9pk).await?;
         let required =
             effects::dependency::required_base_dependencies(&persistent_container.s9pk).await?;
@@ -406,12 +508,20 @@ impl Service {
             })
             .await
             .result?;
-        let service = Self::from_container(
+        Ok(Self::from_container(
             ctx,
             persistent_container,
-            Arc::new(SyncMutex::new(None)),
+            backup_phase,
             init_progress,
-        );
+        ))
+    }
+
+    async fn initialize(
+        service: ServiceRef,
+        event_id: Guid,
+        init_kind: Option<InitKind>,
+        recovery_source: Option<impl GenericMountGuard>,
+    ) -> Result<ServiceRef, Error> {
         let recovery_guard = if let Some(recovery_source) = &recovery_source {
             service.shared_volume_mounts().lock().await.block();
             Some(
@@ -437,11 +547,30 @@ impl Service {
             recovery_source.unmount().await?;
             service.shared_volume_mounts().lock().await.allow();
         }
+        Ok(service)
+    }
+
+    /// Preserves desired state and pending backup ownership across runtime replacement.
+    async fn recover_stopped(
+        ctx: RpcContext,
+        s9pk: S9pk,
+        backup: Option<transition::backup::PendingBackup>,
+        backup_phase: Arc<SyncMutex<Option<crate::progress::PhaseProgressTrackerHandle>>>,
+        quiescing: bool,
+    ) -> Result<ServiceRef, Error> {
+        let service = Self::prepare(ctx, s9pk, backup_phase, None).await?;
+        service.seed.backup.replace(backup);
+        let service = Self::initialize(service, Guid::new(), None, None::<MountGuard>).await?;
+        service.seed.persistent_container.set_forcing_stop(true);
         service
             .seed
             .persistent_container
             .state
-            .send_modify(|state| state.rt_initialized = true);
+            .send_modify(|state| {
+                state.stop_rpc_result = Some(Ok(()));
+                state.quiescing = quiescing;
+                state.rt_initialized = true;
+            });
         Ok(service)
     }
 
@@ -844,14 +973,13 @@ impl Service {
     }
 
     #[instrument(skip_all)]
-    pub async fn backup(
+    async fn prepare_backup(
         &self,
         guard: impl GenericMountGuard,
         progress: crate::progress::PhaseProgressTrackerHandle,
-    ) -> Result<(), Error> {
+    ) -> Result<transition::backup::BackupResponse, Error> {
         let id = &self.seed.id;
-        // Prepare the backup future in the actor first, so the cell is
-        // populated before the actor reacts to the DesiredStatus change.
+        // Publish pending work before the actor observes BackingUp.
         let backup = self
             .actor
             .send(
@@ -862,8 +990,6 @@ impl Service {
                 },
             )
             .await??;
-        // Set status early so the UI reflects "backing up" while the s9pk
-        // serialization and service stop happen concurrently.
         self.seed
             .ctx
             .db
@@ -878,34 +1004,23 @@ impl Service {
             })
             .await
             .result?;
-        let s9pk_res = async {
-            let mut file =
-                AtomicFile::new(guard.path().join(id).with_extension("s9pk"), None::<&str>).await?;
-            self.seed
-                .persistent_container
-                .s9pk
-                .clone()
-                .serialize(&mut *file, true)
-                .await?;
+        let path = guard.path().join(id).with_extension("s9pk");
+        let mut s9pk = self.seed.persistent_container.s9pk.clone();
+        let archive = async move {
+            let mut file = AtomicFile::new(path, None::<&str>).await?;
+            s9pk.serialize(&mut *file, true).await?;
             file.save().await
-        }
-        .await;
-
-        // Awaiting the handle reads the backup result but does not drive it —
-        // the actor drives the backup once the service has stopped, and the
-        // handle doesn't resolve until the service has left the backing-up
-        // state. So the backup never starts before the service is stopped, and
-        // this call doesn't return until the backing-up transition is complete.
-        let backup_res = backup.await;
-
-        // Complete the phase only now — after the s9pk write — so a package
-        // isn't reported done while its image is still streaming to the target.
-        if let Some(mut handle) = self.seed.backup_phase.replace(None) {
-            handle.complete();
-        }
-
-        backup_res?;
-        s9pk_res
+        };
+        Ok(transition::backup::BackupResponse {
+            started: backup.started,
+            result: transition::backup::finish_backup(
+                guard,
+                archive,
+                backup.result,
+                self.seed.backup_phase.clone(),
+            )
+            .boxed(),
+        })
     }
 
     pub fn container_id(&self) -> Result<ContainerId, Error> {
@@ -949,13 +1064,8 @@ struct ServiceActorSeed {
     action_files: Arc<action_files::ActionFiles>,
     ctx: RpcContext,
     id: PackageId,
-    /// Needed to interact with the container for the service
     persistent_container: PersistentContainer,
-    /// The backup work, stored for the actor to drive once the service has
-    /// stopped. Its result is delivered to the caller through the paired
-    /// `RemoteHandle` (see `transition::backup`), so this half only needs to be
-    /// driven to completion.
-    backup: SyncMutex<Option<BoxFuture<'static, ()>>>,
+    backup: SyncMutex<Option<transition::backup::PendingBackup>>,
     /// Set while a backup procedure is running so the service container can
     /// stream progress updates back via the `setBackupProgress` effect.
     backup_phase: Arc<SyncMutex<Option<crate::progress::PhaseProgressTrackerHandle>>>,

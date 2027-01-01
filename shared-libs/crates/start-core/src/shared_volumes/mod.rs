@@ -768,9 +768,7 @@ pub async fn set_grant(
         grant,
     }: SetSharedVolumeGrantParams,
 ) -> Result<(), Error> {
-    tokio::spawn(set_grant_owned(ctx, id, package_id, grant))
-        .await
-        .with_kind(ErrorKind::Cancelled)?
+    crate::util::future::complete_on_cancel(set_grant_owned(ctx, id, package_id, grant)).await
 }
 
 fn validate_grant(
@@ -848,9 +846,7 @@ pub async fn remove(
     ctx: RpcContext,
     SharedVolumeParams { id }: SharedVolumeParams,
 ) -> Result<(), Error> {
-    tokio::spawn(remove_owned(ctx, id))
-        .await
-        .with_kind(ErrorKind::Cancelled)?
+    crate::util::future::complete_on_cancel(remove_owned(ctx, id)).await
 }
 
 async fn remove_owned(ctx: RpcContext, id: SharedVolumeId) -> Result<(), Error> {

@@ -23,7 +23,7 @@ use crate::util::Invoke;
 use crate::util::serde::{HandlerExtSerde, WithIoFormat, display_serializable};
 use crate::{Error, ErrorKind, GatewayId};
 
-const SAVED_PROFILE_DIRECTORY: &str = "/etc/NetworkManager/system-connections";
+pub(crate) const SAVED_PROFILE_DIRECTORY: &str = "/etc/NetworkManager/system-connections";
 
 impl RpcContext {
     async fn read_wifi_manager(&self) -> Result<RwLockReadGuard<'_, WpaCli>, Error> {

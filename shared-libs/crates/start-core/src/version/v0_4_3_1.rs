@@ -31,3 +31,55 @@ impl VersionT for Version {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use imbl_value::json;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_0_4_3_server_records_the_revision_update_once() {
+        let from = super::super::Version::from_exver_version(v0_4_3::Version.semver())
+            .as_version_t()
+            .unwrap();
+        let to = super::super::Version::from_exver_version(Version.semver())
+            .as_version_t()
+            .unwrap();
+        let mut db = json!({"public": {
+            "serverInfo": {
+                "version": "0.4.3",
+                "packageVersionCompat": ">=0.3.0 <0.5.0",
+                "postInitMigrationTodos": {},
+                "latestMigrationRevision": 4,
+            },
+            "packageData": {"service": {"retained": true}},
+        }});
+        let packages = db["public"]["packageData"].clone();
+        super::super::Upgrade::load(&from, &to, 4)
+            .await
+            .unwrap()
+            .apply(&from, &to, &mut db)
+            .unwrap();
+        assert_eq!(db["public"]["serverInfo"]["version"], json!("0.4.3.1"));
+        assert_eq!(
+            db["public"]["serverInfo"]["postInitMigrationTodos"],
+            json!({"0.4.3.1": null})
+        );
+        assert_eq!(
+            db["public"]["serverInfo"]["latestMigrationRevision"],
+            json!(0)
+        );
+        assert_eq!(db["public"]["packageData"], packages);
+        let migrated = db.clone();
+        super::super::Upgrade::load(&to, &to, 0)
+            .await
+            .unwrap()
+            .apply(&to, &to, &mut db)
+            .unwrap();
+        assert_eq!(db, migrated);
+        super::super::rollback_to_unchecked(&to, &from, &mut db).unwrap();
+        assert_eq!(db["public"]["serverInfo"]["version"], json!("0.4.3"));
+        assert_eq!(db["public"]["packageData"], packages);
+    }
+}

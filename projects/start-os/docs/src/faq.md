@@ -192,6 +192,19 @@ Yes, but it is not officially supported. StartOS identifies a service by its pac
 
 The fork is a separate service with its own settings, addresses, data and [backups](backups.md), and starts empty.
 
+## A service is stuck stopping
+
+Allow the service time to finish writing its data. If shutdown stays stuck during **Stop**, a service restart, a backup, a service update or a server restart, a **Force stop** button appears on the service page after 30 seconds by default. Confirm the warning to force the service to stop. StartOS retains its data and continues the operation that was waiting for shutdown. If the runtime still cannot finish stopping, StartOS rebuilds its container.
+
+During a service update, the outgoing version also runs cleanup to prepare its data for the new version. If that cleanup stays stuck, a further Force stop confirmation lets you skip it and continue the update. Skipping cleanup can leave data incompatible with the new version. This requires a separate confirmation; the earlier shutdown confirmation does not authorize it.
+
+> [!WARNING]
+> Force stopping can lose data or leave the service in a bad state. Prefer a normal shutdown whenever possible.
+
+To change when the button appears, set `force-stop-delay-seconds` in `/media/startos/config/config.yaml` and restart the server. The value is a nonnegative number of seconds; `0` makes force stop available as soon as shutdown begins.
+
+From the command line, read `/public/packageData/<ID>/statusInfo` with `start-cli db dump`. Use `start-cli package force-stop <ID> <FORCE_STOP_AT>` with its current `forceStopAt` timestamp. If `forceStopSkipUninit` is true, the service is waiting on outgoing update cleanup: read that phase's deadline and add `--skip-uninit` to confirm skipping it. The server rejects early, stale or wrong-phase confirmations. The CLI does not prompt for confirmation.
+
 ## Can I give someone access to my server but not to some of its services?
 
 No. StartOS has one administrator, protected by the master password, and no other accounts, roles or per-service permissions. Anyone who signs in to the web interface or `start-cli`, or connects over [SSH](ssh.md) with the master password or a key added under **System > SSH**, has full control of the server and every service on it: they can start, stop, configure, update and uninstall any service, run its actions, read its logs and restore it from a backup. Over SSH they also have `sudo`, which reaches every service's data and code. Because they can change how a service runs, they could also alter it to capture what you enter into it. Give administrative access only to someone you would trust with every service on the server.

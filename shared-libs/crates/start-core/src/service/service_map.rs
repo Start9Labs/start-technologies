@@ -15,6 +15,7 @@ use url::Url;
 
 use crate::DATA_DIR;
 use crate::context::RpcContext;
+use crate::db::model::Database;
 use crate::db::model::package::{
     InstalledState, InstallingInfo, InstallingState, PackageDataEntry, PackageState, RemovingState,
     UpdatingState,
@@ -28,6 +29,7 @@ use crate::progress::{FullProgressTracker, PhaseProgressTrackerHandle, ProgressT
 use crate::s9pk::S9pk;
 use crate::s9pk::manifest::{Manifest, PackageId};
 use crate::s9pk::merkle_archive::source::{DynFileSource, FileSource};
+use crate::service::force_stop::RecoveryRequests;
 use crate::service::rpc::{ExitParams, InitKind};
 use crate::service::{LoadDisposition, Service, ServiceRef, get_data_version};
 use crate::sign::commitment::merkle_archive::MerkleArchiveCommitment;
@@ -35,6 +37,532 @@ use crate::status::StatusInfo;
 use crate::util::future::NonDetachingJoinHandle;
 use crate::util::serde::{Base32, Der64};
 use crate::util::sync::SyncMutex;
+
+struct ServiceForceStop<'a> {
+    ctx: &'a RpcContext,
+    id: &'a PackageId,
+    service: &'a mut Option<ServiceRef>,
+}
+
+impl super::force_stop::ForceStopTarget for ServiceForceStop<'_> {
+    async fn kill_subcontainers(&mut self) -> Result<(), Error> {
+        self.service
+            .as_ref()
+            .unwrap()
+            .seed
+            .persistent_container
+            .force_stop()
+            .await
+    }
+
+    async fn wait_stopped(&mut self) -> Result<(), Error> {
+        self.service.as_ref().unwrap().wait_stopped().await
+    }
+
+    async fn drain_effects(&mut self) -> Result<(), Error> {
+        self.service.as_ref().unwrap().drain_effects().await
+    }
+
+    async fn kill_container(&mut self) -> Result<(), Error> {
+        self.service.as_ref().unwrap().kill_container().await
+    }
+
+    async fn replace_stopped(&mut self) -> Result<(), Error> {
+        let outgoing = self.service.take().unwrap();
+        let s9pk = outgoing.seed.persistent_container.s9pk.clone();
+        let backup = outgoing.seed.backup.replace(None);
+        let backup_phase = outgoing.seed.backup_phase.clone();
+        let quiescing = outgoing.seed.persistent_container.state.borrow().quiescing;
+        let (ctx, id) = (self.ctx, self.id);
+        let result = async {
+            outgoing.hard_shutdown().await?;
+            ctx.db
+                .mutate(|db| {
+                    db.as_public_mut()
+                        .as_package_data_mut()
+                        .as_idx_mut(id)
+                        .or_not_found(id)?
+                        .as_status_info_mut()
+                        .stopped()
+                })
+                .await
+                .result?;
+            Service::recover_stopped(ctx.clone(), s9pk, backup, backup_phase, quiescing)
+                .await
+                .map(Some)
+        }
+        .await;
+        ServiceMap::store_loaded(&ctx.db, id, self.service, result).await
+    }
+}
+
+struct UpdateCleanupClaims<'a> {
+    ctx: &'a RpcContext,
+    id: &'a PackageId,
+    container: &'a super::persistent_container::PersistentContainer,
+}
+
+impl super::force_stop::CleanupClaims for UpdateCleanupClaims<'_> {
+    async fn accept(&mut self, claim: &super::force_stop::RecoveryClaim) -> Result<(), Error> {
+        ServiceEntry::claim_request(self.ctx, self.id, self.container, claim).await
+    }
+}
+
+#[derive(Default)]
+struct ServiceEntry {
+    service: Arc<RwLock<Option<ServiceRef>>>,
+    /// Delivery remains available while an operation owns the service slot.
+    recovery: RecoveryRequests,
+}
+
+impl ServiceEntry {
+    /// Waiting work must not retain the replaceable runtime.
+    async fn recover_with_progress<T>(
+        recovery: impl Future<Output = Result<OwnedRwLockWriteGuard<Option<ServiceRef>>, Error>>,
+        operation: impl Future<Output = Result<T, Error>>,
+    ) -> Result<
+        (
+            OwnedRwLockWriteGuard<Option<ServiceRef>>,
+            Option<Result<T, Error>>,
+        ),
+        Error,
+    > {
+        let (service, result) =
+            crate::util::future::complete_with_progress(recovery, operation).await;
+        Ok((service?, result))
+    }
+
+    async fn while_recoverable<T>(
+        &self,
+        ctx: &RpcContext,
+        id: &PackageId,
+        mut service: OwnedRwLockWriteGuard<Option<ServiceRef>>,
+        operation: impl Future<Output = Result<T, Error>>,
+    ) -> Result<(OwnedRwLockWriteGuard<Option<ServiceRef>>, T), Error> {
+        tokio::pin!(operation);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut operation => return Ok((service, result?)),
+                request = self.recovery.next() => {
+                    let (recovered, result) = Self::recover_with_progress(
+                        Self::recover_owned(ctx, id, service, request),
+                        &mut operation,
+                    ).await?;
+                    service = recovered;
+                    if let Some(result) = result {
+                        return Ok((service, result?));
+                    }
+                }
+            }
+        }
+    }
+
+    async fn while_stopping(
+        &self,
+        ctx: &RpcContext,
+        id: &PackageId,
+        mut service: OwnedRwLockWriteGuard<Option<ServiceRef>>,
+    ) -> Result<OwnedRwLockWriteGuard<Option<ServiceRef>>, Error> {
+        loop {
+            let stopped = service.as_ref().or_not_found(id)?.wait_stopped();
+            tokio::select! {
+                biased;
+                result = stopped => {
+                    result?;
+                    return Ok(service);
+                }
+                request = self.recovery.next() => {
+                    service = Self::recover_owned(ctx, id, service, request).await?;
+                }
+            }
+        }
+    }
+
+    /// A failed Stop returns its slot for consuming teardown.
+    async fn retire(
+        &self,
+        ctx: &RpcContext,
+        id: &PackageId,
+        service: OwnedRwLockWriteGuard<Option<ServiceRef>>,
+    ) -> (OwnedRwLockWriteGuard<Option<ServiceRef>>, Result<(), Error>) {
+        let Some(runtime) = service.as_ref() else {
+            return (service, Ok(()));
+        };
+        runtime.request_quiesce();
+        match self.while_stopping(ctx, id, service).await {
+            Ok(service) => (service, Ok(())),
+            Err(error) => (self.service.clone().write_owned().await, Err(error)),
+        }
+    }
+
+    /// Cancellation skips uninit for rollback; teardown retains exclusive runtime ownership.
+    async fn uninstall_outgoing(
+        self: &Arc<Self>,
+        ctx: &RpcContext,
+        id: &PackageId,
+        mut service: OwnedRwLockWriteGuard<Option<ServiceRef>>,
+        uninit: ExitParams,
+    ) -> Result<
+        (
+            OwnedRwLockWriteGuard<Option<ServiceRef>>,
+            BoxFuture<'static, Result<(), Error>>,
+        ),
+        Error,
+    > {
+        let entry = self.clone();
+        let ctx = ctx.clone();
+        let id = id.clone();
+        let (_caller, cancelled) = oneshot::channel::<()>();
+        crate::util::future::complete_on_cancel(async move {
+            let delay = ctx.force_stop_delay;
+            ctx.db
+                .mutate(|db| {
+                    db.as_public_mut()
+                        .as_package_data_mut()
+                        .as_idx_mut(&id)
+                        .or_not_found(&id)?
+                        .as_status_info_mut()
+                        .mutate(|status| {
+                            status.begin_update_cleanup(chrono::Utc::now(), delay);
+                            Ok(())
+                        })
+                })
+                .await
+                .result?;
+            let outgoing = service.as_ref().or_not_found(&id)?;
+            let outcome = super::force_stop::wait_update_cleanup(
+                outgoing.request_exit(Some(uninit.clone())),
+                async move {
+                    cancelled.await.ok();
+                },
+                &entry.recovery,
+                UpdateCleanupClaims {
+                    ctx: &ctx,
+                    id: &id,
+                    container: &outgoing.seed.persistent_container,
+                },
+            )
+            .await;
+            let (request, result) = match outcome {
+                super::force_stop::CleanupOutcome::Skipped(request) => {
+                    let result = async {
+                        let outgoing = service.as_ref().or_not_found(&id)?;
+                        outgoing.drain_effects().await?;
+                        outgoing.kill_container().await?;
+                        service.take().unwrap().hard_shutdown().await
+                    }
+                    .await;
+                    (request, result)
+                }
+                super::force_stop::CleanupOutcome::Finished(exit) => {
+                    let teardown = service
+                        .take()
+                        .unwrap()
+                        .finish_shutdown(Some(uninit.clone()))
+                        .await;
+                    let result = match exit {
+                        Ok(()) => teardown,
+                        Err(error) => {
+                            teardown.log_err();
+                            Err(error)
+                        }
+                    };
+                    (None, result)
+                }
+            };
+            let ended = ctx
+                .db
+                .mutate(|db| {
+                    db.as_public_mut()
+                        .as_package_data_mut()
+                        .as_idx_mut(&id)
+                        .or_not_found(&id)?
+                        .as_status_info_mut()
+                        .mutate(|status| {
+                            status.clear_force_stop();
+                            Ok(())
+                        })
+                })
+                .await
+                .result;
+            if let Some(runtime) = service.as_ref() {
+                runtime.seed.persistent_container.set_forcing_stop(false);
+            }
+            let result = result.and(ended);
+            if let Some(request) = request {
+                let _ = request
+                    .result
+                    .send(result.as_ref().map(|_| ()).map_err(Error::clone_output));
+            }
+            result?;
+            let cleanup = ServiceRef::uninstall_cleanup(ctx, id, uninit).await?;
+            Ok((service, cleanup))
+        })
+        .await
+    }
+
+    async fn finish_backup(
+        service: OwnedRwLockWriteGuard<Option<ServiceRef>>,
+        completion: impl Future<Output = Result<(), Error>>,
+    ) -> Result<(), Error> {
+        let _service = OwnedRwLockWriteGuard::downgrade(service);
+        completion.await
+    }
+
+    async fn recover_owned(
+        ctx: &RpcContext,
+        id: &PackageId,
+        mut service: OwnedRwLockWriteGuard<Option<ServiceRef>>,
+        request: super::force_stop::RecoveryRequest,
+    ) -> Result<OwnedRwLockWriteGuard<Option<ServiceRef>>, Error> {
+        let ctx = ctx.clone();
+        let id = id.clone();
+        crate::util::future::complete_on_cancel(async move {
+            let result = Self::recover_request(&ctx, &id, &mut service, &request.claim).await;
+            let _ = request.result.send(result);
+            Ok(service)
+        })
+        .await
+    }
+
+    async fn claim_request(
+        ctx: &RpcContext,
+        id: &PackageId,
+        container: &super::persistent_container::PersistentContainer,
+        claim: &super::force_stop::RecoveryClaim,
+    ) -> Result<(), Error> {
+        let forcing_stop = &container.forcing_stop;
+        ctx.db
+            .mutate(|db| {
+                let status = db
+                    .as_public()
+                    .as_package_data()
+                    .as_idx(id)
+                    .or_not_found(id)?
+                    .as_status_info()
+                    .de()?;
+                claim.accept(&status)?;
+                forcing_stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            })
+            .await
+            .result
+            .inspect_err(|_| container.set_forcing_stop(false))?;
+        container.state.send_modify(|_| {});
+        Ok(())
+    }
+
+    async fn recover_request(
+        ctx: &RpcContext,
+        id: &PackageId,
+        service: &mut Option<ServiceRef>,
+        claim: &super::force_stop::RecoveryClaim,
+    ) -> Result<(), Error> {
+        let container = &service.as_ref().or_not_found(id)?.seed.persistent_container;
+        Self::claim_request(ctx, id, container, claim).await?;
+        let result =
+            super::force_stop::force_stop(&mut ServiceForceStop { ctx, id, service }).await;
+        if let Some(service) = service.as_ref() {
+            service.seed.persistent_container.set_forcing_stop(false);
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_lost_runtime_publishes_its_failure_and_revokes_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = patch_db::PatchDb::open(dir.path().join("db"))
+            .await
+            .unwrap();
+        let id: PackageId = "service".parse().unwrap();
+        let deadline = chrono::Utc::now();
+        for (kind, detail) in [
+            (ErrorKind::Filesystem, "teardown failed"),
+            (ErrorKind::Uninitialized, "initialization failed"),
+        ] {
+            for cleanup in [false, true] {
+                let status = StatusInfo {
+                    desired: crate::status::DesiredStatus::Running,
+                    force_stop_at: Some(deadline),
+                    force_stop_skip_uninit: cleanup,
+                    ..Default::default()
+                };
+                raw.put(
+                    &patch_db::json_ptr::ROOT,
+                    &serde_json::json!({
+                        "public": { "packageData": { "service": { "statusInfo": status } } }
+                    }),
+                )
+                .await
+                .unwrap();
+                let db = TypedPatchDb::<Database>::load_unchecked(raw.clone());
+                let mut service = None;
+                let result = ServiceMap::store_loaded(
+                    &db,
+                    &id,
+                    &mut service,
+                    Err(Error::new(eyre!(detail), kind)),
+                )
+                .await;
+                assert_eq!(result.unwrap_err().kind, kind);
+                assert!(service.is_none());
+                let status = db
+                    .peek()
+                    .await
+                    .as_public()
+                    .as_package_data()
+                    .as_idx(&id)
+                    .unwrap()
+                    .as_status_info()
+                    .de()
+                    .unwrap();
+                assert!(status.error.as_ref().unwrap().details.contains(detail));
+                assert!(status.force_stop_at.is_none());
+                assert!(!status.force_stop_skip_uninit);
+                assert_eq!(status.desired, crate::status::DesiredStatus::Running);
+                assert!(!status.can_force_stop(deadline, chrono::Utc::now()));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_requests_reach_the_owner_holding_the_service_slot() {
+        let entry = ServiceEntry::default();
+        let slot = entry.service.clone().write_owned().await;
+        let deadline = chrono::Utc::now();
+        let response = entry.recovery.request(deadline, false).unwrap();
+        let request = entry.recovery.next().await;
+        assert_eq!(request.claim.deadline, deadline);
+        assert!(entry.service.try_write().is_err());
+        request.result.send(Ok(())).unwrap();
+        response.wait(std::future::pending()).await.unwrap();
+        drop(slot);
+        assert!(entry.service.try_write().is_ok());
+    }
+
+    #[tokio::test]
+    async fn obsolete_confirmation_returns_while_active_work_retains_the_read_guard() {
+        let entry = ServiceEntry::default();
+        let active = entry.service.clone().read_owned().await;
+        let deadline = chrono::Utc::now();
+        let response = entry.recovery.request(deadline, false).unwrap();
+        let result = response
+            .wait(async { Error::new(eyre!("episode ended"), ErrorKind::InvalidRequest) })
+            .await;
+        assert_eq!(result.unwrap_err().kind, ErrorKind::InvalidRequest);
+        assert!(entry.service.try_write().is_err());
+        assert!(entry.recovery.request(deadline, false).is_ok());
+        drop(active);
+    }
+
+    #[tokio::test]
+    async fn waiting_work_progresses_during_recovery_without_losing_its_result() {
+        for work_first in [false, true] {
+            for fails in [false, true] {
+                let entry = ServiceEntry::default();
+                let slot = entry.service.clone().write_owned().await;
+                let (recover, recovered) = oneshot::channel();
+                let (progress, mut progressed) = oneshot::channel();
+                let (complete, completed) = oneshot::channel();
+                let operation = async move {
+                    progress.send(()).unwrap();
+                    completed.await.unwrap()
+                };
+                tokio::pin!(operation);
+                let mut recovery = Box::pin(ServiceEntry::recover_with_progress(
+                    async move {
+                        recovered.await.unwrap();
+                        Ok(slot)
+                    },
+                    &mut operation,
+                ));
+                assert!(futures::poll!(&mut recovery).is_pending());
+                assert!(matches!(progressed.try_recv(), Ok(())));
+                let result = if fails {
+                    Err(Error::new(eyre!("download failed"), ErrorKind::Network))
+                } else {
+                    Ok(42)
+                };
+                let result = if work_first {
+                    complete.send(result).unwrap();
+                    assert!(futures::poll!(&mut recovery).is_pending());
+                    assert!(entry.service.try_write().is_err());
+                    recover.send(()).unwrap();
+                    let (slot, result) = recovery.await.unwrap();
+                    drop(slot);
+                    result.unwrap()
+                } else {
+                    recover.send(()).unwrap();
+                    let (slot, completed_result) = recovery.await.unwrap();
+                    assert!(completed_result.is_none());
+                    assert!(entry.service.try_write().is_err());
+                    complete.send(result).unwrap();
+                    let result = operation.await;
+                    drop(slot);
+                    result
+                };
+                if fails {
+                    assert_eq!(result.unwrap_err().kind, ErrorKind::Network);
+                } else {
+                    assert_eq!(result.unwrap(), 42);
+                }
+                assert!(entry.service.try_write().is_ok());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn active_backup_keeps_the_runtime_loaded_without_exclusive_ownership() {
+        for fails in [false, true] {
+            let entry = ServiceEntry::default();
+            let slot = entry.service.clone().write_owned().await;
+            let (complete, completed) = oneshot::channel();
+            let active = ServiceEntry::finish_backup(slot, async move { completed.await.unwrap() });
+            tokio::pin!(active);
+            assert!(futures::poll!(&mut active).is_pending());
+            assert!(entry.service.try_read().is_ok());
+            assert!(entry.service.try_write().is_err());
+            let result = if fails {
+                Err(Error::new(eyre!("backup failed"), ErrorKind::Filesystem))
+            } else {
+                Ok(())
+            };
+            complete.send(result).unwrap();
+            let result = active.await;
+            if fails {
+                assert_eq!(result.unwrap_err().kind, ErrorKind::Filesystem);
+            } else {
+                result.unwrap();
+            }
+            assert!(entry.service.try_write().is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_queue_is_bounded_and_retains_the_original_request() {
+        let entry = ServiceEntry::default();
+        let deadline = chrono::Utc::now();
+        let response = entry.recovery.request(deadline, false).unwrap();
+        assert!(matches!(
+            entry.recovery.request(deadline, false),
+            Err(Error {
+                kind: ErrorKind::InvalidRequest,
+                ..
+            })
+        ));
+        let request = entry.recovery.next().await;
+        assert_eq!(request.claim.deadline, deadline);
+        request.result.send(Ok(())).unwrap();
+        response.wait(std::future::pending()).await.unwrap();
+        assert!(entry.recovery.request(deadline, false).is_ok());
+    }
+}
 
 const SERVICE_INIT_CONCURRENCY: usize = 4;
 
@@ -104,29 +632,29 @@ fn uninit_target(data_ver: &str, prev: &Manifest, next: &Manifest) -> Result<Exi
 }
 
 #[derive(Default)]
-pub struct ServiceMap(SyncMutex<OrdMap<PackageId, Arc<RwLock<Option<ServiceRef>>>>>);
+pub struct ServiceMap(SyncMutex<OrdMap<PackageId, Arc<ServiceEntry>>>);
 impl ServiceMap {
-    fn entry(&self, id: &PackageId) -> Arc<RwLock<Option<ServiceRef>>> {
+    fn entry(&self, id: &PackageId) -> Arc<ServiceEntry> {
         self.0.mutate(|lock| {
             lock.entry(id.clone())
-                .or_insert_with(|| Arc::new(RwLock::new(None)))
+                .or_insert_with(|| Arc::new(ServiceEntry::default()))
                 .clone()
         })
     }
 
     #[instrument(skip_all)]
     pub fn try_get(&self, id: &PackageId) -> Option<OwnedRwLockReadGuard<Option<ServiceRef>>> {
-        self.entry(id).try_read_owned().ok()
+        self.entry(id).service.clone().try_read_owned().ok()
     }
 
     #[instrument(skip_all)]
     pub async fn get(&self, id: &PackageId) -> OwnedRwLockReadGuard<Option<ServiceRef>> {
-        self.entry(id).read_owned().await
+        self.entry(id).service.clone().read_owned().await
     }
 
     #[instrument(skip_all)]
     pub async fn get_mut(&self, id: &PackageId) -> OwnedRwLockWriteGuard<Option<ServiceRef>> {
-        self.entry(id).write_owned().await
+        self.entry(id).service.clone().write_owned().await
     }
 
     #[instrument(skip_all)]
@@ -151,41 +679,123 @@ impl ServiceMap {
         id: &PackageId,
         disposition: LoadDisposition,
     ) -> Result<(), Error> {
-        let mut shutdown_err = Ok(());
-        let mut service = self.get_mut(id).await;
-        if let Some(service) = service.take() {
-            shutdown_err = service.shutdown(None).await;
+        let entry = self.entry(id);
+        let service = entry.service.clone().write_owned().await;
+        let (mut service, mut shutdown_err) = entry.retire(ctx, id, service).await;
+        if let Some(runtime) = service.take() {
+            shutdown_err = shutdown_err.and(runtime.shutdown(None).await);
         }
-        match Service::load(ctx, id, disposition).await {
+        let load_result = Self::reload_locked(ctx, id, disposition, &mut service).await;
+        shutdown_err?;
+        load_result
+    }
+
+    async fn reload_locked(
+        ctx: &RpcContext,
+        id: &PackageId,
+        disposition: LoadDisposition,
+        service: &mut Option<ServiceRef>,
+    ) -> Result<(), Error> {
+        let result = Service::load(ctx, id, disposition).await;
+        Self::store_loaded(&ctx.db, id, service, result).await
+    }
+
+    async fn store_loaded(
+        db: &TypedPatchDb<Database>,
+        id: &PackageId,
+        service: &mut Option<ServiceRef>,
+        result: Result<Option<ServiceRef>, Error>,
+    ) -> Result<(), Error> {
+        match result {
             Ok(s) => {
-                ctx.db
-                    .mutate(|db| {
-                        if let Some(pde) = db.as_public_mut().as_package_data_mut().as_idx_mut(id) {
-                            pde.as_status_info_mut().as_error_mut().ser(&None)?;
-                        }
-                        Ok(())
-                    })
-                    .await
-                    .result?;
-                *service = s.into();
+                db.mutate(|db| {
+                    if let Some(pde) = db.as_public_mut().as_package_data_mut().as_idx_mut(id) {
+                        pde.as_status_info_mut().as_error_mut().ser(&None)?;
+                    }
+                    Ok(())
+                })
+                .await
+                .result?;
+                *service = s;
             }
             Err(e) => {
                 tracing::error!("Error loading service: {e}");
                 tracing::debug!("{e:?}");
-                let e = ErrorData::from(e);
-                ctx.db
-                    .mutate(|db| {
-                        if let Some(pde) = db.as_public_mut().as_package_data_mut().as_idx_mut(id) {
-                            pde.as_status_info_mut().as_error_mut().ser(&Some(e))?;
-                        }
-                        Ok(())
-                    })
-                    .await
-                    .result?;
+                let error_data = ErrorData::from(e.clone_output());
+                db.mutate(|db| {
+                    if let Some(pde) = db.as_public_mut().as_package_data_mut().as_idx_mut(id) {
+                        pde.as_status_info_mut().mutate(|status| {
+                            // No runtime is left to serve a confirmation.
+                            status.clear_force_stop();
+                            status.error = Some(error_data);
+                            Ok(())
+                        })?;
+                    }
+                    Ok(())
+                })
+                .await
+                .result?;
+                return Err(e);
             }
         }
-        shutdown_err?;
         Ok(())
+    }
+
+    /// The caller must keep polling through fence reset and service replacement.
+    pub async fn force_stop(
+        &self,
+        ctx: &RpcContext,
+        id: &PackageId,
+        deadline: chrono::DateTime<chrono::Utc>,
+        skip_uninit: bool,
+    ) -> Result<(), Error> {
+        let mut watch = ctx
+            .db
+            .watch(
+                format!("/public/packageData/{id}/statusInfo")
+                    .parse()
+                    .unwrap(),
+            )
+            .await
+            .typed::<StatusInfo>();
+        super::force_stop::validate_request(
+            &watch.peek_and_mark_seen()?.de()?,
+            deadline,
+            skip_uninit,
+        )?;
+        let entry = self.entry(id);
+        let response = entry
+            .recovery
+            .request(deadline, skip_uninit)?
+            .wait(async move {
+                loop {
+                    let result =
+                        watch
+                            .peek_and_mark_seen()
+                            .map_err(Error::from)
+                            .and_then(|status| {
+                                super::force_stop::validate_request(
+                                    &status.de()?,
+                                    deadline,
+                                    skip_uninit,
+                                )
+                            });
+                    if let Err(error) = result {
+                        return error;
+                    }
+                    if let Err(error) = watch.changed().await {
+                        return error.into();
+                    }
+                }
+            });
+        tokio::pin!(response);
+        tokio::select! {
+            biased;
+            result = &mut response => result,
+            service = entry.service.clone().write_owned() => {
+                entry.while_recoverable(ctx, id, service, response).await.map(|_| ())
+            }
+        }
     }
 
     #[instrument(skip_all)]
@@ -229,7 +839,8 @@ impl ServiceMap {
             ));
         }
         let developer_key = s9pk.as_archive().signer();
-        let mut service = self.get_mut(&id).await;
+        let entry = self.entry(&id);
+        let service = entry.service.clone().write_owned().await;
         if recovery_source.is_some() && service.is_some() {
             return Err(Error::new(
                 eyre!("{}", t!("backup.restore.package-installed", id = &*id)),
@@ -249,14 +860,13 @@ impl ServiceMap {
             }
         }
         let size = s9pk.size();
-        let op_name = if recovery_source.is_none() {
-            if service.is_none() {
-                "Installing"
-            } else {
-                "Updating"
-            }
-        } else {
+        let updating = recovery_source.is_none() && service.is_some();
+        let op_name = if recovery_source.is_some() {
             "Restoring"
+        } else if updating {
+            "Updating"
+        } else {
+            "Installing"
         };
         let mut finalization_progress = progress.add_phase(op_name.into(), Some(50));
         let restoring = recovery_source.is_some();
@@ -337,8 +947,8 @@ impl ServiceMap {
             .await?;
 
         Ok(async move {
-            let sync_progress_task = reload_guard
-                .handle(async {
+            let (mut service, sync_progress_task) = reload_guard
+                .handle(entry.while_recoverable(&ctx, &id, service, async {
                     let download_path = s9pk_download_path(&commitment);
 
                     let deref_id = id.clone();
@@ -389,32 +999,41 @@ impl ServiceMap {
                     unpack_progress.complete();
 
                     Ok::<_, Error>(sync_progress_task)
-                })
+                }))
                 .await?;
             Ok(reload_guard
                 .handle_last(async move {
                     finalization_progress.start();
                     let s9pk = S9pk::open(&installed_path, Some(&id)).await?;
                     let mut data_version = get_data_version(&id).await?;
-                    let prev = if let Some(service) = service.take() {
-                        // Snapshot the quiesced tree: the rollback point should be the state
-                        // the user had when they pressed update.
-                        service.quiesce().await?;
+                    let prev = if updating {
+                        // An empty slot means recovery lost the outgoing version before its uninit.
+                        let outgoing = service.as_ref().or_not_found(&id)?;
+                        outgoing.quiesce().await?;
+                        service = entry.while_stopping(&ctx, &id, service).await?;
                         crate::volume::InstallBackup::of(&id).snapshot().await?;
+                        let outgoing = service.as_ref().unwrap();
                         // A `.const()` re-run can move the data version while the container comes down.
                         data_version = get_data_version(&id).await?;
                         let uninit = if let Some(ref data_ver) = data_version {
                             uninit_target(
                                 data_ver,
-                                service.seed.persistent_container.s9pk.as_manifest(),
+                                outgoing.seed.persistent_container.s9pk.as_manifest(),
                                 s9pk.as_manifest(),
                             )?
                         } else {
                             ExitParams::target_version(
-                                &*service.seed.persistent_container.s9pk.as_manifest().version,
+                                &*outgoing
+                                    .seed
+                                    .persistent_container
+                                    .s9pk
+                                    .as_manifest()
+                                    .version,
                             )
                         };
-                        let cleanup = service.uninstall(uninit, false).await?;
+                        let (guard, cleanup) =
+                            entry.uninstall_outgoing(&ctx, &id, service, uninit).await?;
+                        service = guard;
                         Some(cleanup)
                     } else {
                         crate::volume::InstallBackup::of(&id).snapshot().await?;
@@ -523,14 +1142,64 @@ impl ServiceMap {
         .or_else(|e: Error| e.wait().map(Err)))
     }
 
+    /// Recovery owns shutdown; active backup retains only shared runtime ownership.
+    pub async fn backup<G: GenericMountGuard>(
+        &self,
+        ctx: &RpcContext,
+        id: &PackageId,
+        mount: impl Future<Output = Result<G, Error>>,
+        mut progress: PhaseProgressTrackerHandle,
+    ) -> Result<Option<()>, Error> {
+        let entry = self.entry(id);
+        let service = entry.service.clone().write_owned().await;
+        if service.is_none() {
+            progress.complete();
+            return Ok(None);
+        }
+        let (mut service, mount) = entry.while_recoverable(ctx, id, service, mount).await?;
+        let mut backup = service
+            .as_ref()
+            .or_not_found(id)?
+            .prepare_backup(mount, progress)
+            .await?;
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut backup.result => return result.map(Some),
+                _ = &mut backup.started => break,
+                request = entry.recovery.next() => {
+                    let (recovered, result) = ServiceEntry::recover_with_progress(
+                        ServiceEntry::recover_owned(ctx, id, service, request),
+                        &mut backup.result,
+                    ).await?;
+                    service = recovered;
+                    if let Some(result) = result {
+                        return result.map(Some);
+                    }
+                }
+            }
+        }
+        ServiceEntry::finish_backup(service, backup.result).await?;
+        Ok(Some(()))
+    }
+
     pub async fn shutdown_all(&self) -> Result<(), Error> {
         let futs = self.0.mutate(|lock| {
             let mut futs = Vec::with_capacity(lock.len());
-            for (id, service) in lock.iter() {
-                let (id, service) = (id.clone(), service.clone());
+            for (id, entry) in lock.iter() {
+                let (id, entry) = (id.clone(), entry.clone());
                 futs.push(async move {
-                    if let Some(service) = service.write_owned().await.take() {
-                        service.shutdown(None).await.with_ctx(|e| (e.kind, &id))?
+                    let mut service = entry.service.clone().write_owned().await;
+                    if let Some(runtime) = service.as_ref() {
+                        let ctx = runtime.seed.ctx.clone();
+                        let (retired, stop_result) = entry.retire(&ctx, &id, service).await;
+                        service = retired;
+                        let mut errors = ErrorCollection::new();
+                        errors.handle(stop_result);
+                        if let Some(runtime) = service.take() {
+                            errors.handle(runtime.shutdown(None).await);
+                        }
+                        errors.into_result().with_ctx(|e| (e.kind, &id))?;
                     }
                     Ok::<_, Error>(())
                 });
