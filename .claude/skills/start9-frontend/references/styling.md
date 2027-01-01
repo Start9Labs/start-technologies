@@ -53,6 +53,10 @@ is one row carries the row primitive on itself, `<div tuiCardLarge="compact" tui
 which the stack rule skips; content that must centre keeps a plain `:host` box. The stack also
 pushes its last child to the bottom (`margin-block-start: auto`) and spaces a `> footer`, so a
 card's closing row is a `<footer>` that takes both, never a `margin: 0 !important` against them.
+**That `<footer>` holds buttons alone.** Taiga gives each button directly in it a `0.25rem` bottom
+margin, so a button beside an input there sits 4px above it. A row of fields with the button that
+acts on them is a `<form>` or `<div>` with one global class (ops-server's `.g-controls`: a
+wrapping flex row, `align-items: center`), never a style copied per page.
 
 **Floating cards in the light theme pool their shadows.** Large cards close together
 (`appearance="floating"`, `--tui-shadow-medium`) blur into a grey wash between them. Where cards
