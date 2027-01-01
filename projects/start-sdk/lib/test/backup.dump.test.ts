@@ -142,6 +142,33 @@ describe('MySQL and MariaDB dump restore', () => {
     )
   })
 
+  test('MariaDB restore preserves socket authentication for root with a null password', async () => {
+    const fake = await runDumpHook(
+      Backups.withMariadbDump<SDKManifest>({
+        imageId: 'database',
+        dbVolume: 'database',
+        datadir: '/var/lib/mysql',
+        database: 'app',
+        user: 'app',
+        password: null,
+      }),
+      'postRestore',
+    )
+    expect(fake.execFail).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        'mariadb-install-db',
+        '--skip-test-db',
+        '--auth-root-authentication-method=socket',
+        '--auth-root-socket-user=root',
+      ]),
+      expect.objectContaining({ user: 'root' }),
+    )
+    const sql = grantSql(fake)
+    expect(sql).toContain("CREATE USER IF NOT EXISTS 'app'@'%';")
+    expect(sql).not.toContain("ALTER USER 'root'@'localhost'")
+    expect(sql).not.toContain("CREATE USER IF NOT EXISTS 'root'@'%'")
+  })
+
   test.each([
     [
       'MySQL',

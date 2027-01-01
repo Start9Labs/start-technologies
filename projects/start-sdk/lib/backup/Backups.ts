@@ -108,7 +108,10 @@ export type MariadbDumpConfig<M extends T.SDKManifest> = {
   database: string
   /** Account used to create the dump and recreated on restore. */
   user: string
-  /** Dump-account password, resolved after volumes return on restore. Non-null values also configure root. */
+  /**
+   * Dump-account password, resolved after volumes return on restore. Non-null values also configure root.
+   * With `null`, restore keeps `root@localhost` restricted to the OS root user over the local socket.
+   */
   password: LazyPassword
   /** Backup readiness probe; defaults to `mariadb-admin ping` as the dump account. */
   readyCommand?: string[]
@@ -838,7 +841,14 @@ export class Backups<M extends T.SDKManifest> implements InitScript {
               timeout: null,
             })
             await sub.execFail(
-              ['mariadb-install-db', '--user=mysql', `--datadir=${datadir}`],
+              [
+                'mariadb-install-db',
+                '--user=mysql',
+                `--datadir=${datadir}`,
+                '--skip-test-db',
+                '--auth-root-authentication-method=socket',
+                '--auth-root-socket-user=root',
+              ],
               { user: 'root', timeout: null },
             )
             await sub.execFail(['cp', dumpFile, tmpDumpFile], {
@@ -849,7 +859,6 @@ export class Backups<M extends T.SDKManifest> implements InitScript {
               user: 'root',
               timeout: null,
             })
-            // The initialized root account authenticates over the local socket.
             await runMariadb(
               sub,
               ['mariadb-admin', 'ping', '-u', 'root', '--silent'],
