@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+
+for image in "$1"/vmlinu[xz]-*; do
+    if [ -f "$image" ]; then
+        printf '%s\n' "$image"
+    fi
+done | sort -V

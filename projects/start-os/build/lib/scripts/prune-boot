@@ -11,9 +11,11 @@ current_kernel=$(uname -r)
 
 cd /boot || { echo "/boot directory not found!"; exit 1; }
 
-for file in vmlinuz-* initrd.img-* System.map-* config-*; do
+kernel_images=$(/usr/lib/startos/scripts/list-boot-kernels .)
+mapfile -t kernels <<< "$kernel_images"
+for file in "${kernels[@]}" initrd.img-* System.map-* config-*; do
     [ -e "$file" ] || continue
-    if [[ "$file" == *"$current_kernel"* ]]; then
+    if [[ "${file#*-}" == "$current_kernel" ]]; then
         continue
     fi
     echo "Deleting $file"

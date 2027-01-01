@@ -155,9 +155,9 @@ make start-os-deb               # Debian package (start-os-squashfs for the squa
 
 #### Kernel backport packages
 
-Before changing or retiring the signed-kernel bridge, read
-[`build/image-recipe/kernel-backports/AGENTS.md`](build/image-recipe/kernel-backports/AGENTS.md).
-That directory owns its build rules, tests, configuration and removal boundary.
+See the [image recipe](build/image-recipe/README.md) for kernel selection.
+Run `make start-os-scripts-test` after editing the backports preferences and
+`make start-os-kbuild-test` after editing the target-header kbuild lookup.
 
 #### Deploying to a device
 

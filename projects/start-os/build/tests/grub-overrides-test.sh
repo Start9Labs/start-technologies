@@ -6,6 +6,8 @@ ROOT=$(realpath "$(dirname "${BASH_SOURCE[0]}")/../../../..")
 POSTINST="$ROOT/projects/start-os/debian/postinst"
 LOADER="$ROOT/projects/start-os/build/lib/grub-user.cfg"
 ISOLATION="$ROOT/projects/start-os/build/lib/scripts/nvme-isolation-test"
+PRUNE_BOOT="$ROOT/projects/start-os/build/lib/scripts/prune-boot"
+BOOT_KERNELS="$ROOT/projects/start-os/build/lib/scripts/list-boot-kernels"
 MKCONFIG=$(command -v grub-mkconfig) || { echo 'Requires grub-common.' >&2; exit 1; }
 TMP=$(mktemp -d)
 trap 'rm -rf -- "$TMP"' EXIT
@@ -223,4 +225,43 @@ grep -q 'nvme get-feature /dev/nvme2 -f 0x0c -H' "$TMP/collect-commands.log" || 
 "$TMP/isolation" collect > "$TMP/collect.log"
 grep -q 'Could not identify' "$TMP/collect.log" || fail 'missing PCIe device stopped collection'
 
-printf 'GRUB override and NVMe isolation tests passed\n'
+ln -sfn "$TMP/image-2" "$TMP/image"
+cat > "$TMP/bin/grub-mkrelpath" <<'EOF'
+#!/bin/sh
+printf '/boot\n'
+EOF
+cat > "$TMP/bin/uname" <<'EOF'
+#!/bin/sh
+case "$1" in
+    -m) printf '%s\n' "$MACHINE" ;;
+    -r) printf '%s\n' "$RUNNING" ;;
+esac
+EOF
+chmod +x "$TMP/bin/grub-mkrelpath" "$TMP/bin/uname"
+sed "s| /boot/| $TMP/boot/|g; s| /vmlinu| $TMP/vmlinu|g" \
+    /etc/grub.d/10_linux > "$TMP/image/etc/grub.d/10_linux"
+awk '/^set_config\(\)/ { copying=1 } copying { print } copying && /^}/ { exit }' "$POSTINST" > "$TMP/kernel-default.sh"
+awk '/^[[:space:]]*grub_set\(\)/ { copying=1 } copying { print } copying && /^[[:space:]]*}/ { exit }' "$POSTINST" >> "$TMP/kernel-default.sh"
+grep -F 'grub_set GRUB_TOP_LEVEL' "$POSTINST" >> "$TMP/kernel-default.sh"
+sed -i "s|/etc/default/grub|$TMP/image/etc/default/grub|g; s|/usr/lib/startos/scripts/list-boot-kernels /boot|\"$BOOT_KERNELS\" \"$TMP/boot\"|g" "$TMP/kernel-default.sh"
+sed "s|\$UID|0|; s|cd /boot |cd \"$TMP/boot\" |; s|/usr/lib/startos/scripts/list-boot-kernels|\"$BOOT_KERNELS\"|g" "$PRUNE_BOOT" > "$TMP/prune-boot"
+for target in x86_64:vmlinuz:amd64:7.3.4+deb14 aarch64:vmlinuz:arm64:7.3.4+deb14 riscv64:vmlinux:riscv64:7.3.8+deb13; do
+    IFS=: read -r machine stem arch retained_abi <<< "$target"
+    incoming="7.3.4+deb13-$arch"
+    retained="$retained_abi-$arch"
+    rm -f "$TMP/boot/"{vmlinuz,vmlinux,initrd.img}-*
+    touch "$TMP/boot/$stem-$incoming" "$TMP/boot/initrd.img-$incoming"
+    sh "$TMP/kernel-default.sh"
+    touch "$TMP/boot/$stem-$retained" "$TMP/boot/initrd.img-$retained"
+    MACHINE="$machine" grub_probe="$TMP/bin/grub-probe" grub_mkrelpath="$TMP/bin/grub-mkrelpath" generate
+    first_kernel=$(awk '$1 ~ /^linux(efi)?$/ { print $2; exit }' "$TMP/boot/grub/grub.cfg")
+    [ "$first_kernel" = "/boot/$stem-$incoming" ] || fail "expected incoming $incoming, got $first_kernel"
+    has "/boot/$stem-$retained"
+    RUNNING="$incoming" bash "$TMP/prune-boot" > /dev/null
+    [ -e "$TMP/boot/$stem-$incoming" ] || fail "pruned the running kernel $incoming"
+    [ -e "$TMP/boot/initrd.img-$incoming" ] || fail "pruned the running initrd $incoming"
+    [ ! -e "$TMP/boot/$stem-$retained" ] || fail "kept the superseded kernel $retained"
+    [ ! -e "$TMP/boot/initrd.img-$retained" ] || fail "kept the superseded initrd $retained"
+done
+
+printf 'GRUB override, kernel selection and NVMe isolation tests passed\n'
