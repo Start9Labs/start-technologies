@@ -633,4 +633,5 @@ export const ENGLISH: Record<string, number> = {
   'Confirming changes the LAN address, so this connection will drop. Afterwards, reconnect to the network and open the address below.': 678,
   'The router did not finish applying the changes. Review them again, then confirm.': 679,
   'No Wi-Fi radio detected': 680,
+  'The router has not come back since the update. This page reloads when it does.': 681,
 }
