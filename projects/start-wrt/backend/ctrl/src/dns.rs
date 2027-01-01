@@ -1,4 +1,5 @@
-use std::net::IpAddr;
+use std::collections::BTreeSet;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -238,6 +239,20 @@ pub fn get_system_dns_servers(cfgs: &Configs) -> Vec<DnsServer> {
         }
     }
     Vec::new()
+}
+
+/// The IPv4 addresses entered as DNS servers, system-wide or on any profile.
+pub fn configured_ipv4_servers(cfgs: &Configs) -> BTreeSet<Ipv4Addr> {
+    let profiles = cfgs["startwrt"]
+        .sections
+        .iter()
+        .filter_map(|section| section.get::<UciProfile>().ok())
+        .flat_map(|profile| parse_dns_server_list(&profile.dns_override));
+    get_system_dns_servers(cfgs)
+        .into_iter()
+        .chain(profiles)
+        .filter_map(|server| server.address.parse().ok())
+        .collect()
 }
 
 /// Collect all SmartDNS groups (system + per-profile) from the current config.

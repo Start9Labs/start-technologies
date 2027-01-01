@@ -51,6 +51,15 @@ Configure which DNS servers the router uses to resolve domain names.
 > [!TIP]
 > Using privacy-focused DNS providers can improve both privacy and performance compared to your ISP's default DNS servers. Individual [Security Profiles](security-profiles.md) can override these DNS settings with their own Custom DNS configuration.
 
+### DNS Servers on Your Network
+
+While a profile uses Custom DNS, set here or on the profile, or is routed through an [Outbound VPN](outbound-vpn.md#dns), the router answers the plain DNS queries its devices send over IPv4 to any address. A device set to use other DNS servers still uses the profile's.
+
+A DNS server on your own network, such as a Pi-hole, can be one of those servers. DNS queries from any IPv4 address entered as a DNS server, here or on a [Security Profile](security-profiles.md#creating-a-profile), pass through unchanged, so that server reaches its own upstream servers.
+
+> [!NOTE]
+> The router recognizes the server by its address alone. Any other device or app at that address also uses its own DNS servers, such as other apps on a server that runs your Pi-hole.
+
 ## MAC Address
 
 Some ISPs bind your Internet connection to a specific MAC address. If you are replacing an existing router, you may need to clone the MAC address of the old router's Internet (WAN) port.

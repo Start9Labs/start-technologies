@@ -1103,6 +1103,7 @@ pub async fn set<C: CtrlContext>(
                     reflection: (!reflect).then_some(false),
                     // Filled by the sync pass below (skipped for '0').
                     reflection_zone: Vec::new(),
+                    ipset: None,
                     _pp_id: Some(port.id.clone()),
                     _pp_mac: Some(port.device_mac.clone()),
                     _apf_label: None,
