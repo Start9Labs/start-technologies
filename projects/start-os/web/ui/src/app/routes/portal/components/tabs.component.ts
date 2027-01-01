@@ -27,6 +27,7 @@ const FILTER = ['services', 'system', 'marketplace']
         icon="@tui.layout-grid"
         routerLink="/services"
         routerLinkActive
+        [class.active]="index() === 0"
         (isActiveChange)="update()"
       >
         {{ 'Services' | i18n }}
@@ -36,6 +37,7 @@ const FILTER = ['services', 'system', 'marketplace']
         icon="@tui.shopping-cart"
         routerLink="/marketplace"
         routerLinkActive
+        [class.active]="index() === 1"
         (isActiveChange)="update()"
       >
         {{ 'Marketplace' | i18n }}
@@ -45,6 +47,7 @@ const FILTER = ['services', 'system', 'marketplace']
         icon="@tui.settings"
         routerLink="/system"
         routerLinkActive
+        [class.active]="index() === 2"
         [badge]="warning() ? 0 : badge()"
         (isActiveChange)="update()"
       >
@@ -59,7 +62,12 @@ const FILTER = ['services', 'system', 'marketplace']
           />
         }
       </a>
-      <button tuiTabBarItem icon="@tui.ellipsis" (click)="more(content)">
+      <button
+        tuiTabBarItem
+        icon="@tui.ellipsis"
+        [class.active]="index() === 3"
+        (click)="more(content)"
+      >
         {{ 'More' | i18n }}
         @if (status(); as status) {
           <tui-badge-notification
@@ -111,8 +119,16 @@ const FILTER = ['services', 'system', 'marketplace']
       --tui-status-negative: #f52222;
     }
 
+    [tuiTabBar] {
+      --tui-active-color: var(--tui-text-primary);
+    }
+
     [tuiTabBar]::before {
       opacity: 0.7;
+    }
+
+    [tuiTabBarItem] {
+      cursor: pointer;
     }
 
     /* Occupies the tab badge's position. */
@@ -142,6 +158,10 @@ const FILTER = ['services', 'system', 'marketplace']
       &_active {
         color: var(--tui-text-action);
       }
+    }
+
+    [tuiTabBarItem].active {
+      font-weight: bold;
     }
 
     :host-context(tui-root._mobile) {
@@ -185,7 +205,7 @@ export class TabsComponent {
   })
 
   more(content: TemplateRef<any>) {
-    this.dialogs.open(content, { label: 'StartOS' }).subscribe({
+    this.dialogs.open(content).subscribe({
       complete: () => this.update(),
     })
   }

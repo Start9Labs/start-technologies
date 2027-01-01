@@ -394,6 +394,8 @@ Reference these in `main.ts` mounts by the volume ID you chose.
 
 To support user-managed local folders, attached drives and network shares, declare `sharedVolumes: true` separately. This enables user-selected grants rather than adding sources to package-owned `volumes`. See [Shared Volumes](shared-volumes.md) for optional mounting, reactive grants and backup ownership.
 
+A service that sends email declares `smtp: true`, which lets the user assign it one of the server's SMTP servers. See [SMTP](smtp.md).
+
 ## Dependencies
 
 Define dependencies in `startos/dependencies.ts` with `sdk.Dependency.required` or `sdk.Dependency.optional`, and pass the resulting `sdk.Dependencies.of()` builder to `buildManifest({ versionGraph, manifest, dependencies, i18n })`. See [Dependencies](dependencies.md) for base requirements and runtime narrowing.

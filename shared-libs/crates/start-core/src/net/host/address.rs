@@ -813,6 +813,7 @@ mod test {
                 "ui": {},
                 "disks": [],
                 "sharedVolumes": {},
+                "smtpServers": {},
                 "backupTargets": {},
                 "sshPubkeys": {},
                 "serverInfo": {

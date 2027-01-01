@@ -7,6 +7,10 @@ import { ServiceUptimeComponent } from 'src/app/routes/portal/routes/services/co
 import { PkgDependencyErrors } from 'src/app/services/dep-error.service'
 import { PackageDataEntry } from 'src/app/services/patch-db/data-model'
 import { getManifest } from 'src/app/utils/get-package-data'
+import {
+  getStatusColor,
+  renderPkgStatus,
+} from 'src/app/services/pkg-status-rendering.service'
 import { StatusComponent } from './status.component'
 
 @Component({
@@ -33,11 +37,20 @@ import { StatusComponent } from './status.component'
       // "floating" paints elevation-1, which is the g-page ground itself.
       --tui-background-elevation-1: color-mix(
         in hsl,
-        var(--start9-base-2) 75%,
+        var(--start9-base-1) 85%,
         transparent
       );
 
       color: var(--tui-text-primary);
+      outline: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
+      outline-offset: -1px;
+      transition-property: transform, outline-color, box-shadow;
+      transition-duration: var(--tui-duration);
+
+      &:hover {
+        transform: translateY(-0.125rem);
+        outline-color: color-mix(in srgb, var(--accent) 40%, transparent);
+      }
     }
 
     .status {
@@ -47,7 +60,7 @@ import { StatusComponent } from './status.component'
       color: var(--tui-text-secondary);
     }
   `,
-  host: { class: 'service-tile' },
+  host: { class: 'service-tile', '[style.--accent]': 'accent()' },
   hostDirectives: [TuiCardLarge],
   providers: [
     tuiCardOptionsProvider({ space: 'compact', appearance: 'floating' }),
@@ -67,6 +80,9 @@ export class ServiceTileComponent {
   readonly depErrors = input<PkgDependencyErrors>({})
 
   protected readonly manifest = computed(() => getManifest(this.pkg()))
+  protected readonly accent = computed(() =>
+    getStatusColor(renderPkgStatus(this.pkg()).primary),
+  )
   protected readonly hasError = computed(() =>
     Object.values(this.depErrors()).some(Boolean),
   )

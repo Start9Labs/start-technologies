@@ -272,16 +272,21 @@ export class ServiceOutletComponent {
           exact: true,
         },
       ],
-      pkg && getCurrentManifest(pkg).sharedVolumes
-        ? [
-            {
-              title: 'Shared Volumes',
-              icon: '@tui.folder-symlink',
-              link: 'volumes',
-              exact: true,
-            },
-          ]
-        : [],
+      [
+        ...(pkg && getCurrentManifest(pkg).smtp
+          ? [{ title: 'Email', icon: '@tui.mail', link: 'email', exact: true }]
+          : []),
+        ...(pkg && getCurrentManifest(pkg).sharedVolumes
+          ? [
+              {
+                title: 'Shared Volumes',
+                icon: '@tui.folder-symlink',
+                link: 'volumes',
+                exact: true,
+              },
+            ]
+          : []),
+      ],
       [
         { title: 'Logs', icon: '@tui.scroll-text', link: 'logs', exact: true },
         {

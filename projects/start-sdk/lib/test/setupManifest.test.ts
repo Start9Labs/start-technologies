@@ -170,6 +170,49 @@ test('an explicit compatibility override cannot understate shared-volume support
   ).toBe('0.4.3')
 })
 
+test('the SMTP capability defaults to false and requires StartOS 0.4.4', () => {
+  expect(
+    buildManifest({
+      versionGraph: versions,
+      manifest: manifest(),
+      dependencies: Dependencies.of(),
+      i18n,
+    }).smtp,
+  ).toBe(false)
+  const built = buildManifest({
+    versionGraph: versions,
+    manifest: setupManifest({ ...manifest(), smtp: true }),
+    dependencies: Dependencies.of(),
+    i18n,
+  })
+  expect(built.smtp).toBe(true)
+  expect(built.osVersion).toBe('0.4.4')
+  for (const osVersion of ['0.4.2', '0.4.3']) {
+    expect(() =>
+      buildManifest({
+        versionGraph: versions,
+        manifest: setupManifest({ ...manifest(), smtp: true, osVersion }),
+        dependencies: Dependencies.of(),
+        i18n,
+      }),
+    ).toThrow('SMTP servers require StartOS 0.4.4 or later')
+  }
+})
+
+test('the highest opt-in floor sets the default OS version', () => {
+  const built = buildManifest({
+    versionGraph: versions,
+    manifest: setupManifest({
+      ...manifest(),
+      sharedVolumes: true,
+      smtp: true,
+    }),
+    dependencies: Dependencies.of(),
+    i18n,
+  })
+  expect(built.osVersion).toBe('0.4.4')
+})
+
 test('the default locale is the given package i18n default language', () => {
   const own = setupI18n({}, {}, 'fr_FR')
   setupI18n({}, {}, 'de_DE')

@@ -26,6 +26,7 @@ import { ControlSpec } from '../controls/control'
 import { CONTROLS } from '../controls/controls'
 import { FootnotePipe } from '../pipes/footnote.pipe'
 import { injectInlineMarkdown } from '../pipes/inline-markdown'
+import { FORM_LIVE_FOOTNOTE } from '../live-footnote'
 import { ControlDirective } from './control.directive'
 
 export const ERRORS = [
@@ -52,6 +53,9 @@ export const ERRORS = [
     />
     @if (spec | footnote; as footnote) {
       <tui-error class="g-secondary" safeLinks [error]="footnote" />
+    }
+    @if (liveFootnote(); as text) {
+      <tui-error class="g-secondary" [error]="text" />
     }
   `,
   providers: [
@@ -88,11 +92,16 @@ export class FormControlComponent<
   V,
 > extends TuiControl<V | null> {
   private readonly dialogs = inject(DialogService)
+  private readonly live = inject(FORM_LIVE_FOOTNOTE, { optional: true })
 
   protected readonly controls = CONTROLS
 
   @Input({ required: true })
   spec!: T
+
+  protected liveFootnote() {
+    return this.live?.(this.control.path ?? []) ?? null
+  }
 
   warned = false
   readonly order = ERRORS

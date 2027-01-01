@@ -785,6 +785,7 @@ export const Api = {
         disk: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
       },
     },
+    smtp: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
     ssh: { _PARAMS: /* @__PURE__ */ empty, _CHILDREN: {} },
     state: {
       _PARAMS: /* @__PURE__ */ empty,

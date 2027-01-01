@@ -2,7 +2,13 @@ import { Component, computed, inject, input, signal } from '@angular/core'
 import { FormsModule } from '@angular/forms'
 import { i18nPipe, TaskService } from '@start9labs/shared'
 import { T, utils } from '@start9labs/start-core'
-import { TuiButton, TuiDataList, TuiDropdown, TuiIcon } from '@taiga-ui/core'
+import {
+  TuiButton,
+  TuiDataList,
+  TuiDropdown,
+  TuiIcon,
+  TuiHint,
+} from '@taiga-ui/core'
 import { TuiBadge, TuiChevron, TuiSwitch, TuiTooltip } from '@taiga-ui/kit'
 import { ApiService } from 'src/app/services/api/embassy-api.service'
 import { GatewayAddress, MappedServiceInterface } from '../../interface.service'
@@ -75,7 +81,6 @@ import { DomainHealthService } from './domain-health.service'
       <td class="type">
         <span
           tuiBadge
-          size="s"
           [appearance]="typeAppearance(address.hostnameInfo.metadata.kind)"
         >
           {{ address.type }}
@@ -135,6 +140,7 @@ import { DomainHealthService } from './domain-health.service'
               size="xs"
               [iconStart]="currentlyMasked() ? '@tui.eye' : '@tui.eye-off'"
               (click)="currentlyMasked.set(!currentlyMasked())"
+              [tuiHint]="(currentlyMasked() ? 'Reveal' : 'Hide') | i18n"
             >
               {{ (currentlyMasked() ? 'Reveal' : 'Hide') | i18n }}
             </button>
@@ -261,6 +267,7 @@ import { DomainHealthService } from './domain-health.service'
     }
   `,
   imports: [
+    TuiHint,
     i18nPipe,
     GatewayActionsComponent,
     TuiBadge,

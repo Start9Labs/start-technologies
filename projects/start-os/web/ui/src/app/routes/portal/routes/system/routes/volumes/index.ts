@@ -13,7 +13,7 @@ import {
 } from '@start9labs/shared'
 import { T } from '@start9labs/start-core'
 import { TuiButton, TuiHint, TuiIcon } from '@taiga-ui/core'
-import { TuiSkeleton, TuiTooltip } from '@taiga-ui/kit'
+import { TuiSkeleton } from '@taiga-ui/kit'
 import { PatchDB } from 'patch-db-client'
 import { filter, firstValueFrom } from 'rxjs'
 
@@ -24,7 +24,8 @@ import { FormDialogService } from 'src/app/services/form-dialog.service'
 import { TitleDirective } from 'src/app/services/title.service'
 import { AddSourceService } from './add'
 import { VolumeManage } from './manage'
-import { isStale, VOLUME_STATUSES, VOLUME_TYPES, volumePath } from './types'
+import { VolumeStatus } from './status'
+import { isStale, VOLUME_TYPES, volumePath } from './types'
 import { VOLUME_SOURCES } from './source-picker'
 
 import { DELETE_LOCAL } from './delete-local'
@@ -84,16 +85,11 @@ import { DELETE_LOCAL } from './delete-local'
               <span class="mobile-path">{{ path(volume.source) }}</span>
             </td>
             <td class="path">{{ path(volume.source) }}</td>
-            <td
-              [class.g-positive]="volume.availability === 'available'"
-              [class.g-negative]="volume.availability === 'unavailable'"
-            >
-              {{ statuses[volume.availability] | i18n }}
-              @if (volume.error; as error) {
-                <tui-icon [tuiTooltip]="tooltip">
-                  <ng-template #tooltip>{{ error }}</ng-template>
-                </tui-icon>
-              }
+            <td>
+              <volume-status
+                [availability]="volume.availability"
+                [error]="volume.error"
+              />
             </td>
             <td [attr.data-label]="'Free' | i18n">
               @if (volume.available !== null) {
@@ -199,9 +195,9 @@ import { DELETE_LOCAL } from './delete-local'
     TuiHint,
     TuiIcon,
     TuiSkeleton,
-    TuiTooltip,
     KeyValuePipe,
     TableComponent,
+    VolumeStatus,
     TitleDirective,
   ],
 })
@@ -219,7 +215,6 @@ export default class Volumes {
   protected readonly volumes = toSignal(this.volumes$, { initialValue: null })
   protected readonly types = VOLUME_TYPES
   protected readonly path = volumePath
-  protected readonly statuses = VOLUME_STATUSES
 
   constructor() {
     this.recheckStale()

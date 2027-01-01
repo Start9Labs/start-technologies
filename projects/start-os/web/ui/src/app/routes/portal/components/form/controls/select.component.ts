@@ -1,8 +1,8 @@
 import { WA_IS_MOBILE } from '@ng-web-apis/platform'
 import { Component, inject } from '@angular/core'
-import { FormsModule } from '@angular/forms'
+import { FormsModule, NgModel } from '@angular/forms'
 import { Router, RouterLink } from '@angular/router'
-import { invert, MarkdownPipe, SafeLinksDirective } from '@start9labs/shared'
+import { MarkdownPipe, SafeLinksDirective } from '@start9labs/shared'
 import { IST } from '@start9labs/start-core'
 import { TuiDataList, TuiIcon, TuiInput } from '@taiga-ui/core'
 import { NgDompurifyPipe } from '@taiga-ui/dompurify'
@@ -23,6 +23,7 @@ import { HintPipe } from '../pipes/hint.pipe'
     <tui-textfield
       tuiChevron
       [tuiTextfieldCleaner]="false"
+      [stringify]="stringify"
       [disabledItemHandler]="disabledItemHandler"
       [invalid]="control.invalid()"
       (tuiActiveZoneChange)="!$event && control.onTouched()"
@@ -32,35 +33,42 @@ import { HintPipe } from '../pipes/hint.pipe'
       }
       @if (mobile) {
         <select
+          #select="ngModel"
           tuiSelect
+          data-bwignore
+          data-1p-ignore
+          data-lpignore="true"
           [disabled]="disabled"
           [readonly]="readOnly"
           [placeholder]="spec.name"
           [items]="items"
-          [(ngModel)]="selected"
-          (ngModelChange)="onChange($event)"
+          [ngModel]="value"
+          (ngModelChange)="onNativeChange($event, select)"
         ></select>
       } @else {
         <input
           tuiSelect
+          data-bwignore
+          data-1p-ignore
+          data-lpignore="true"
           [disabled]="disabled"
           [readonly]="readOnly"
           [placeholder]="spec.name"
-          [(ngModel)]="selected"
+          [(ngModel)]="value"
         />
       }
       @if (!mobile) {
         <tui-data-list *tuiDropdown>
           @for (item of items; track item) {
-            @if (inverted[item]?.startsWith('~')) {
+            @if (item.startsWith('~')) {
               <a
                 tuiOption
                 iconEnd="@tui.arrow-right"
                 tuiFluidTypography
                 [disabled]="disabledItemHandler(item)"
-                [routerLink]="inverted[item]?.slice(1)"
+                [routerLink]="item.slice(1)"
               >
-                {{ item }}
+                {{ stringify(item) }}
               </a>
             } @else {
               <button
@@ -70,7 +78,7 @@ import { HintPipe } from '../pipes/hint.pipe'
                 [style.white-space]="'nowrap'"
                 [value]="item"
               >
-                {{ item }}
+                {{ stringify(item) }}
               </button>
             }
           }
@@ -107,32 +115,23 @@ import { HintPipe } from '../pipes/hint.pipe'
   ],
 })
 export class FormSelectComponent extends Control<IST.ValueSpecSelect, string> {
-  protected readonly router = inject(Router)
-  protected readonly inverted = invert(this.spec.values)
+  private readonly router = inject(Router)
   protected readonly mobile = inject(WA_IS_MOBILE)
-  protected readonly items = Object.values(this.spec.values)
+  protected readonly items = Object.keys(this.spec.values)
+  protected readonly stringify = (item: string) => this.spec.values[item] ?? ''
   protected readonly disabledItemHandler = (item: string) =>
-    Array.isArray(this.spec.disabled) &&
-    !!this.inverted[item] &&
-    this.spec.disabled.includes(this.inverted[item]!)
+    Array.isArray(this.spec.disabled) && this.spec.disabled.includes(item)
 
   get disabled(): boolean {
     return typeof this.spec.disabled === 'string'
   }
 
-  get selected(): string | null {
-    return (this.value && this.spec.values[this.value]) || null
-  }
-
-  set selected(value: string | null) {
-    this.value = (value && this.inverted[value]) || null
-  }
-
-  protected onChange(value: string) {
-    const mapped = this.inverted[value]
-
-    if (typeof mapped === 'string' && mapped.startsWith('~')) {
-      this.router.navigate([mapped.slice(1)])
+  protected onNativeChange(item: string | null, select: NgModel) {
+    if (item?.startsWith('~')) {
+      select.control.setValue(this.value, { emitViewToModelChange: false })
+      void this.router.navigate([item.slice(1)])
+    } else {
+      this.value = item
     }
   }
 }

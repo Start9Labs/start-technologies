@@ -96,6 +96,7 @@ pub mod setup;
 pub mod shared_volumes;
 pub mod shutdown;
 pub mod sign;
+pub mod smtp;
 pub mod sound;
 pub mod ssh;
 pub mod status;
@@ -263,6 +264,12 @@ pub fn main_api<C: Context>() -> ParentHandler<C> {
                     auth::token::<C, RpcContext>().with_about("about.commands-auth-tokens"),
                 )
                 .with_about("about.commands-authentication"),
+        )
+        .subcommand(
+            "smtp",
+            smtp::handler::<C>()
+                .with_metadata("sync_db", Value::Bool(true))
+                .with_about("about.commands-smtp"),
         )
         .subcommand(
             "volumes",
@@ -521,27 +528,11 @@ pub fn server<C: Context>() -> ParentHandler<C> {
                 .with_call_remote::<CliContext>(),
         )
         .subcommand(
-            "set-smtp",
-            from_fn_async(system::set_system_smtp)
-                .with_metadata(EFFECT, Effect::Destructive.into())
-                .no_display()
-                .with_about("about.set-smtp")
-                .with_call_remote::<CliContext>(),
-        )
-        .subcommand(
             "test-smtp",
             from_fn_async(system::test_smtp)
                 .with_metadata(EFFECT, Effect::Write.into())
                 .no_display()
                 .with_about("about.test-smtp")
-                .with_call_remote::<CliContext>(),
-        )
-        .subcommand(
-            "clear-smtp",
-            from_fn_async(system::clear_system_smtp)
-                .with_metadata(EFFECT, Effect::Destructive.into())
-                .no_display()
-                .with_about("about.clear-smtp")
                 .with_call_remote::<CliContext>(),
         )
         .subcommand(

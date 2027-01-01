@@ -1,0 +1,22 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH start-cli-smtp-test 1  "test "
+.SH NAME
+start\-cli\-smtp\-test \- Send a test email through an SMTP server
+.SH SYNOPSIS
+\fBstart\-cli smtp test\fR <\fB\-\-from\fR> [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR> <\fITO\fR>
+.SH DESCRIPTION
+Send a test email through an SMTP server
+.SH OPTIONS
+.TP
+\fB\-\-from\fR \fI<FROM>\fR
+Email sender address
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIID\fR>
+SMTP server ID
+.TP
+<\fITO\fR>
+Email recipient address

@@ -28,32 +28,57 @@ const securityVariants = Variants.of({
   },
 })
 
-/**
- * Creates an SMTP field spec with provider-specific defaults pre-filled.
- */
-function smtpFields(
-  defaults: {
-    host?: string
-    security?: 'starttls' | 'tls'
-    hostDisabled?: boolean
-  } = {},
-) {
-  const hostSpec = Value.text({
+function hostField(host?: string, fixed?: boolean) {
+  const field = Value.text({
     name: 'Host',
     required: true,
-    default: defaults.host ?? null,
+    default: host ?? null,
     placeholder: 'smtp.example.com',
   })
+  return fixed ? field.withDisabled('Fixed for this provider') : field
+}
 
+function securityField(security?: 'starttls' | 'tls') {
+  return Value.union({
+    name: 'Connection Security',
+    default: security ?? 'tls',
+    variants: securityVariants,
+  })
+}
+
+const username = Value.text({
+  name: 'Username',
+  required: true,
+  default: null,
+})
+
+const password = Value.text({
+  name: 'Password',
+  required: false,
+  default: null,
+  masked: true,
+})
+
+type SmtpDefaults = {
+  host?: string
+  security?: 'starttls' | 'tls'
+  hostDisabled?: boolean
+}
+
+function connectionFields(defaults: SmtpDefaults) {
+  return {
+    host: hostField(defaults.host, defaults.hostDisabled),
+    security: securityField(defaults.security),
+    username,
+    password,
+  }
+}
+
+function smtpFields(defaults: SmtpDefaults = {}) {
+  const { host, security, ...auth } = connectionFields(defaults)
   return InputSpec.of({
-    host: defaults.hostDisabled
-      ? hostSpec.withDisabled('Fixed for this provider')
-      : hostSpec,
-    security: Value.union({
-      name: 'Connection Security',
-      default: defaults.security ?? 'tls',
-      variants: securityVariants,
-    }),
+    host,
+    security,
     from: Value.text({
       name: 'From Address',
       required: true,
@@ -61,86 +86,128 @@ function smtpFields(
       placeholder: 'Example Name <test@example.com>',
       patterns: [Patterns.emailWithName],
     }),
-    username: Value.text({
-      name: 'Username',
-      required: true,
-      default: null,
-    }),
-    password: Value.text({
-      name: 'Password',
-      required: false,
-      default: null,
-      masked: true,
-    }),
+    ...auth,
   })
 }
 
 /**
  * Base SMTP settings with no provider-specific defaults.
+ *
+ * @deprecated Declare `smtp: true` in the manifest; the user picks a server on the service page.
  */
 export const customSmtp = smtpFields()
+
+const sesName = 'Amazon SES'
+const defaultSesRegion = 'us-east-1'
+const sesHost = (region: string) => `email-smtp.${region}.amazonaws.com`
+
+const commonProviders = {
+  forwardemail: { name: 'Forward Email', host: 'smtp.forwardemail.net' },
+  gmail: { name: 'Gmail', host: 'smtp.gmail.com' },
+  mailgun: { name: 'Mailgun', host: 'smtp.mailgun.org' },
+  protonmail: {
+    name: 'Proton Mail',
+    host: 'smtp.protonmail.ch',
+    security: 'starttls',
+  },
+  sendgrid: { name: 'SendGrid', host: 'smtp.sendgrid.net' },
+} as const
+
+function providerPresets<Spec extends InputSpec<any>>(
+  fields: (defaults: SmtpDefaults) => Spec,
+) {
+  return Object.fromEntries(
+    Object.entries(commonProviders).map(([id, { name, ...defaults }]) => [
+      id,
+      { name, spec: fields({ ...defaults, hostDisabled: true }) },
+    ]),
+  ) as Record<keyof typeof commonProviders, { name: string; spec: Spec }>
+}
 
 /**
  * Provider presets for SMTP configuration.
  * Each variant has SMTP fields pre-filled with the provider's recommended settings.
+ *
+ * @deprecated Declare `smtp: true` in the manifest; the user picks a server on the service page.
  */
 export const smtpProviderVariants = Variants.of({
   ses: {
-    name: 'Amazon SES',
-    spec: smtpFields({
-      host: 'email-smtp.us-east-1.amazonaws.com',
-      security: 'tls',
-    }),
+    name: sesName,
+    spec: smtpFields({ host: sesHost(defaultSesRegion) }),
   },
-  forwardemail: {
-    name: 'Forward Email',
-    spec: smtpFields({
-      host: 'smtp.forwardemail.net',
-      security: 'tls',
-      hostDisabled: true,
-    }),
-  },
-  gmail: {
-    name: 'Gmail',
-    spec: smtpFields({
-      host: 'smtp.gmail.com',
-      security: 'tls',
-      hostDisabled: true,
-    }),
-  },
-  mailgun: {
-    name: 'Mailgun',
-    spec: smtpFields({
-      host: 'smtp.mailgun.org',
-      security: 'tls',
-      hostDisabled: true,
-    }),
-  },
-  protonmail: {
-    name: 'Proton Mail',
-    spec: smtpFields({
-      host: 'smtp.protonmail.ch',
-      security: 'starttls',
-      hostDisabled: true,
-    }),
-  },
-  sendgrid: {
-    name: 'SendGrid',
-    spec: smtpFields({
-      host: 'smtp.sendgrid.net',
-      security: 'tls',
-      hostDisabled: true,
-    }),
-  },
+  ...providerPresets(smtpFields),
   other: {
     name: 'Other',
     spec: customSmtp,
   },
 })
 
+/** Amazon SES regions with an SMTP endpoint. */
+const sesRegions = {
+  'us-east-1': 'US East (N. Virginia)',
+  'us-east-2': 'US East (Ohio)',
+  'us-west-1': 'US West (N. California)',
+  'us-west-2': 'US West (Oregon)',
+  'ca-central-1': 'Canada (Central)',
+  'sa-east-1': 'South America (São Paulo)',
+  'eu-west-1': 'Europe (Ireland)',
+  'eu-west-2': 'Europe (London)',
+  'eu-west-3': 'Europe (Paris)',
+  'eu-central-1': 'Europe (Frankfurt)',
+  'eu-north-1': 'Europe (Stockholm)',
+  'ap-south-1': 'Asia Pacific (Mumbai)',
+  'ap-southeast-1': 'Asia Pacific (Singapore)',
+  'ap-southeast-2': 'Asia Pacific (Sydney)',
+  'ap-northeast-1': 'Asia Pacific (Tokyo)',
+  'ap-northeast-2': 'Asia Pacific (Seoul)',
+  'ap-northeast-3': 'Asia Pacific (Osaka)',
+}
+
+function serverFields(defaults: SmtpDefaults = {}) {
+  return InputSpec.of(connectionFields(defaults))
+}
+
 /**
- * System SMTP settings with provider presets.
- * Wraps smtpProviderVariants in a union for use by the system email settings page.
+ * Provider presets for the SMTP servers StartOS keeps. Amazon SES is chosen by region, each
+ * region fixing its host.
+ */
+export const systemSmtpProviderVariants = Variants.of({
+  ses: {
+    name: sesName,
+    spec: InputSpec.of({
+      region: Value.union({
+        name: 'Region',
+        default: defaultSesRegion,
+        variants: Variants.of(
+          Object.fromEntries(
+            Object.entries(sesRegions).map(([region, name]) => [
+              region,
+              {
+                name,
+                spec: InputSpec.of({
+                  host: hostField(sesHost(region), true),
+                }),
+              },
+            ]),
+          ),
+        ),
+      }),
+      security: securityField(),
+      username,
+      password,
+    }),
+  },
+  ...providerPresets(serverFields),
+  other: {
+    name: 'Other',
+    spec: serverFields(),
+  },
+})
+
+/**
+ * Legacy system SMTP settings, including the sender.
+ *
+ * @deprecated Declare `smtp: true` in the manifest; the user picks a server on the service page.
  */
 export const systemSmtpSpec = InputSpec.of({
   provider: Value.union({
@@ -179,6 +246,8 @@ const smtpVariants = Variants.of({
 })
 /**
  * For service inputSpec. Gives users 3 options for SMTP: (1) disabled, (2) use system SMTP settings, (3) use custom SMTP settings with provider presets
+ *
+ * @deprecated Declare `smtp: true` in the manifest; the user picks a server on the service page.
  */
 export const smtpInputSpec = Value.dynamicUnion(async ({ effects }) => {
   const smtp = await new GetSystemSmtp(effects).once()
@@ -231,6 +300,7 @@ const providerShape = z
     },
   })
 
+/** @deprecated Declare `smtp: true` in the manifest; the user picks a server on the service page. */
 export type SmtpSelection =
   | { selection: 'disabled'; value: Record<string, never> }
   | { selection: 'system'; value: { customFrom?: string | null } }
@@ -256,6 +326,8 @@ export type SmtpSelection =
 /**
  * Zod schema for persisting SMTP selection in a store file model.
  * Use this instead of `smtpInputSpec.validator` to avoid cross-zod-instance issues.
+ *
+ * @deprecated Declare `smtp: true` in the manifest; the user picks a server on the service page.
  */
 export const smtpShape: z.ZodType<SmtpSelection> = z
   .discriminatedUnion('selection', [
@@ -288,6 +360,8 @@ export const smtpShape: z.ZodType<SmtpSelection> = z
  * (UnionRes). These are structurally incompatible in TypeScript's type system, even
  * though the runtime values are identical. This function bridges the two types so that
  * service code doesn't need `as any`.
+ *
+ * @deprecated Declare `smtp: true` in the manifest; the user picks a server on the service page.
  */
 export function smtpPrefill(smtp: SmtpSelection | null | undefined): any {
   return smtp || undefined

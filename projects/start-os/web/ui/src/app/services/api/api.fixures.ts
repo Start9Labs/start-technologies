@@ -377,6 +377,7 @@ export namespace Mock {
     },
     volumes: ['main'],
     sharedVolumes: false,
+    smtp: false,
     hardwareRequirements: {
       device: [],
       arch: null,
@@ -434,6 +435,7 @@ export namespace Mock {
     },
     volumes: ['main'],
     sharedVolumes: false,
+    smtp: false,
     hardwareRequirements: {
       device: [],
       arch: null,
@@ -477,6 +479,7 @@ export namespace Mock {
     },
     volumes: ['main'],
     sharedVolumes: false,
+    smtp: false,
     hardwareRequirements: {
       device: [],
       arch: null,
@@ -527,6 +530,7 @@ export namespace Mock {
     },
     volumes: ['main'],
     sharedVolumes: true,
+    smtp: false,
     hardwareRequirements: {
       device: [],
       arch: null,
@@ -1477,13 +1481,13 @@ Full changelog: https://github.com/Kixunil/btc-rpc-proxy/blob/master/CHANGELOG.m
   export const SshKeys: T.SshKeyResponse[] = [
     {
       createdAt: new Date().toISOString(),
-      alg: 'ed25519',
+      alg: 'ssh-ed25519',
       hostname: 'Matt Key',
       fingerprint: '28:d2:7e:78:61:b4:bf:g2:de:24:15:96:4e:d4:15:53',
     },
     {
       createdAt: new Date().toISOString(),
-      alg: 'ed25519',
+      alg: 'ssh-ed25519',
       hostname: 'Aiden Key',
       fingerprint: '12:f8:7e:78:61:b4:bf:e2:de:24:15:96:4e:d4:72:53',
     },
@@ -1491,7 +1495,7 @@ Full changelog: https://github.com/Kixunil/btc-rpc-proxy/blob/master/CHANGELOG.m
 
   export const SshKey: T.SshKeyResponse = {
     createdAt: new Date().toISOString(),
-    alg: 'ed25519',
+    alg: 'ssh-ed25519',
     hostname: 'Lucy Key',
     fingerprint: '44:44:7e:78:61:b4:bf:g2:de:24:15:96:4e:d4:15:53',
   }

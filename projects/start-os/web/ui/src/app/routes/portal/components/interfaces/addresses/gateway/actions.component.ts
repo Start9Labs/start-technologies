@@ -12,6 +12,7 @@ import {
   TuiDataList,
   TuiDropdown,
   TuiInput,
+  TuiHint,
 } from '@taiga-ui/core'
 import { PolymorpheusComponent } from '@taiga-ui/polymorpheus'
 import { QRModal } from 'src/app/routes/portal/modals/qr.component'
@@ -29,6 +30,7 @@ import { DomainHealthService } from './domain-health.service'
           appearance="flat-grayscale"
           iconStart="@tui.trash"
           (click)="deleteDomain()"
+          [tuiHint]="'Delete' | i18n"
         >
           {{ 'Delete' | i18n }}
         </button>
@@ -40,6 +42,7 @@ import { DomainHealthService } from './domain-health.service'
           iconStart="@tui.settings"
           [disabled]="!address().enabled"
           (click)="showDnsValidation()"
+          [tuiHint]="'Address Requirements' | i18n"
         >
           {{ 'Address Requirements' | i18n }}
         </button>
@@ -51,6 +54,7 @@ import { DomainHealthService } from './domain-health.service'
           iconStart="@tui.settings"
           [disabled]="!address().enabled"
           (click)="showPrivateDnsValidation()"
+          [tuiHint]="'Address Requirements' | i18n"
         >
           {{ 'Address Requirements' | i18n }}
         </button>
@@ -66,6 +70,7 @@ import { DomainHealthService } from './domain-health.service'
           iconStart="@tui.settings"
           [disabled]="!address().enabled"
           (click)="showPortForwardValidation()"
+          [tuiHint]="'Address Requirements' | i18n"
         >
           {{ 'Address Requirements' | i18n }}
         </button>
@@ -79,6 +84,7 @@ import { DomainHealthService } from './domain-health.service'
           rel="noreferrer"
           [attr.href]="address().enabled ? address().url : null"
           [class.disabled]="!address().enabled"
+          [tuiHint]="'Open UI' | i18n"
         >
           {{ 'Open UI' | i18n }}
         </a>
@@ -88,6 +94,7 @@ import { DomainHealthService } from './domain-health.service'
         appearance="flat-grayscale"
         iconStart="@tui.qr-code"
         (click)="showQR()"
+        [tuiHint]="'Show QR' | i18n"
       >
         {{ 'Show QR' | i18n }}
       </button>
@@ -96,6 +103,7 @@ import { DomainHealthService } from './domain-health.service'
         appearance="flat-grayscale"
         iconStart="@tui.copy"
         (click)="copyService.copy(address().url)"
+        [tuiHint]="'Copy URL' | i18n"
       >
         {{ 'Copy URL' | i18n }}
       </button>
@@ -109,6 +117,7 @@ import { DomainHealthService } from './domain-health.service'
         iconStart="@tui.ellipsis-vertical"
         [tuiAppearanceState]="open() ? 'hover' : null"
         [(tuiDropdownOpen)]="open"
+        [tuiHint]="open() ? '' : ('Actions' | i18n)"
       >
         {{ 'Actions' | i18n }}
         <tui-data-list *tuiDropdown (click)="open.set(false)">
@@ -223,7 +232,7 @@ import { DomainHealthService } from './domain-health.service'
       }
     }
   `,
-  imports: [TuiButton, TuiDropdown, TuiDataList, i18nPipe, TuiInput],
+  imports: [TuiHint, TuiButton, TuiDropdown, TuiDataList, i18nPipe, TuiInput],
   providers: [tuiButtonOptionsProvider({ appearance: 'icon' })],
 })
 export class GatewayActionsComponent {

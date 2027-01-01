@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH start-cli-smtp-remove 1  "remove "
+.SH NAME
+start\-cli\-smtp\-remove \- Remove an SMTP server
+.SH SYNOPSIS
+\fBstart\-cli smtp remove\fR [\fB\-\-force\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR>
+.SH DESCRIPTION
+Remove an SMTP server
+.SH OPTIONS
+.TP
+\fB\-\-force\fR
+Remove the server even while services use it
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIID\fR>
+SMTP server ID

@@ -14,7 +14,7 @@ The task tells the user to set a password; it doesn't stop anyone signing in bef
 
 **A first-run page where the first visitor becomes admin** is a race between the install and the user's first visit. The user's server and the services on it can reach the page before the user does. **Leave it open**, and point the user at it in `instructions.md`, when all three hold:
 
-- **Winning gets an empty instance.** No credentials, connections or other services' data are wired in before setup: not a Lightning node or wallet, not another package's volume or files mounted from first start, not the system SMTP credentials.
+- **Winning gets an empty instance.** No credentials, connections or other services' data are wired in before setup: not a Lightning node or wallet, not another package's volume or files mounted from first start, not an SMTP server.
 - **Losing is evident and blocking.** Once the first account exists, upstream closes the page, so the user cannot finish setup. They see that something is wrong, and reinstalling removes the intruder.
 - **It happens only at install.** No action or migration reopens the page on an established install, for example by wiping the database.
 
