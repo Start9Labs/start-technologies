@@ -39,6 +39,9 @@ export class SystemService {
   readonly updateAvailable = signal(false)
   readonly updating = signal(false)
   readonly rebooting = signal(false)
+  /** This main router has access points to offer updating after it. */
+  readonly hasAccessPoints = signal(false)
+  readonly updateAccessPoints = signal(true)
 
   constructor() {
     // Idle pages need firmware checks even without form polling.
@@ -72,12 +75,11 @@ export class SystemService {
     }
 
     try {
-      const [info, newerVersions] = await Promise.all([
-        this.api.systemInfo(),
+      const [newerVersions] = await Promise.all([
         this.api.systemNewerVersions(),
+        this.refresh(),
       ])
 
-      this.setInfo(info)
       this.newerVersions.set(newerVersions)
       this.updateAvailable.set(newerVersions.length > 0)
     } catch (e) {
@@ -86,7 +88,12 @@ export class SystemService {
   }
 
   async refresh(): Promise<void> {
-    this.setInfo(await this.api.systemInfo())
+    const [info, accessPoints] = await Promise.all([
+      this.api.systemInfo(),
+      this.api.accessPointList().catch(() => []),
+    ])
+    this.setInfo(info)
+    this.hasAccessPoints.set(accessPoints.length > 0)
   }
 
   private setInfo(info: SystemInfoRes): void {
@@ -104,7 +111,10 @@ export class SystemService {
 
     let stream: SystemUpdateStream
     try {
-      stream = await this.api.systemUpdate({ targetVersion })
+      stream = await this.api.systemUpdate({
+        targetVersion,
+        updateAccessPoints: this.updateAccessPoints(),
+      })
     } catch (e) {
       this.updating.set(false)
       this.connection.resume()

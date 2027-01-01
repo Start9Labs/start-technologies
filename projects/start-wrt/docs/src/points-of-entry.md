@@ -8,7 +8,7 @@ Each physical Ethernet port on the router, and each USB port with a USB Ethernet
 
 ## Wi-Fi
 
-StartWRT uses one Wi-Fi network (one SSID) with multiple passwords. Each password maps to a different Security Profile. The password a device uses to join the network determines its profile. See [Wi-Fi](wifi.md).
+StartWRT uses one Wi-Fi network (one SSID) with multiple passwords. Each password maps to a different Security Profile. The password a device uses to join the network determines its profile. See [Wi-Fi](wifi.md). Other StartWRT routers adopted as [access points](access-points.md) broadcast the same network with the same passwords, and their Ethernet ports carry the profiles you assign them.
 
 ## Inbound VPN
 

@@ -1,0 +1,8 @@
+#!/bin/sh /etc/rc.common
+
+# Writes an access point's configuration dark before network starts.
+START=16
+
+boot() {
+    /usr/bin/startwrt-cli access-point-boot 2>&1 | logger -t startwrt-access-point
+}

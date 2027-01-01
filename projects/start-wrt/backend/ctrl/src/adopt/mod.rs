@@ -2133,6 +2133,27 @@ mod tests {
     }
 
     #[test]
+    fn firmware_apk_upgrades_enable_the_boot_only_access_point_hook() {
+        let makefile = include_str!("../../../../package/startwrt/Makefile");
+        let (_, postinst) = makefile
+            .split_once("define Package/startwrt/postinst\n")
+            .unwrap();
+        let (postinst, _) = postinst.split_once("\nendef\n").unwrap();
+        let (_, firmware) = postinst
+            .split_once("if [ -f \"$$firmware\" ]; then\n")
+            .unwrap();
+        let (firmware, _) = firmware.split_once("\nfi\n").unwrap();
+        let enable = firmware
+            .find("/etc/init.d/startwrt-access-point enable")
+            .unwrap();
+        let restart = firmware.find("/etc/init.d/startwrt restart").unwrap();
+        assert!(enable < restart);
+        let hook = include_str!("../../../files/etc/init.d/startwrt-access-point");
+        assert!(hook.lines().any(|line| line == "boot() {"));
+        assert!(!hook.lines().any(|line| line.starts_with("start()")));
+    }
+
+    #[test]
     fn staged_firmware_is_an_image_without_an_apk_record() {
         let tmp = tempfile::tempdir().unwrap();
         stage_image(tmp.path());

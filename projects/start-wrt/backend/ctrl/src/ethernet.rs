@@ -71,7 +71,8 @@ pub const DEFAULT_WAN6_INTERFACE: &str = "wan6";
 #[derive(Debug, Clone, Serialize, Deserialize, visit_rs::VisitFields)]
 pub struct Port<Id: Ord = ProfileId> {
     pub profile: Option<Id>,
-    /// Tagged into every profile's VLAN for a managed switch behind it; has no profile of its own.
+    /// Tagged into every profile's VLAN, with the access-point backhaul untagged, for a managed
+    /// switch or a StartWRT access point behind it; has no profile of its own.
     #[serde(default)]
     pub trunk: bool,
 }
@@ -238,8 +239,12 @@ fn lan_bridge_vlans(cfgs: &Configs) -> Result<Vec<NetworkBridgeVlan>, Error> {
     Ok(vlans)
 }
 
+pub(crate) fn is_wireless_port(name: &str) -> bool {
+    name.starts_with("wlan") || name.starts_with("phy")
+}
+
 pub(crate) fn is_wired_port(name: &str) -> bool {
-    !name.starts_with("wlan") && !name.starts_with("phy")
+    !is_wireless_port(name)
 }
 
 /// Each LAN bridge port's untagged VLAN; a primary (PVID) entry wins.
@@ -639,7 +644,7 @@ fn set_config(
     let non_ethernet_ports: Vec<String> = bridge
         .ports
         .iter()
-        .filter(|p| p.starts_with("wlan") || p.starts_with("phy"))
+        .filter(|p| is_wireless_port(p))
         .cloned()
         .collect();
 
@@ -669,6 +674,7 @@ fn set_config(
     }
 
     bridge.ports.clear();
+    let mut trunks = BTreeSet::new();
     for (port_name, port) in &layout {
         if port.trunk && port.profile.is_some() {
             return Err(Error::new(
@@ -696,6 +702,9 @@ fn set_config(
                 ));
             }
         } else {
+            if port.trunk {
+                trunks.insert(port_name.clone());
+            }
             bridge.ports.push(port_name.clone());
         }
     }
@@ -806,7 +815,7 @@ fn set_config(
         cfgs["network"].append(&bridge, None)?;
     }
 
-    let has_trunk = layout.values().any(|p| p.trunk);
+    let has_trunk = !trunks.is_empty();
     let lan_on_admin_vlan = lan_vlan(&cfgs["network"], &bridge.name) == Some(admin);
     let has_other_profile = lookup.list().iter().any(|p| p.vlan_tag != admin);
     let leaves_ports_unassigned = layout.values().all(|p| p.profile.is_none() && !p.trunk);
@@ -873,11 +882,16 @@ fn set_config(
             None,
         )?;
     }
-    let delegated = layout
-        .into_iter()
-        .filter_map(|(name, port)| port.trunk.then_some(name))
-        .collect();
-    crate::trunk::store(&mut cfgs["startwrt"], &bridge.name, delegated)
+    let backhaul =
+        has_trunk.then(|| crate::backhaul::choose_vlan(cfgs, &bridge.name, &profile_vlans));
+    if let Some(vlan) = backhaul {
+        cfgs["network"].append(
+            &crate::backhaul::backhaul_bridge_vlan(&bridge.name, vlan, &trunks),
+            None,
+        )?;
+    }
+    crate::backhaul::sync_main_backhaul(cfgs, &bridge.name, backhaul)?;
+    crate::trunk::store(&mut cfgs["startwrt"], &bridge.name, trunks)
 }
 
 /// Convenience for tests: run set_config through configs already in memory.
@@ -2053,10 +2067,14 @@ config interface 'wan'
             assert!(!current.ports["eth0"].trunk);
             assert!(current.ports["eth1"].trunk);
             assert_eq!(lan_device(&ctx).await, "br-lan.10");
-            assert_eq!(
-                vlan_members(&ctx).await[&10],
-                ["eth0:t".to_owned(), "eth1:t".to_owned()]
-            );
+            let vlans = vlan_members(&ctx).await;
+            assert_eq!(vlans[&10], ["eth0:t".to_owned(), "eth1:t".to_owned()]);
+            let arena = Arena::new();
+            let cfgs = parse_all(ctx.uci_root(), &arena, &["network"])
+                .await
+                .unwrap();
+            let backhaul = crate::backhaul::recorded_vlan(&cfgs, "br-lan").unwrap();
+            assert_eq!(vlans[&backhaul], ["eth1:u*".to_owned()]);
         }
     }
 
@@ -2909,8 +2927,7 @@ config interface 'guest'
 
     #[tokio::test]
     async fn set_trunk_port_has_no_untagged_membership() {
-        // Across a trunk being set and the other port moving between profiles,
-        // every membership the trunk holds is tagged and it is in every VLAN.
+        // The trunk stays tagged in every profile VLAN and untagged only in the backhaul.
         let dir = tempfile::tempdir().unwrap();
         setup_basic(dir.path());
         let ctx = TestContext(dir.path().to_path_buf());
@@ -2940,7 +2957,18 @@ config interface 'guest'
 
         for eth1 in [Some(guest()), None, Some(guest())] {
             set(ctx.clone(), ethernet(eth1)).await.unwrap();
-            let vlans = vlan_members(&ctx).await;
+            let mut vlans = vlan_members(&ctx).await;
+            let arena = Arena::new();
+            let cfgs = parse_all(ctx.uci_root(), &arena, &["network"])
+                .await
+                .unwrap();
+            let backhaul = crate::backhaul::recorded_vlan(&cfgs, "br-lan")
+                .expect("a trunk records a backhaul VLAN");
+            assert_eq!(
+                vlans.remove(&backhaul),
+                Some(vec!["eth0:u*".to_string()]),
+                "the trunk carries the backhaul untagged"
+            );
             assert_eq!(vlans.len(), 2, "both profiles keep a VLAN");
             for (vlan, members) in &vlans {
                 let eth0: Vec<_> = members.iter().filter(|m| m.starts_with("eth0")).collect();

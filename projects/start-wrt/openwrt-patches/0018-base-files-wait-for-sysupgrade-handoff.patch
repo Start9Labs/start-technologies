@@ -9,7 +9,7 @@ Wait without a client deadline. Procd returns an error on rejection; a
 successful handoff stops the daemon before flashing the image in place.
 
 Start9 downstream patch (start-technologies projects/start-wrt).
-Applies to: openwrt v25.12.6
+Applies to: openwrt v25.12.7
 
 --- a/package/base-files/files/sbin/sysupgrade
 +++ b/package/base-files/files/sbin/sysupgrade

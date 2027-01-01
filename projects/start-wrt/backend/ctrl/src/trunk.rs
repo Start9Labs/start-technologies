@@ -85,6 +85,52 @@ pub fn trunk_ports(
     Ok(tagged.difference(&untagged).cloned().collect())
 }
 
+/// Selected ports relinquish any native membership in this VLAN.
+pub(crate) fn tag_ports(
+    network: &mut Config<'_>,
+    bridge: &str,
+    tag: u16,
+    ports: &BTreeSet<String>,
+) -> Result<bool, Error> {
+    if ports.is_empty() {
+        return Ok(false);
+    }
+    for section in &mut network.sections {
+        let Some(mut vlan) = section.get_typed::<NetworkBridgeVlan>()? else {
+            continue;
+        };
+        if vlan.device != bridge || vlan.vlan != tag {
+            continue;
+        }
+        let mut changed = false;
+        for port in ports {
+            match vlan.ports.iter_mut().find(|member| member.port == *port) {
+                Some(member) => {
+                    changed |= member.tagging != Some(NetworkVlanPortTagging::TAGGED);
+                    member.tagging = Some(NetworkVlanPortTagging::TAGGED);
+                }
+                None => {
+                    vlan.ports.push(member(port, true));
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            section.set(&vlan)?;
+        }
+        return Ok(changed);
+    }
+    network.append(
+        &NetworkBridgeVlan {
+            device: bridge.into(),
+            vlan: tag,
+            ports: ports.iter().map(|port| member(port, true)).collect(),
+        },
+        None,
+    )?;
+    Ok(true)
+}
+
 /// A port's membership in one profile's VLAN.
 pub fn member(port: &str, tagged: bool) -> NetworkVlanPort {
     NetworkVlanPort {
