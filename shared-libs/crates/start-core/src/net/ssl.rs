@@ -24,10 +24,10 @@ use openssl::*;
 use patch_db::HasModel;
 use rpc_toolkit::{Context, HandlerExt, ParentHandler, from_fn_async};
 use serde::{Deserialize, Serialize};
-use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::rustls::crypto::CryptoProvider;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio_rustls::rustls::server::ClientHello;
+use tokio_rustls::rustls::{ServerConfig, SignatureScheme};
 use tracing::instrument;
 use visit_rs::Visit;
 
@@ -869,8 +869,7 @@ where
     }
 }
 
-/// The local CA's certificate for these names, signed with the key type the
-/// client accepts.
+/// The local CA's certificate for these names, P-256 if the client accepts it.
 pub async fn root_ca_config<M>(
     db: &TypedPatchDb<M>,
     crypto_provider: &Arc<CryptoProvider>,
@@ -887,9 +886,9 @@ where
         .await
         .result
         .log_err()?;
-    let (chain, key) = if hello
-        .signature_schemes()
-        .contains(&tokio_rustls::rustls::SignatureScheme::ED25519)
+    let schemes = hello.signature_schemes();
+    let (chain, key) = if schemes.contains(&SignatureScheme::ED25519)
+        && !schemes.contains(&SignatureScheme::ECDSA_NISTP256_SHA256)
     {
         (cert.fullchain_ed25519(), &cert.leaf.keys.ed25519)
     } else {
@@ -1334,5 +1333,91 @@ mod cert_store_tests {
             first.leaf.keys.ed25519.private_key_to_der().unwrap(),
             second.leaf.keys.ed25519.private_key_to_der().unwrap()
         );
+    }
+}
+
+#[cfg(test)]
+mod root_ca_config_tests {
+    use tokio_rustls::rustls::ClientConnection;
+    use tokio_rustls::rustls::crypto::ring::default_provider;
+    use tokio_rustls::rustls::pki_types::ServerName;
+    use tokio_rustls::rustls::server::Acceptor;
+
+    use super::*;
+    use crate::net::tls::client_config_no_verify;
+
+    async fn key_type_sent_to(schemes: &[SignatureScheme]) -> pkey::Id {
+        let account = AccountInfo::new("password", SystemTime::now(), None).unwrap();
+        let branding = CertBranding::start_os(account.hostname.as_ref());
+        let raw = patch_db::PatchDb::in_memory();
+        raw.put(
+            &patch_db::json_ptr::ROOT,
+            &Database::init(&account, false, None, None).unwrap(),
+        )
+        .await
+        .unwrap();
+        let db = TypedPatchDb::<Database>::load(raw).await.unwrap();
+
+        let mut client_provider = default_provider();
+        let known = client_provider.signature_verification_algorithms.mapping;
+        client_provider.signature_verification_algorithms.mapping = schemes
+            .iter()
+            .map(|scheme| *known.iter().find(|(name, _)| name == scheme).unwrap())
+            .collect::<Vec<_>>()
+            .leak();
+        let mut client = ClientConnection::new(
+            Arc::new(client_config_no_verify(Arc::new(client_provider)).unwrap()),
+            ServerName::try_from("mybox.local").unwrap(),
+        )
+        .unwrap();
+
+        let mut wire = Vec::new();
+        client.write_tls(&mut wire).unwrap();
+        let mut acceptor = Acceptor::default();
+        acceptor.read_tls(&mut wire.as_slice()).unwrap();
+        let accepted = acceptor.accept().ok().flatten().unwrap();
+        let config = root_ca_config(
+            &db,
+            &Arc::new(default_provider()),
+            &branding,
+            &accepted.client_hello(),
+            [InternedString::from("mybox.local")].into_iter().collect(),
+        )
+        .await
+        .unwrap();
+        let mut server = accepted.into_connection(Arc::new(config)).ok().unwrap();
+
+        let mut wire = Vec::new();
+        while server.wants_write() {
+            server.write_tls(&mut wire).unwrap();
+        }
+        let mut wire = wire.as_slice();
+        while !wire.is_empty() {
+            client.read_tls(&mut wire).unwrap();
+            client.process_new_packets().unwrap();
+        }
+        assert!(!client.is_handshaking());
+
+        X509::from_der(&client.peer_certificates().unwrap()[0])
+            .unwrap()
+            .public_key()
+            .unwrap()
+            .id()
+    }
+
+    #[tokio::test]
+    async fn ed25519_is_sent_only_to_a_client_that_does_not_accept_p256() {
+        use SignatureScheme::{ECDSA_NISTP256_SHA256, ECDSA_NISTP384_SHA384, ED25519};
+
+        for (schemes, expected) in [
+            (
+                &[ECDSA_NISTP384_SHA384, ECDSA_NISTP256_SHA256, ED25519][..],
+                pkey::Id::EC,
+            ),
+            (&[ED25519, ECDSA_NISTP256_SHA256], pkey::Id::EC),
+            (&[ED25519], pkey::Id::ED25519),
+        ] {
+            assert_eq!(key_type_sent_to(schemes).await, expected, "{schemes:?}");
+        }
     }
 }
