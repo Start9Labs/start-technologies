@@ -61,9 +61,9 @@ Cada puerto asigna un perfil de seguridad a los dispositivos conectados a él, o
 
 ### Puerto
 
-El puerto físico: un puerto Ethernet (p. ej., eth0, eth1) o un puerto USB con un adaptador Ethernet USB (p. ej., usb_eth0). Un puerto USB aparece la primera vez que se conecta a él un dispositivo de red y conserva su perfil aunque no haya nada conectado. Cada puerto de un hub USB es un puerto USB propio.
+El puerto físico: un puerto Ethernet (p. ej., WAN, LAN1) o un puerto USB con un adaptador Ethernet USB (p. ej., usb_eth0). Un puerto USB aparece la primera vez que se conecta a él un dispositivo de red y conserva su perfil aunque no haya nada conectado. Cada puerto de un hub USB es un puerto USB propio.
 
-**WAN** marca el puerto que se conecta a tu módem o a la red ascendente. No tiene perfil de seguridad. Solo un puerto puede ser WAN a la vez, y debe ser un puerto Ethernet.
+El puerto configurado como WAN se conecta a tu módem o a la red ascendente y no tiene perfil de seguridad. La tabla muestra un distintivo **WAN** si el puerto no lleva ya la etiqueta WAN. Las etiquetas se mantienen al cambiar de puerto WAN. Solo un puerto Ethernet puede estar configurado como WAN a la vez.
 
 **No conectado** marca un puerto USB sin adaptador conectado. Quítalo con el botón de la papelera; vuelve a aparecer, en el perfil Admin, la próxima vez que se conecte un adaptador.
 
